@@ -130,28 +130,38 @@ onBeforeUnmount(() => { active = false; restartAbort?.abort(); clearSecrets(); }
           <el-form-item :label="label">
             <el-switch v-if="type === 'boolean'" v-model="form[key]" :aria-label="label" />
             <el-input-number v-else-if="type === 'number'" v-model="form[key]" :aria-label="label" :min="bounds(key)[0]" :max="bounds(key)[1]" controls-position="right" />
+            <el-input
+              v-else-if="type === 'secret' && key !== 'ADMIN_PASSWORD' && secretFields[key]"
+              :model-value="visibleSecret?.key === key ? visibleSecret.value : form[key]"
+              :type="visibleSecret?.key === key ? 'text' : 'password'"
+              :readonly="visibleSecret?.key === key"
+              :aria-label="label"
+              autocomplete="new-password"
+              placeholder="已配置，留空保留"
+              @update:model-value="form[key] = $event"
+            >
+              <template #suffix>
+                <div class="button-group saved-secret-actions">
+                  <el-button
+                    text circle type="primary"
+                    :icon="visibleSecret?.key === key ? Hide : View"
+                    :disabled="readingSecret"
+                    :title="visibleSecret?.key === key ? '隐藏已保存的值' : '查看已保存的值'"
+                    :aria-expanded="visibleSecret?.key === key"
+                    :aria-label="`${visibleSecret?.key === key ? '隐藏' : '查看'}已保存的${label}`"
+                    @click="useSavedSecret(key)"
+                  />
+                  <el-button
+                    text circle type="primary" :icon="CopyDocument"
+                    :disabled="readingSecret"
+                    title="复制已保存的值"
+                    :aria-label="`复制已保存的${label}`"
+                    @click="useSavedSecret(key, true)"
+                  />
+                </div>
+              </template>
+            </el-input>
             <el-input v-else v-model="form[key]" :aria-label="label" :type="type === 'secret' ? 'password' : 'text'" :show-password="type === 'secret'" :autocomplete="type === 'secret' ? 'new-password' : 'off'" :placeholder="type === 'secret' ? (secretFields[key] ? '已配置，留空保留' : '未配置') : ''" />
-            <div v-if="type === 'secret' && key !== 'ADMIN_PASSWORD' && secretFields[key]" class="saved-secret">
-              <div class="button-group">
-                <el-button
-                  text circle type="primary"
-                  :icon="visibleSecret?.key === key ? Hide : View"
-                  :disabled="readingSecret"
-                  :title="visibleSecret?.key === key ? '隐藏已保存的值' : '查看已保存的值'"
-                  :aria-expanded="visibleSecret?.key === key"
-                  :aria-label="`${visibleSecret?.key === key ? '隐藏' : '查看'}已保存的${label}`"
-                  @click="useSavedSecret(key)"
-                />
-                <el-button
-                  text circle type="primary" :icon="CopyDocument"
-                  :disabled="readingSecret"
-                  title="复制已保存的值"
-                  :aria-label="`复制已保存的${label}`"
-                  @click="useSavedSecret(key, true)"
-                />
-              </div>
-              <code v-if="visibleSecret?.key === key" class="saved-secret-value">{{ visibleSecret.value }}</code>
-            </div>
           </el-form-item>
           <el-form-item v-if="key === 'ADMIN_PASSWORD' && form.ADMIN_PASSWORD" label="确认新管理员密码"><el-input v-model="confirmPassword" aria-label="确认新管理员密码" type="password" show-password autocomplete="new-password" /></el-form-item>
         </el-col></el-row></div>
@@ -167,8 +177,7 @@ onBeforeUnmount(() => { active = false; restartAbort?.abort(); clearSecrets(); }
 .configuration-form { margin-top: 20px; }
 .configuration-fields { padding: 4px 8px; }
 .configuration-actions { display: flex; justify-content: flex-end; margin-top: 20px; }
-.saved-secret { width: 100%; margin-top: 4px; }
-.saved-secret-value { display: block; padding: 4px 8px; border-radius: 6px; background: #f4f6f8; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.saved-secret-actions { gap: 2px; flex-wrap: nowrap; }
 .el-input-number { width: 100%; }
 .el-alert + .el-alert { margin-top: 12px; }
 </style>
