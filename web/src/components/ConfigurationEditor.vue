@@ -1,13 +1,17 @@
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { CopyDocument, Hide, View } from '@element-plus/icons-vue';
 import { api, setSession } from '../api/index.js';
+import { copyText } from '../utils/clipboard.js';
 const loading = ref(false), saving = ref(false), loaded = ref(false), error = ref(''), revision = ref(''), restartRequired = ref(false), tab = ref('connections'), confirmPassword = ref('');
 const form = reactive({}), secretFields = ref({});
 const runtime = ref(null), restarting = ref(false), savedForm = ref(''), router = useRouter();
 const dirty = computed(() => loaded.value && JSON.stringify(form) !== savedForm.value);
 let active = true, restartAbort;
+const visibleSecret = ref(null), readingSecret = ref(false);
+let secretRequest;
 const groups = [
   { name: 'connections', title: '服务连接', fields: [
     ['QBT_URL', 'qBittorrent 地址'], ['QBT_API_KEY', 'qBittorrent API 密钥', 'secret'], ['JELLYFIN_URL', 'Jellyfin 地址'], ['JELLYFIN_API_KEY', 'Jellyfin API 密钥', 'secret'], ['DEEPSEEK_URL', 'DeepSeek 地址'], ['DEEPSEEK_API_KEY', 'DeepSeek API 密钥', 'secret'], ['DEEPSEEK_MODEL', 'DeepSeek 模型']
@@ -22,7 +26,37 @@ const groups = [
     ['REQUEST_TIMEOUT_MS', '接口请求超时（毫秒）', 'number'], ['POLL_INTERVAL_MS', '轮询间隔（毫秒）', 'number'], ['SCAN_TIMEOUT_MS', '媒体扫描超时（毫秒）', 'number'], ['LIBRARY_REFRESH_WAIT_MS', '媒体库刷新后等待时间（毫秒，0 表示不等待）', 'number'], ['VERIFY_TIMEOUT_MS', '验证超时（毫秒）', 'number'], ['TORRENT_FILES_TIMEOUT_MS', '种子文件等待超时（毫秒）', 'number'], ['INGEST_RETRIES', '识别重试次数', 'number'], ['MAX_QUEUE', '最大队列长度', 'number'], ['MAX_JOBS', '最大保留任务数', 'number'], ['JOB_TTL_MS', '任务保留时间（毫秒）', 'number'], ['SHUTDOWN_TIMEOUT_MS', '关闭服务等待时间（毫秒）', 'number']
   ] }
 ];
-function clearSecrets() { for (const key of Object.keys(secretFields.value)) form[key] = ''; confirmPassword.value = ''; }
+function hideSavedSecret() {
+  secretRequest?.abort();
+  secretRequest = undefined;
+  readingSecret.value = false;
+  visibleSecret.value = null;
+}
+async function useSavedSecret(key, copy = false) {
+  if (secretRequest) return;
+  if (!copy && visibleSecret.value?.key === key) { hideSavedSecret(); return; }
+  const request = new AbortController();
+  secretRequest = request;
+  readingSecret.value = true;
+  try {
+    const value = api('/config/secret', { method: 'POST', body: { key }, quiet: true, signal: request.signal }).then(result => {
+      request.signal.throwIfAborted();
+      return result.value;
+    });
+    if (copy) {
+      await copyText(value);
+      if (!request.signal.aborted) ElMessage.success('已复制密钥');
+    } else {
+      const secret = await value;
+      if (!request.signal.aborted) visibleSecret.value = { key, value: secret };
+    }
+  } catch (e) {
+    if (!request.signal.aborted) ElMessage.error(e.message);
+  } finally {
+    if (secretRequest === request) { secretRequest = undefined; readingSecret.value = false; }
+  }
+}
+function clearSecrets() { hideSavedSecret(); for (const key of Object.keys(secretFields.value)) form[key] = ''; confirmPassword.value = ''; }
 function apply(view) {
   for (const key of Object.keys(form)) delete form[key];
   Object.assign(form, view.values); secretFields.value = view.secretFields; clearSecrets();
@@ -30,6 +64,7 @@ function apply(view) {
   savedForm.value = JSON.stringify(form);
 }
 async function load() {
+  hideSavedSecret();
   loading.value = true; loaded.value = false; error.value = '';
   try {
     const [view, status] = await Promise.all([api('/config', { quiet: true }), api('/service/status', { quiet: true })]);
@@ -42,6 +77,7 @@ async function save() {
   if (!loaded.value || loading.value || saving.value || restarting.value) return;
   error.value = '';
   if (form.ADMIN_PASSWORD && form.ADMIN_PASSWORD !== confirmPassword.value) { error.value = '两次输入的管理员密码不一致'; tab.value = 'account'; return; }
+  hideSavedSecret();
   saving.value = true;
   try { apply(await api('/config', { method: 'PUT', body: { values: { ...form }, revision: revision.value }, quiet: true })); ElMessage.success(restartRequired.value ? '基础配置已保存，重启服务后生效' : '基础配置已保存'); }
   catch (e) { error.value = e.message; }
@@ -53,6 +89,7 @@ async function restart() {
     await ElMessageBox.confirm('将重启服务以加载已保存配置。任务记录和候选结果会保留，登录会话失效，服务恢复后需要重新登录。继续？', '重启服务', { confirmButtonText: '确认重启', cancelButtonText: '取消', type: 'warning' });
   } catch { return; }
   if (!active) return;
+  hideSavedSecret();
   restarting.value = true; error.value = ''; restartAbort = new AbortController();
   try {
     const accepted = await api('/service/restart', { method: 'POST', body: { revision: revision.value }, quiet: true });
@@ -74,6 +111,7 @@ async function restart() {
   finally { if (active) restarting.value = false; }
 }
 function bounds(key) { return { PORT: [1, 65535], INGEST_RETRIES: [0, 5], MAX_JOBS: [10, 10000], MAX_QUEUE: [1, 1000], LIBRARY_REFRESH_WAIT_MS: [0, 100000000] }[key] ?? [1, 100000000]; }
+watch(tab, hideSavedSecret, { flush: 'sync' });
 onMounted(load);
 
 onBeforeUnmount(() => { active = false; restartAbort?.abort(); clearSecrets(); });
@@ -93,6 +131,27 @@ onBeforeUnmount(() => { active = false; restartAbort?.abort(); clearSecrets(); }
             <el-switch v-if="type === 'boolean'" v-model="form[key]" :aria-label="label" />
             <el-input-number v-else-if="type === 'number'" v-model="form[key]" :aria-label="label" :min="bounds(key)[0]" :max="bounds(key)[1]" controls-position="right" />
             <el-input v-else v-model="form[key]" :aria-label="label" :type="type === 'secret' ? 'password' : 'text'" :show-password="type === 'secret'" :autocomplete="type === 'secret' ? 'new-password' : 'off'" :placeholder="type === 'secret' ? (secretFields[key] ? '已配置，留空保留' : '未配置') : ''" />
+            <div v-if="type === 'secret' && key !== 'ADMIN_PASSWORD' && secretFields[key]" class="saved-secret">
+              <div class="button-group">
+                <el-button
+                  text circle type="primary"
+                  :icon="visibleSecret?.key === key ? Hide : View"
+                  :disabled="readingSecret"
+                  :title="visibleSecret?.key === key ? '隐藏已保存的值' : '查看已保存的值'"
+                  :aria-expanded="visibleSecret?.key === key"
+                  :aria-label="`${visibleSecret?.key === key ? '隐藏' : '查看'}已保存的${label}`"
+                  @click="useSavedSecret(key)"
+                />
+                <el-button
+                  text circle type="primary" :icon="CopyDocument"
+                  :disabled="readingSecret"
+                  title="复制已保存的值"
+                  :aria-label="`复制已保存的${label}`"
+                  @click="useSavedSecret(key, true)"
+                />
+              </div>
+              <code v-if="visibleSecret?.key === key" class="saved-secret-value">{{ visibleSecret.value }}</code>
+            </div>
           </el-form-item>
           <el-form-item v-if="key === 'ADMIN_PASSWORD' && form.ADMIN_PASSWORD" label="确认新管理员密码"><el-input v-model="confirmPassword" aria-label="确认新管理员密码" type="password" show-password autocomplete="new-password" /></el-form-item>
         </el-col></el-row></div>
@@ -108,6 +167,8 @@ onBeforeUnmount(() => { active = false; restartAbort?.abort(); clearSecrets(); }
 .configuration-form { margin-top: 20px; }
 .configuration-fields { padding: 4px 8px; }
 .configuration-actions { display: flex; justify-content: flex-end; margin-top: 20px; }
+.saved-secret { width: 100%; margin-top: 4px; }
+.saved-secret-value { display: block; padding: 4px 8px; border-radius: 6px; background: #f4f6f8; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .el-input-number { width: 100%; }
 .el-alert + .el-alert { margin-top: 12px; }
 </style>

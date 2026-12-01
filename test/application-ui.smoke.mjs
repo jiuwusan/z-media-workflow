@@ -75,6 +75,33 @@ for(const mode of ['skip','import'])test(`database initialization ${mode}, recov
     await page.goto(base+'/');await metric.locator('.metric-value').getByText('0',{exact:true}).waitFor();
   }
   await page.getByRole('link',{name:'基础配置',exact:true}).click();await page.getByRole('heading',{name:'配置修改记录',exact:true}).waitFor();
+  if (mode === 'skip') {
+    const label = 'qBittorrent API 密钥';
+    const input = page.getByRole('textbox', { name: label, exact: true });
+    const savedSecret = page.getByText('test-key', { exact: true });
+    await input.fill('unsaved-draft');
+    assert.equal(await savedSecret.count(), 0);
+    const viewButton = page.getByRole('button', { name: `查看已保存的${label}`, exact: true });
+    const copyButton = page.getByRole('button', { name: `复制已保存的${label}`, exact: true });
+    for (const button of [viewButton, copyButton]) {
+      assert.equal((await button.innerText()).trim(), '');
+      await button.locator('svg').waitFor({ timeout: 5000 });
+    }
+    const viewIcon = await viewButton.locator('svg').innerHTML();
+    await viewButton.click();
+    await savedSecret.waitFor();
+    assert.equal(await input.inputValue(), 'unsaved-draft');
+    const hideButton = page.getByRole('button', { name: `隐藏已保存的${label}`, exact: true });
+    assert.notEqual(await hideButton.locator('svg').innerHTML(), viewIcon);
+    await hideButton.click();
+    await savedSecret.waitFor({ state: 'detached' });
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await copyButton.click();
+    await page.getByText('已复制密钥', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'test-key');
+    assert.equal(await savedSecret.count(), 0);
+    assert.equal(await input.inputValue(), 'unsaved-draft');
+  }
   await page.getByRole('link',{name:'种子清理',exact:true}).click();
   await page.getByRole('button',{name:'预览清理',exact:true}).click();
   const history=page.locator('section').filter({has:page.getByRole('heading',{name:'清理执行记录',exact:true})});

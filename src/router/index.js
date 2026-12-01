@@ -29,6 +29,7 @@ export function createRouter(config, services) {
   router.post('/api/connections/check', admin, system.check);
   router.get('/api/notifications/context', admin, system.notifications);
   router.get('/api/config', admin, configuration.get);
+  router.post('/api/config/secret', admin, configuration.secret);
   router.get('/api/config/history',admin,history.configuration);
   router.put('/api/config', admin, configuration.save);
   router.get('/api/qbittorrent/completion-notification', admin, qbt.completionNotification);

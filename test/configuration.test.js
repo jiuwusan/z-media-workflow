@@ -91,3 +91,33 @@ test('configuration API requires an administrator session and CSRF for saving', 
   const saved = await request('/config', { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body });
   assert.equal(saved.status, 200); assert.equal((await saved.json()).data.restartRequired, false);
 });
+
+test('configuration secret access returns only the requested saved key to an administrator with CSRF', async t => {
+  const { config, service } = fixture(t);
+  const app = createApp({ config, services: { configuration: service } });
+  const server = app.listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r)); t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const post = (route, body, headers = {}) => fetch(`${base}${route}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body)
+  });
+  const reveal = (key, headers) => post('/config/secret', { key }, headers);
+  assert.equal((await reveal('QBT_API_KEY')).status, 401);
+  assert.equal((await reveal('QBT_API_KEY', { Authorization: `Bearer ${initial.WORKFLOW_API_TOKEN}` })).status, 401);
+  const login = await post('/auth/login', { username: initial.ADMIN_USERNAME, password: initial.ADMIN_PASSWORD });
+  const Cookie = login.headers.get('set-cookie').split(';')[0];
+  const headers = { Cookie, 'X-CSRF-Token': (await login.json()).data.csrfToken };
+  assert.equal((await reveal('QBT_API_KEY', { Cookie })).status, 403);
+
+  service.save({ values: { DEEPSEEK_API_KEY: 'saved-deep-key' }, revision: service.get().revision });
+  for (const [key, value] of Object.entries({ QBT_API_KEY: initial.QBT_API_KEY, JELLYFIN_API_KEY: initial.JELLYFIN_API_KEY, DEEPSEEK_API_KEY: 'saved-deep-key', WORKFLOW_API_TOKEN: initial.WORKFLOW_API_TOKEN })) {
+    const response = await reveal(key, headers);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { data: { value } });
+  }
+  for (const key of ['ADMIN_PASSWORD', 'passkey', 'HOST', '__proto__', null]) {
+    assert.equal((await reveal(key, headers)).status, 400);
+  }
+  config.store.updateConfig({ WORKFLOW_API_TOKEN: '' }, { revision: service.get().revision });
+  assert.equal((await reveal('WORKFLOW_API_TOKEN', headers)).status, 404);
+});

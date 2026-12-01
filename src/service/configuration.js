@@ -3,6 +3,7 @@ import { AppError } from '../util/error.js';
 import { openWorkflowDatabase } from '../storage/database.js';
 import { ApplicationRepository } from '../storage/application-repository.js';
 import { secretFields } from '../storage/audit-repository.js';
+const readableSecrets = new Set(['QBT_API_KEY', 'JELLYFIN_API_KEY', 'DEEPSEEK_API_KEY', 'WORKFLOW_API_TOKEN']);
 const fieldValue=(config,field)=>field.split('.').reduce((value,key)=>value?.[key],config);
 export function configurationStore(config) {
   if(config.store)return config.store;
@@ -24,6 +25,12 @@ export class ConfigurationService {
     return {values,secretFields:secrets,revision,restartRequired};
   }
   get(){return this.view(this.read());}
+  getSecret(key) {
+    if (!readableSecrets.has(key)) throw new AppError('不支持读取此配置项');
+    const value = this.read()[key];
+    if (!value) throw new AppError('此配置项尚未设置密钥', 404, 'NOT_FOUND');
+    return { value };
+  }
   save(input){
     if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['values','revision'].includes(k))||!input.values||typeof input.values!=='object'||Array.isArray(input.values)||typeof input.revision!=='string')throw new AppError('配置保存参数无效');
     return this.store.database.transaction(()=>{
