@@ -4,6 +4,7 @@ import { sleep } from '../util/timing.js';
 import { redact } from '../util/logger.js';
 import { isSeriesCategory } from '../domain/torrent-categories.js';
 import { sourceScope } from '../storage/workflow-repository.js';
+import { isRssEngineTorrent } from '../domain/rss-series.js';
 
 export class TorrentNamingService {
   constructor(config, qbittorrent, deepseek, secrets = []) { this.config = config; this.qbt = qbittorrent; this.ai = deepseek; this.secrets = secrets; }
@@ -43,6 +44,13 @@ export class TorrentNamingService {
   async checkTorrent(job, hash, update, checkpoint) {
     update(job, '检查种子分类');
     const torrent = await this.qbt.torrent(hash);
+    const rssOwned = isRssEngineTorrent(torrent);
+    if (rssOwned && !job.input.checkExisting) {
+      job.discoveryComplete = true;
+      job.message = 'RSS 规则种子保留选集时核对的文件名';
+      checkpoint(job);
+      return;
+    }
     if (!isSeriesCategory(torrent.category, this.config)) {
       job.items = job.items.filter(i => i.itemId !== `${hash}:torrent`);
       if (!job.input.checkExisting) job.discoveryComplete = true;
@@ -51,7 +59,7 @@ export class TorrentNamingService {
       return;
     }
     update(job, '等待种子文件列表');
-    const files = await this.filesReady(hash);
+    const files = (await this.filesReady(hash)).filter(file => !rssOwned || file.priority !== 0);
     job.items = job.items.filter(i => i.itemId !== `${hash}:torrent`);
     for (const file of files) {
       const itemId = `${hash}:${file.index}`;

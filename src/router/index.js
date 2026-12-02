@@ -7,6 +7,7 @@ import { systemController } from '../controller/system.js';
 import { historyController, recoveryController } from '../controller/administration.js';
 import { configurationController } from '../controller/configuration.js';
 import { lifecycleController } from '../controller/lifecycle.js';
+import { rssRulesController } from '../controller/rss-rules.js';
 export function createRouter(config, services) {
   const router = new Router();
   const auth = authController(config, services.auth), workflow = workflowController(services.workflow, services.mediaLibrary, services.jellyfin), qbt = qbittorrentController(services.qbittorrent, config), system = systemController(config, services);
@@ -28,6 +29,20 @@ export function createRouter(config, services) {
   router.get('/api/dashboard', admin, system.dashboard);
   router.post('/api/connections/check', admin, system.check);
   router.get('/api/notifications/context', admin, system.notifications);
+  if (services.rssRules) {
+    const rules = rssRulesController(services.rssRules);
+    router.get('/api/download-rules', admin, rules.list);
+    router.post('/api/download-rules', admin, rules.create);
+    router.post('/api/download-rules/reorder', admin, rules.reorder);
+    router.get('/api/download-rules/history', admin, rules.history);
+    router.put('/api/download-rules/settings', admin, rules.settings);
+    router.post('/api/download-rules/run', admin, rules.run);
+    router.get('/api/download-rules/runs/:id', admin, rules.job);
+    router.put('/api/download-rules/:id', admin, rules.edit);
+    router.patch('/api/download-rules/:id', admin, rules.toggle);
+    router.delete('/api/download-rules/:id', admin, rules.remove);
+    router.post('/api/download-rules/reviews/:id', admin, rules.review);
+  }
   router.get('/api/config', admin, configuration.get);
   router.post('/api/config/secret', admin, configuration.secret);
   router.get('/api/config/history',admin,history.configuration);

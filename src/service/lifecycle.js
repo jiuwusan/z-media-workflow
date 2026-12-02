@@ -15,10 +15,13 @@ export class LifecycleService {
     const summary = services.workflow?.summary();
     if (summary?.running || summary?.queued || ['queued', 'running'].some(status => summary?.counts?.[status])) throw new AppError('存在排队或执行中任务，请处理完任务后再重启', 409);
     if (services.qbittorrent?.cleanupRunning) throw new AppError('种子清理正在执行，请完成后再重启', 409);
+    if (services.rssRules?.busy) throw new AppError('RSS 下载规则正在执行，请完成后再重启', 409);
     this.workflow = services.workflow;
+    this.rssRules = services.rssRules;
     if (this.workflow?.stopping) throw new AppError('服务正在关闭', 503);
     this.pending = true;
     if (this.workflow) this.workflow.stopping = true;
+    if (this.rssRules) this.rssRules.stopping = true;
     return this.status();
   }
   async launch() {
@@ -28,6 +31,7 @@ export class LifecycleService {
     catch (error) {
       this.pending = false; this.launched = false;
       if (this.workflow) this.workflow.stopping = false;
+      if (this.rssRules) { this.rssRules.stopping = false; this.rssRules.schedule(); }
       throw error;
     }
   }

@@ -87,7 +87,7 @@ GitHub Actions 发布新镜像后，执行 `docker compose pull` 和 `docker com
 - 概览：任务统计、服务连接检查、目标库和近期任务。
 - 媒体库：查看全部电影、电视剧（含已识别条目），按媒体库、类型、名称筛选，手动纠正识别结果。
 - 订阅管理：添加、删除、刷新 RSS 订阅源并浏览文章。
-- 下载规则：独立管理原生自动下载规则，支持新增、编辑、删除、启停、正则匹配、包含/排除条件、分类下拉选择及适用订阅源勾选。其余选项新建时使用 qBittorrent 默认值，编辑时保留原值与匹配历史。
+- 下载规则：管理项目自己的电视剧 RSS 下载规则。支持新增、编辑、删除、启停、包含及排除条件、分类、规则和来源排序、预览、执行记录与人工确认。
 - 任务管理：扫描状态、每项识别结果、失败重试。
 - 媒体识别：分页查看未识别条目，预览或自动识别选中条目/目标库。
 - 任务详情：查看名称提取和 Jellyfin 候选，人工确认，或修改名称/年份后重新搜索。
@@ -118,6 +118,16 @@ AI 仅从原始文件名或文件夹名清洗提取名称和年份，不借助�
 
 规则命中外文候选后，仍会检查同年份的中文候选。共同提供方 ID 一致且没有其他 ID 冲突时，优先应用中文候选；无法由 ID 确认时交给 AI 判断，仅高置信度确认才改选中文候选。年份不同或共同提供方 ID 冲突的候选不参与该优选。AI 不确定、返回无效选择或调用失败时，保留原规则匹配结果。仅有外文候选或已命中中文候选时，不增加 AI 请求。
 
+
+## 多源 RSS 电视剧下载
+
+在「下载规则」创建规则后，选择下载分类、匹配条件和订阅源顺序，再通过列表「状态」列的开关启用规则。规则按列表从上到下匹配，可在「优先级」列上移或下移。新建或编辑规则会安排一次全量扫描，后续按页面设置的间隔处理新增文章和待重试候选，默认每 15 分钟一轮。可以手动预览或执行。同轮同集再按规则内部的订阅源顺序选候选。
+
+引擎依据自己的分集记录去重。RSS 标题先查文章和同源模板缓存，未命中时用 DeepSeek 识别。缺少季号按 `S01`，无法识别的候选可在执行记录中手动确认。qBittorrent 需支持 `fetchMetadata` 和添加时的 `filePriorities`。种子以停止状态加入，选集回读通过后开始下载。RSS 规则提交的种子保留文件名，避免新增通知在选集校验期间重命名。执行预览会读取种子元数据，也可能调用 DeepSeek。
+
+候选与 qBittorrent 已有外部任务的种子哈希相同时，规则引擎只读核对已有文件。仅已选中的分集计入已下载或已有安排，其他候选仍可补齐未选中的集。
+
+需求、缓存与执行边界见 [RSS 下载规则引擎需求](docs/2026-12-02-rss-series-download-rules-requirements.md) 和 [识别缓存方案](docs/2026-12-02-rss-series-identification-cache.md)。
 
 ## 已识别媒体游标
 
@@ -296,6 +306,14 @@ scripts/          通知与只读联通检查
 | POST | `/api/service/restart` | 管理员及 CSRF 校验，提交 `{ revision }` 重启已保存的配置，返回 202 |
 | GET / PUT | `/api/config` | 脱敏读取/保存基础配置，写入 `{ values, revision }`，返回是否需要重启 |
 | POST | `/api/config/secret` | 管理员会话及 CSRF 校验，提交 `{ key }` 读取单个已保存的三方 API 密钥或回调令牌，返回 `{ value }`，禁止缓存 |
+| GET / POST | `/api/download-rules` | 查询规则及调度设置，或创建自定义 RSS 规则 |
+| PUT / PATCH / DELETE | `/api/download-rules/:id` | 编辑、启停或删除自定义规则 |
+| POST | `/api/download-rules/reorder` | 按 `{ id, direction }` 在规则列表上移或下移，`direction` 取 `up` 或 `down` |
+| PUT | `/api/download-rules/settings` | 更新调度间隔 `{ intervalMinutes }` |
+| POST | `/api/download-rules/run` | 执行或预览 `{ preview, ruleId?, background? }`，后台模式返回 `jobId` |
+| GET | `/api/download-rules/runs/:id` | 查询后台轮次的状态和结果 |
+| GET | `/api/download-rules/history` | 查询最近轮次及待处理文章 |
+| POST | `/api/download-rules/reviews/:id` | 人工确认作品 `{ name, year?, season }` 并继续选集 |
 | GET / PUT | `/api/qbittorrent/naming-settings` | 读取/保存命名检查剧集分类 `{ seriesCategories }`，即时生效 |
 | GET | `/api/qbittorrent/torrents` | 按添加时间倒序分页读取种子列表 |
 | GET | `/api/qbittorrent/rss` | 订阅树与文章 |

@@ -213,7 +213,7 @@ test('first-run wizard saves config, handles validation and remains disabled aft
 test('panel login, RSS rules, preview, manual confirmation, responsive navigation and logout', { timeout: 90000 }, async t => {
   const libId = '1'.repeat(32), itemId = '2'.repeat(32), changes = [], errors = [];
   const libraryList = [{ Name: 'movie', ItemId: libId, CollectionType: 'movies', Locations: ['/media/movies'] }];
-  let scan = 0, readbacks = 0, applied = null, rules = {}, notification = { autorun_enabled: false, autorun_program: '', autorun_on_torrent_added_enabled: false, autorun_on_torrent_added_program: '' };
+  let scan = 0, readbacks = 0, applied = null, notification = { autorun_enabled: false, autorun_program: '', autorun_on_torrent_added_enabled: false, autorun_on_torrent_added_program: '' };
   let torrentFilename = 'Journey.to.the.West.II.E01.1998.TVB.WEB-DL.1080p.H264.AAC.2Audio-HDCTV.mkv';
   const cleanupCalls = [];
   let missingSeed = { hash: 'b'.repeat(40), name: 'Missing movie', category: 'movies', state: 'missingFiles' };
@@ -234,10 +234,7 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
     if (route === '/qbt/api/v2/torrents/files') return json([{ index: 0, name: torrentFilename }]);
     if (route === '/qbt/api/v2/torrents/renameFile') { const form = new URLSearchParams(raw); assert.equal(form.get('oldPath'), torrentFilename); torrentFilename = form.get('newPath'); changes.push('rename'); res.end(''); return; }
     if (route === '/qbt/api/v2/rss/items') return json({ 剧集: { 测试订阅: { url: 'https://example.com/rss', articles: Array.from({ length: 80 }, (_, index) => ({ title: index === 0 ? 'Dune 2021' : `测试文章 ${index} · 长标题订阅内容 1080p WEB-DL`, date: '2026-10-02T12:00:00Z', link: `https://example.com/article/${index}` })) } } });
-    if (route === '/qbt/api/v2/rss/rules') return json(rules);
     if (route === '/qbt/api/v2/torrents/categories') return json({ movies: { name: 'movies', savePath: '/media/movies' }, series: { name: 'series', savePath: '/media/series' } });
-    if (route === '/qbt/api/v2/rss/removeRule') { delete rules[new URLSearchParams(raw).get('ruleName')]; changes.push('remove-rule'); res.end(''); return; }
-    if (route === '/qbt/api/v2/rss/setRule') { const form = new URLSearchParams(raw); rules[form.get('ruleName')] = JSON.parse(form.get('ruleDef')); changes.push('rule'); res.end(''); return; }
     if (route === '/jelly/Library/VirtualFolders') return json(libraryList);
     if (route === '/jelly/System/Info') return json({ Version: '10.11.11' });
     if (route === '/jelly/ScheduledTasks') return json([{ Id: 'scan-task', Key: 'RefreshLibrary', State: 'Idle', LastExecutionResult: { EndTimeUtc: `end-${scan}`, Status: 'Completed' } }]);
@@ -309,29 +306,38 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
   await page.getByRole('heading', { name: '自动下载规则', exact: true, level: 1 }).waitFor();
   assert.equal(new URL(page.url()).pathname, '/download-rules');
   await page.getByRole('button', { name: '新建规则' }).click();
-  const dialog = page.getByRole('dialog'); await dialog.getByLabel('规则名称').fill('电影规则'); await dialog.getByLabel('包含条件').fill('Dune.*1080p');
+  const dialog = page.getByRole('dialog', { name: '新建下载规则' });
+  await dialog.getByLabel('规则名称').fill('剧集规则');
+  await dialog.getByLabel('包含条件').fill('剧集.*1080p');
   assert.equal(await dialog.getByLabel('保存目录（qBittorrent 服务器路径）').count(), 0);
   assert.equal(await dialog.getByLabel('剧集筛选').count(), 0);
-  await dialog.getByRole('checkbox', { name: '使用正则表达式', exact: true }).locator('..').click();
+  assert.equal(await dialog.getByRole('checkbox', { name: '使用正则表达式', exact: true }).isChecked(), true);
   await dialog.getByLabel('排除条件').fill('(Pure|HDR)');
-  await dialog.getByLabel('指定分类').click(); await page.getByRole('option', { name: 'movies', exact: true }).click();
+  await dialog.getByLabel('指定分类').click(); await page.getByRole('option', { name: 'series', exact: true }).click();
   await dialog.getByRole('checkbox', { name: '剧集\\测试订阅', exact: true }).locator('..').click();
-  await dialog.getByRole('button', { name: '保存规则' }).click(); await page.getByText('电影规则', { exact: true }).waitFor();
-  assert.deepEqual(rules['电影规则'], { enabled: true, useRegex: true, mustContain: 'Dune.*1080p', mustNotContain: '(Pure|HDR)', assignedCategory: 'movies', affectedFeeds: ['https://example.com/rss'] });
-  await page.reload(); await page.getByText('电影规则', { exact: true }).waitFor();
-  Object.assign(rules['电影规则'], { ignoreDays: 7, smartFilter: true, lastMatch: 'old-match', torrentParams: { category: 'series', save_path: '/custom', content_layout: 'Subfolder', stopped: true } });
-  await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/qbittorrent/rss/rules')), page.getByRole('button', { name: '重新读取', exact: true }).click()]);
+  await dialog.getByRole('button', { name: '保存规则' }).click();
+  await page.getByText('剧集规则', { exact: true }).waitFor();
+  const refreshRules = page.waitForResponse(response => response.url().endsWith('/api/download-rules') && response.request().method() === 'GET');
+  await page.reload();
+  const [{ id, fullScan, createdAt, revision, ...rule }] = (await (await refreshRules).json()).data.rules;
+  assert.ok(id && createdAt && revision && fullScan);
+  assert.deepEqual(rule, { name: '剧集规则', enabled: false, priority: 0, regex: true, include: '剧集.*1080p', exclude: '(Pure|HDR)', category: 'series', feeds: ['https://example.com/rss'] });
+  await page.getByText('剧集规则', { exact: true }).waitFor();
   await page.getByRole('button', { name: '编辑', exact: true }).click();
-  await dialog.waitFor(); await dialog.locator('.el-select__selected-item').getByText('series', { exact: true }).waitFor();
-  await dialog.getByLabel('包含条件').fill('Dune.*2160p');
-  await dialog.getByRole('button', { name: '保存规则' }).click(); await dialog.waitFor({ state: 'hidden' });
-  assert.equal(rules['电影规则'].mustContain, 'Dune.*2160p');
-  assert.equal(rules['电影规则'].ignoreDays, 7); assert.equal(rules['电影规则'].smartFilter, true); assert.equal(rules['电影规则'].lastMatch, 'old-match');
-  assert.deepEqual(rules['电影规则'].torrentParams, { category: 'series', save_path: '/custom', content_layout: 'Subfolder', stopped: true });
-  await page.getByRole('button', { name: '停用', exact: true }).click();
-  await page.getByRole('button', { name: '启用', exact: true }).waitFor(); assert.equal(rules['电影规则'].enabled, false);
+  const editDialog = page.getByRole('dialog', { name: '编辑下载规则' });
+  await editDialog.locator('.el-select__selected-item').getByText('series', { exact: true }).waitFor();
+  await editDialog.getByLabel('包含条件').fill('剧集.*2160p');
+  await editDialog.getByRole('button', { name: '保存规则' }).click(); await editDialog.waitFor({ state: 'hidden' });
+  await page.getByText('包含 · 剧集.*2160p', { exact: true }).waitFor();
+  const ruleOn = page.getByRole('switch', { name: '剧集规则启用状态', checked: true });
+  const ruleOff = page.getByRole('switch', { name: '剧集规则启用状态', checked: false });
+  await ruleOff.locator('..').click();
+  await ruleOn.waitFor({ state: 'attached' });
+  await ruleOn.locator('..').click();
+  await ruleOff.waitFor({ state: 'attached' });
   await page.getByRole('button', { name: '删除', exact: true }).click(); await page.getByRole('button', { name: '删除', exact: true }).last().click();
-  await page.getByText('下载规则已删除', { exact: true }).waitFor(); assert.deepEqual(rules, {});
+  await page.getByText('下载规则已删除', { exact: true }).waitFor();
+  await page.getByText('暂无下载规则', { exact: true }).waitFor();
   await page.getByRole('link', { name: '媒体识别', exact: true }).click(); await page.getByText('Dune.2021.1080p', { exact: true }).waitFor();
   libraryList.push({ Name: 'pure', ItemId: '3'.repeat(32), CollectionType: 'tvshows', Locations: ['/media/pure'] });
   await page.getByRole('button', { name: '刷新列表', exact: true }).click();
@@ -531,5 +537,5 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
   await page.waitForFunction(() => document.querySelectorAll('.el-message').length === 0);
   await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({ path: '.test-artifacts/dashboard-mobile.png', fullPage: true });
   await page.getByRole('button', { name: '展开导航' }).click(); await page.getByRole('button', { name: '退出登录' }).click(); await page.getByRole('heading', { name: '登录工作空间' }).waitFor();
-  assert.deepEqual(errors, []); assert.deepEqual(changes, ['rule', 'rule', 'rule', 'remove-rule', 'apply', 'notification', 'added-notification', 'rename']);
+  assert.deepEqual(errors, []); assert.deepEqual(changes, ['apply', 'notification', 'added-notification', 'rename']);
 });

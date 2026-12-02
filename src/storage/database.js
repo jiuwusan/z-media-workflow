@@ -27,7 +27,7 @@ export function openWorkflowDatabase(filename) {
   };
   try {
     const version = connection.prepare('PRAGMA user_version').get().user_version;
-    if (version > 2) throw new Error('工作流数据库版本高于当前程序支持版本');
+    if (version > 3) throw new Error('工作流数据库版本高于当前程序支持版本');
     connection.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000');
     if (!version) transaction(() => connection.exec(`
       CREATE TABLE workflow_jobs (
@@ -64,6 +64,50 @@ export function openWorkflowDatabase(filename) {
       CREATE INDEX cleanup_runs_status ON cleanup_runs(status,updated_at);
       CREATE TABLE cleanup_items(run_id INTEGER NOT NULL REFERENCES cleanup_runs(id) ON DELETE CASCADE, hash TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(run_id,hash));
       PRAGMA user_version=2;
+    `));
+    if (version < 3) transaction(() => connection.exec(`
+      CREATE TABLE rss_rules (
+        sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
+        payload TEXT NOT NULL, UNIQUE(scope, id)
+      );
+      CREATE INDEX rss_rules_order ON rss_rules(scope, sequence);
+      CREATE TABLE rss_settings (
+        scope TEXT PRIMARY KEY, interval_minutes INTEGER NOT NULL
+      );
+      CREATE TABLE rss_articles (
+        scope TEXT NOT NULL, rule_id TEXT NOT NULL, article_key TEXT NOT NULL,
+        item_id TEXT, status TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(scope, rule_id, article_key),
+        FOREIGN KEY(scope, rule_id) REFERENCES rss_rules(scope, id) ON DELETE CASCADE
+      );
+      CREATE INDEX rss_articles_pending ON rss_articles(scope, status, rule_id);
+      CREATE INDEX rss_articles_review ON rss_articles(scope, item_id) WHERE status='review';
+      CREATE TABLE rss_recognition_cache (
+        scope TEXT NOT NULL, kind TEXT NOT NULL, cache_key TEXT NOT NULL,
+        saved_at INTEGER NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(scope, kind, cache_key)
+      );
+      CREATE INDEX rss_cache_expiry ON rss_recognition_cache(scope, kind, saved_at);
+      CREATE TABLE rss_runs (
+        sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, payload TEXT NOT NULL
+      );
+      CREATE INDEX rss_runs_order ON rss_runs(scope, sequence);
+      CREATE TABLE rss_intents (
+        scope TEXT NOT NULL, id TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(scope, id)
+      );
+      CREATE INDEX rss_intents_unresolved ON rss_intents(scope) WHERE status NOT IN ('submitted', 'released');
+      CREATE INDEX rss_intents_active_delivery ON rss_intents(scope)
+        WHERE status='submitted' AND COALESCE(json_extract(payload, '$.delivery'), '') NOT IN ('completed', 'failed');
+      CREATE INDEX rss_intents_failed_delivery ON rss_intents(scope)
+        WHERE status='submitted' AND json_extract(payload, '$.delivery')='failed';
+      CREATE TABLE rss_episodes (
+        scope TEXT NOT NULL, episode_key TEXT NOT NULL, intent_id TEXT NOT NULL,
+        PRIMARY KEY(scope, episode_key),
+        FOREIGN KEY(scope, intent_id) REFERENCES rss_intents(scope, id)
+      );
+      CREATE INDEX rss_episodes_intent ON rss_episodes(scope, intent_id);
+      PRAGMA user_version=3;
     `));
     let closed = false;
     return { connection, transaction, close() { if (!closed) { connection.close(); closed = true; } } };

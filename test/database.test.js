@@ -3,7 +3,32 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openWorkflowDatabase } from '../src/storage/database.js';
+
+test('migrates v2 to RSS storage and preserves persisted workflow data', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'workflow-db-migration-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const filename = path.join(dir, 'workflow.sqlite');
+  const previous = new DatabaseSync(filename);
+  previous.exec(`
+    CREATE TABLE application_config(id INTEGER PRIMARY KEY, revision INTEGER, payload TEXT);
+    INSERT INTO application_config VALUES (1, 7, '{"existing":true}');
+    CREATE TABLE workflow_jobs(id TEXT PRIMARY KEY, payload TEXT);
+    INSERT INTO workflow_jobs VALUES ('existing', '{"status":"done"}');
+    PRAGMA user_version=2;
+  `);
+  previous.close();
+
+  const database = openWorkflowDatabase(filename);
+  try {
+    assert.equal(database.connection.prepare('PRAGMA user_version').get().user_version, 3);
+    assert.equal(database.connection.prepare('SELECT revision FROM application_config WHERE id=1').get().revision, 7);
+    assert.equal(database.connection.prepare('SELECT payload FROM workflow_jobs WHERE id=?').get('existing').payload, '{"status":"done"}');
+  } finally {
+    database.close();
+  }
+});
 
 test('file database commits durably, rolls back failed transactions and rejects unsupported versions', t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'workflow-db-'));
