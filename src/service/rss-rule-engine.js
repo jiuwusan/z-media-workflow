@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { AppError } from '../util/error.js';
 import { log } from '../util/logger.js';
-import { episodeFiles, rssArticles, rssIdentity, rssKey, rssSeason, rssTemplate, rssTitleEpisodes, validateRssRule } from '../domain/rss-series.js';
+import { episodeFiles, rssArticles, rssCategoryRoots, rssIdentity, rssIsPack, rssKey, rssPackCount, rssSeason, rssTemplate, rssTitleEpisodes, rssTorrentWithin, validateRssRule } from '../domain/rss-series.js';
 import { rssSourceHashes } from './rss-torrent.js';
 
 const day = 86400000;
@@ -29,6 +29,7 @@ const downloadingTorrent = new Set(['downloading', 'uploading', 'stalledDL', 'st
 const observableTorrent = new Set(['stoppedDL', 'stoppedUP', 'pausedDL', 'pausedUP', ...downloadingTorrent]);
 const retryable = error => error?.status === 504 || error?.code === 'UPSTREAM_UNAVAILABLE' || error?.upstreamStatus === 429 || error?.upstreamStatus >= 500;
 const readbackLimit = 3;
+const settledCleanup = new Set(['removed', 'absent', 'protected']);
 
 function publicItem({ id, title, feedLabel, ruleName, status, reason, recognition, episodes, skippedEpisodes, workName, season, needsEpisodes, sourceBlocked, canRelease, intentId, hash, tag }) {
   return { id, title, feed: feedLabel, ruleName, status, reason, recognition, episodes, skippedEpisodes, workName, season, needsEpisodes, sourceBlocked, canRelease, intentId, hash, tag };
@@ -43,7 +44,14 @@ export class RssRuleEngine {
 
   get busy() { return Boolean(this.active); }
   orderedRules() { return this.repository.listRules().sort((a, b) => b.priority - a.priority); }
-  settings() { return { rules: this.orderedRules(), ...this.repository.getSettings(), busy: this.busy }; }
+  settings() { return { rules: this.orderedRules(), ...this.repository.getSettings(), pollPackCompletion: this.pollPackCompletion(), busy: this.busy }; }
+  pollPackCompletion() { return this.repository.getCache('settings', 'poll-pack-completion') === true; }
+  seasonReplaced(workId, season) {
+    return this.repository.getCache('replaced-season', rssKey(workId, season)) === true;
+  }
+  async validateCategories(input) {
+    if (!rssCategoryRoots(await this.qbittorrent.categories(), input?.category, input?.packCategory)) throw new AppError('分集分类和全集分类必须使用独立且互不包含的绝对保存目录');
+  }
   history() {
     const { runs, pending } = this.repository.history();
     const rules = this.repository.listRules();
@@ -99,11 +107,20 @@ export class RssRuleEngine {
   setSettings(input) {
     const interval = input?.intervalMinutes;
     if (!Number.isInteger(interval) || interval < 1 || interval > 1440) throw new AppError('执行间隔须为 1–1440 分钟');
-    const settings = this.repository.setSettings(interval);
+    if (input.pollPackCompletion !== undefined && typeof input.pollPackCompletion !== 'boolean') throw new AppError('定时补查设置无效');
+    const settings = this.repository.database.transaction(() => {
+      if (input.pollPackCompletion !== undefined) this.repository.setCache('settings', 'poll-pack-completion', input.pollPackCompletion);
+      return { ...this.repository.setSettings(interval), pollPackCompletion: this.pollPackCompletion() };
+    });
     this.schedule();
     return settings;
   }
-  start() { if (!this.stopping) { this.started = true; this.schedule(); } }
+  start() {
+    if (this.stopping) return;
+    this.started = true;
+    this.schedule();
+    for (const intent of this.repository.packIntents().filter(entry => entry.completionRequested)) this.queuePackCompletion(intent.hash);
+  }
   schedule() {
     clearTimeout(this.timer);
     if (this.started && !this.stopping) this.timer = setTimeout(async () => {
@@ -183,13 +200,14 @@ export class RssRuleEngine {
       if ((item.needsEpisodes || episodes !== undefined) && (!Array.isArray(episodes) || !episodes.length || episodes.length > 201 || episodes.some(number => !Number.isInteger(number) || number < 1 || number > 9999))) throw new AppError('请输入有效的分集号');
       const rule = this.rule(item.ruleId);
       if (!rule.enabled || item.revision !== rule.revision || !rule.feeds.includes(item.feed) || !matching(rule, [item])[0]) throw new AppError('规则已变更，请重新执行规则', 409);
-      if (!Object.hasOwn(await this.qbittorrent.categories(), rule.category)) throw new AppError('下载分类已失效', 409);
+      const roots = rssCategoryRoots(await this.qbittorrent.categories(), rule.category, rule.packCategory);
+      if (!roots) throw new AppError('下载分类或保存目录已失效', 409);
       this.repository.setCache('manual', item.key, { ...identity, season, episodes, recognition: 'manual' });
       this.saveArticle({ ...item, status: 'retry' });
       const observed = new Set();
       const row = await this.prepare(rule, item, false, observed, this.repository);
       const items = [row.item];
-      if (row.candidate) await this.plan([{ ...row.candidate, position: 0 }], observed, false, items);
+      if (row.candidate) await this.plan([{ ...row.candidate, roots, position: 0 }], observed, false, items);
       return this.record(false, items);
     });
   }
@@ -210,7 +228,14 @@ export class RssRuleEngine {
     return articles.map((article, index) => ({ ...article, matched: includes[index] }));
   }
   async execute({ preview = false, ruleId } = {}) {
-    if (!preview) { await this.recover(); await this.monitor(); }
+    if (!preview) {
+      await this.recover();
+      await this.monitor();
+      if (this.pollPackCompletion()) for (const intent of this.repository.packIntents()) {
+        if (this.stopping) break;
+        if (intent.status === 'submitted' || intent.status === 'starting') await this.checkPackCompletion(intent);
+      }
+    }
     const requested = ruleId === undefined ? this.orderedRules().filter(rule => rule.enabled) : [this.rule(ruleId)];
     if (requested.some(rule => !rule.enabled && !preview)) throw new AppError('请先启用下载规则', 409);
     if (!requested.length) return this.record(preview, []);
@@ -219,8 +244,9 @@ export class RssRuleEngine {
     const cache = preview ? this.previewCache() : this.repository;
     for (const rule of requested) {
       if (this.stopping) break;
-      if (!Object.hasOwn(categories, rule.category)) {
-        items.push({ id: rule.id, ruleName: rule.name, status: 'error', reason: '下载分类已失效' });
+      const roots = rssCategoryRoots(categories, rule.category, rule.packCategory);
+      if (!roots) {
+        items.push({ id: rule.id, ruleName: rule.name, status: 'error', reason: '分集或全集分类失效，或保存目录不独立' });
         continue;
       }
       let candidates;
@@ -234,7 +260,7 @@ export class RssRuleEngine {
         }
         const row = await this.prepare(rule, article, preview, observed, cache);
         items.push(row.item);
-        if (row.candidate) prepared.push({ ...row.candidate, position: items.length - 1 });
+        if (row.candidate) prepared.push({ ...row.candidate, roots, position: items.length - 1 });
       }
       if (rule.fullScan) scanned.push(rule);
     }
@@ -322,18 +348,25 @@ export class RssRuleEngine {
     try { hashes = rssSourceHashes(article.source); }
     catch { return save('error', '文章没有有效的种子下载地址'); }
     const manual = this.repository.getCache('manual', article.key);
+    const isPack = rssIsPack(article.title);
     const episodes = manual?.episodes ?? rssTitleEpisodes(article.title);
-    if (!episodes.length) {
+    if (!episodes.length && !isPack) {
       item.needsEpisodes = true;
       try { item.season = rssSeason(article.title).season; } catch { /* season also needs confirmation */ }
       return save('review', '标题集号不明确，请确认作品、季号和分集');
     }
     let result;
     try { result = await this.recognize(article, manual, cache); }
-    catch (error) { return retryable(error) ? save('retry', '识别请求暂未完成，下一轮重试') : save('review', '无法确认作品或季号，请手动确认'); }
+    catch (error) { return retryable(error) ? save('retry', '识别请求暂未完成，下一轮重试') : save(isPack ? 'error' : 'review', '无法确认作品或季号'); }
     const { identity, season, recognition } = result;
     Object.assign(item, { workName: identity.name, season, recognition });
-    if (recognition !== 'manual' && this.ambiguousIdentity(identity, article, cache)) return save('review', '同名作品的年份无法核对，请确认作品和年份');
+    if (recognition !== 'manual' && this.ambiguousIdentity(identity, article, cache)) return save(isPack ? 'error' : 'review', '同名作品的年份无法核对');
+    if (this.seasonReplaced(identity.workId, season)) return save('skipped', '该季全集已完成，跳过后续候选');
+    const packKey = rssKey('whole-season', identity.workId, season);
+    if (!isPack && this.repository.covered(packKey) && this.repository.hasSubmittedPack(identity.workId, season)) {
+      item.episodeKeys = [];
+      return save('skipped', '该季全集已开始下载，跳过新命中的分集');
+    }
     const sourceKey = rssKey(article.source);
     if (!hashes.length) {
       const known = this.repository.getCache('source-hash', sourceKey);
@@ -344,6 +377,7 @@ export class RssRuleEngine {
       try { existing = await this.torrent.inspect(hashes); }
       catch { return save('retry', '未能核对 qBittorrent 已有任务，下一轮重试'); }
       if (existing) {
+        if (isPack) return save('skipped', 'qBittorrent 已存在同哈希任务，跳过重复全集');
         if (!observableTorrent.has(existing.state) || !existing.files.length) return save('retry', '已有同哈希任务的文件状态暂不能确认');
         if (!preview && (this.stopping || !this.currentRule(item))) return save('retry', '规则已暂停或修改，旧任务尚未登记');
         this.remember(article, result, cache);
@@ -351,8 +385,10 @@ export class RssRuleEngine {
       }
     }
     this.remember(article, result, cache);
-    const targets = [...new Set(episodes)].map(number => ({ number, key: rssKey(identity.workId, season, number), label: episodeLabel(season, number) }));
-    return { item, candidate: { item, hashes, sourceKey, targets, workId: identity.workId, category: rule.category } };
+    const targets = isPack ? [{ key: packKey, label: '全集' }]
+      : [...new Set(episodes)].map(number => ({ number, key: rssKey(identity.workId, season, number), label: episodeLabel(season, number) }));
+    return { item, candidate: { item, hashes, sourceKey, targets, workId: identity.workId, kind: isPack ? 'pack' : 'episodes',
+      category: isPack ? rule.packCategory : rule.category, episodeCategory: rule.category, packCategory: rule.packCategory } };
   }
 
   siteKey(source) {
@@ -385,7 +421,7 @@ export class RssRuleEngine {
       const aliases = [sourceKey, ...candidate.hashes];
       const related = new Set(aliases.map(alias => byAlias.get(alias)).filter(Boolean));
       const [group] = related;
-      if (related.size > 1 || (group && (group.workId !== candidate.workId || group.item.season !== item.season))) {
+      if (related.size > 1 || (group && (group.workId !== candidate.workId || group.item.season !== item.season || group.kind !== candidate.kind))) {
         finish('review', '同一下载地址匹配到不同作品或季号，请人工核对');
         continue;
       }
@@ -398,11 +434,11 @@ export class RssRuleEngine {
     }
     if (preview) return;
     for (const group of groups) {
-      const { rows, item, hashes, sourceKey, category } = group;
+      const { rows, item, hashes, sourceKey, category, episodeCategory, packCategory, roots, workId, kind } = group;
       const id = randomUUID();
       const targets = rows.flatMap(row => row.targets);
       const intent = {
-        id, tag: 'zmw-rss-' + id, source: item.source, sourceKey, hashes, category, targets,
+        id, tag: 'zmw-rss-' + id, source: item.source, sourceKey, hashes, category, episodeCategory, packCategory, roots, workId, kind, targets,
         episodes: targets.map(({ key }) => key), status: 'prepared',
         item: { ...item, intentId: id }, items: rows.map(row => ({ ...row.item, intentId: id }))
       };
@@ -470,6 +506,16 @@ export class RssRuleEngine {
   }
 
   selection(intent, torrent) {
+    if (intent.kind === 'pack') {
+      if (!rssTorrentWithin(torrent, intent.roots.pack)) return null;
+      const parsed = episodeFiles(torrent.files, intent.item.season, true);
+      const stems = new Set(parsed.map(({ workStem }) => workStem).filter(Boolean));
+      const episodes = parsed.flatMap(file => file.episodes).sort((a, b) => a - b);
+      const declared = rssPackCount(intent.item.title);
+      if (stems.size > 1 || !episodes.length || (declared !== null && declared !== episodes.length)
+          || !episodes.every((episode, index) => episode === index + 1)) return null;
+      return { selected: parsed.map(file => file.index), files: torrent.files.map(({ index, name }) => ({ index, name })), packEpisodes: episodes, packWorkStem: [...stems][0] };
+    }
     const wanted = new Set(intent.targets.map(target => target.number));
     const mapped = new Set(), selected = [];
     for (const file of episodeFiles(torrent.files, intent.item.season)) {
@@ -489,13 +535,15 @@ export class RssRuleEngine {
 
   async apply(intent, manual = false) {
     const finish = (status, reason, phase) => this.intentResult(intent, status, reason, phase);
-    const current = () => !this.stopping && (intent.items ?? [intent.item]).every(item => this.currentRule(item));
+    const current = () => !this.stopping && (intent.kind !== 'episodes' || !this.seasonReplaced(intent.workId, intent.item.season))
+      && (intent.items ?? [intent.item]).every(item => this.currentRule(item));
     if (intent.status === 'prepared' && intent.targets) {
       if (!current()) return finish('retry', '规则已暂停或修改，下载尚未提交', 'released');
       let categories;
       try { categories = await this.qbittorrent.categories(); }
       catch { return finish('retry', '无法核对下载分类，将在下一轮重试'); }
       if (!categories || !Object.hasOwn(categories, intent.category)) return finish('retry', '下载分类已失效，下载尚未提交', 'released');
+      if (intent.roots && JSON.stringify(rssCategoryRoots(categories, intent.episodeCategory, intent.packCategory)) !== JSON.stringify(intent.roots)) return finish('retry', '分类保存目录已变化，下载尚未提交', 'released');
       if (!current()) return finish('retry', '规则已暂停或修改，下载尚未提交', 'released');
       if (this.repository.getCache('blocked-source', this.siteKey(intent.source))) {
         for (const item of intent.items) item.sourceBlocked = true;
@@ -532,6 +580,7 @@ export class RssRuleEngine {
     if (intent.targets) {
       let selection;
       try { selection = this.selection(intent, torrent); } catch { /* leave the torrent stopped */ }
+      if (!selection && intent.kind === 'pack') return finish('error', '全集文件无法确认属于同一季连续分集或保存目录不符，任务保持停止', 'released');
       if (!selection) return finish('awaiting_selection', '目标集缺失、重复或与非目标集共用文件，请在 qBittorrent 核对');
       if (!manual && intent.files && (intent.files.length !== selection.files.length || !intent.files.every((file, index) => file.index === selection.files[index]?.index && file.name === selection.files[index]?.name))) {
         return finish('awaiting_selection', '文件清单已变化，请在 qBittorrent 核对');
@@ -555,14 +604,104 @@ export class RssRuleEngine {
   async recover() {
     for (const intent of this.repository.intents()) {
       if (this.stopping) break;
+      if (intent.superseded) continue;
       if ((intent.readbacks ?? 0) >= readbackLimit) continue;
       const results = await this.apply(intent);
       if (results.some(result => result.status === 'submitted')) this.record(false, results);
     }
   }
 
+  torrentCompleted(hash) {
+    if (this.stopping) return Promise.resolve();
+    const packs = this.repository.packIntents(hash);
+    if (!packs.length) return Promise.resolve();
+    this.repository.database.transaction(() => {
+      for (const pack of packs) this.repository.updateIntentDetails(pack.id, { completionRequested: true });
+    });
+    return this.queuePackCompletion(hash);
+  }
+
+  queuePackCompletion(hash) {
+    if (this.stopping) return Promise.resolve();
+    if (this.active) return this.active.then(() => this.queuePackCompletion(hash), () => this.queuePackCompletion(hash));
+    return this.exclusive(async () => {
+      for (const pack of this.repository.packIntents(hash)) {
+        if (pack.completionRequested) await this.checkPackCompletion(pack);
+      }
+    }).catch(() => log('rss.pack.completion.failed', { message: '全集完成核验失败，已保留待核对记录' }));
+  }
+
+  async checkPackCompletion(pack) {
+    if (this.stopping || !['starting', 'submitted'].includes(pack.status) || !pack.packEpisodes?.length) return;
+    let torrent, roots;
+    try {
+      torrent = await this.torrent.reconcile(pack);
+      roots = rssCategoryRoots(await this.qbittorrent.categories(), pack.episodeCategory, pack.packCategory);
+    } catch { return; }
+    if (!torrent || unusableTorrent.has(torrent.state) || !roots || JSON.stringify(roots) !== JSON.stringify(pack.roots)
+        || !rssTorrentWithin(torrent, roots.pack) || !this.torrent.matches(pack, torrent)) return;
+    const selected = new Set(pack.selected);
+    if (!torrent.files.filter(file => selected.has(file.index)).every(fileComplete)) return;
+    const oldTasks = this.repository.seasonIntents(pack.workId, pack.item.season).filter(intent => intent.kind === 'episodes' && intent.category === pack.episodeCategory);
+    const covered = new Set(pack.packEpisodes);
+    if (oldTasks.some(old => old.targets.some(({ number }) => !covered.has(number)))) {
+      if (!pack.coverageWarning) this.repository.database.transaction(() => {
+        this.repository.updateIntentDetails(pack.id, { coverageWarning: true });
+        this.record(false, pack.items.map(item => ({ ...item, status: 'error', reason: '全集不覆盖已安排的整季分集，保留全部旧任务' })));
+      });
+      return;
+    }
+    if (!pack.replacementVerified) pack = this.repository.database.transaction(() => {
+      if (pack.status === 'starting') this.storeIntent(pack, 'submitted');
+      this.repository.setCache('replaced-season', rssKey(pack.workId, pack.item.season), true);
+      return this.repository.updateIntentDetails(pack.id, { replacementVerified: true, delivery: 'completed' });
+    });
+    const cleanup = { ...pack.cleanup };
+    for (const old of oldTasks) {
+      if (this.stopping) break;
+      if (settledCleanup.has(cleanup[old.id])) continue;
+      try { cleanup[old.id] = await this.cleanEpisodeTask(old, pack, roots, cleanup); }
+      catch { cleanup[old.id] = 'pending'; }
+      this.repository.database.transaction(() => {
+        this.repository.updateIntentDetails(pack.id, { cleanup });
+        if (['removed', 'absent'].includes(cleanup[old.id])) this.repository.updateIntentDetails(old.id, { superseded: true });
+      });
+    }
+    if (this.stopping || oldTasks.some(old => !settledCleanup.has(cleanup[old.id]))) return;
+    this.repository.database.transaction(() => {
+      this.repository.updateIntentDetails(pack.id, { replacementDone: true, completionRequested: false, cleanup });
+      const removed = Object.values(cleanup).filter(status => status === 'removed').length;
+      const absent = Object.values(cleanup).filter(status => status === 'absent').length;
+      const protectedCount = Object.values(cleanup).filter(status => status === 'protected').length;
+      const reason = `全集已完成，已清理 ${removed} 个旧任务，${absent} 个任务已不存在，保留 ${protectedCount} 个无法安全核验的任务`;
+      const items = pack.items.map(item => ({ ...item, status: 'completed', episodes: pack.packEpisodes.map(number => episodeLabel(item.season, number)), reason }));
+      items.forEach(item => this.saveArticle(item));
+      this.record(false, items);
+    });
+  }
+
+  async cleanEpisodeTask(old, pack, roots, cleanup) {
+    if (old.hash === pack.hash || old.roots?.episodes.normalized !== roots.episodes.normalized) return 'protected';
+    let torrent;
+    try { torrent = await this.torrent.reconcile(old); }
+    catch (error) { if (error.code === 'RSS_TORRENT_CONFLICT') return 'protected'; throw error; }
+    if (!torrent) return 'absent';
+    if (!rssTorrentWithin(torrent, roots.episodes) || !this.torrent.matches(old, torrent)) return 'protected';
+    let files;
+    try { files = episodeFiles(torrent.files, old.item.season, true); }
+    catch { return 'protected'; }
+    const covered = new Set(pack.packEpisodes);
+    const stems = new Set(files.map(({ workStem }) => workStem).filter(Boolean));
+    if (!files.length || stems.size > 1 || (stems.size && pack.packWorkStem && !stems.has(pack.packWorkStem))
+        || files.some(file => file.episodes.some(number => !covered.has(number)))) return 'protected';
+    if (this.stopping) return 'pending';
+    this.repository.updateIntentDetails(pack.id, { cleanup: { ...cleanup, [old.id]: 'pending' } });
+    await this.torrent.remove(old.hash);
+    return await this.torrent.inspect(old.hash) ? 'pending' : 'removed';
+  }
+
   async monitor() {
-    const receipts = [...this.repository.submittedIntents(), ...this.repository.failedIntents()].sort((a, b) => a.hash.localeCompare(b.hash));
+    const receipts = [...this.repository.submittedIntents(), ...this.repository.failedIntents()].filter(intent => intent.kind !== 'pack' && !intent.superseded).sort((a, b) => a.hash.localeCompare(b.hash));
     let hash, torrent;
     for (const intent of receipts) {
       if (this.stopping) break;

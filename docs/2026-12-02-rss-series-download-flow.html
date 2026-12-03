@@ -75,11 +75,11 @@
   </header>
   <main class="wrap">
     <nav aria-label="文档目录">
-      <a href="#flow">完整流程图</a><a href="#rules">扫描与候选</a><a href="#api">接口调用</a><a href="#example">仅下载第 05 集</a><a href="#recovery">状态与恢复</a><a href="#acceptance">验收场景</a>
+      <a href="#flow">分集流程图</a><a href="#rules">扫描与候选</a><a href="#api">接口调用</a><a href="#example">仅下载第 05 集</a><a href="#pack">全集替换</a><a href="#recovery">状态与恢复</a><a href="#acceptance">验收场景</a>
     </nav>
 
     <section id="flow">
-      <h2>完整流程图</h2>
+      <h2>分集下载流程图</h2>
       <figure aria-labelledby="flow-caption">
         <div class="legend"><span>候选阶段 · 不取种</span><span>qBittorrent 可能向订阅站取种</span><span>qBittorrent 本地任务操作</span></div>
         <div class="flow">
@@ -87,7 +87,7 @@
           <div class="edge"><span aria-hidden="true">↓</span>按规则和订阅源匹配</div>
           <div class="fork">
             <div class="node"><strong>标题能确认作品、季和单集或集号范围？</strong><small>解析标题集号，作品优先使用确认记录和识别缓存，必要时调用 AI</small></div>
-            <div class="branch"><strong>无法确认 → 暂不取种</strong><small>AI 超时下轮重试。仍无法识别、只有“全集”或集号冲突时，人工补充后进入候选。</small></div>
+            <div class="branch"><strong>无法确认 → 暂不取种</strong><small>AI 超时下轮重试。普通分集无法识别或集号冲突时可人工补充。明确标记的全集进入全集替换流程。</small></div>
           </div>
           <div class="edge"><span aria-hidden="true">↓</span>作品、季与集号可确认</div>
           <div class="fork">
@@ -128,7 +128,7 @@
       </div>
       <ol>
         <li><strong>筛选规则。</strong> 按列表顺序使用正则进行包含和排除匹配，关闭正则时使用标题关键词匹配。规则优先级默认为 <code>0</code>，同级按创建先后，上移或下移改变后续执行顺序。先在同轮的分集层面比较规则优先级，再比较该规则内订阅源的顺序，同源仍同分时按稳定文章键排序。</li>
-        <li><strong>提取季和集。</strong> 标题 <code>S01E15-E16</code> 展开为第 15、16 集，<code>第03–05集</code> 在缺季号时按 <code>S01</code>。单集也可直接进入候选。全集、范围不明、标题中多种写法冲突时进入人工确认，确认时补足作品、季和无法解析的集号。</li>
+        <li><strong>提取季和集。</strong> 标题 <code>S01E15-E16</code> 展开为第 15、16 集，<code>第03–05集</code> 在缺季号时按 <code>S01</code>。普通分集范围不明或多种写法冲突时进入人工确认。明确标记的全集按作品和季进入全集替换流程。</li>
         <li><strong>确认作品身份。</strong> 先复用已确认文章和同源标题模板缓存。模板要保留作品、年份等消歧信息，去除分集、分辨率与编码差异。模板未命中或信息冲突时，调用 AI 识别标题，置信不足转人工。缓存记录来源与识别版本，人工确认后可更新对应映射。分集范围仍逐篇从标题解析。</li>
         <li><strong>以分集去重。</strong> 键为稳定作品 ID、季号及集号。记录区分临时占位、已接受下载、已完成。第 05 集上一轮已接受低优先源时，下一轮出现高优先源仍跳过。首轮扫描时旧规则已覆盖的 1080p 分集不会因为新规则命中 2160p 被重复下载，新命中的缺集仍可候选。</li>
         <li><strong>核对同哈希旧任务。</strong> 当哈希可由 magnet 或已验证的映射取得时，先本地读取任务和文件。只有明确匹配剧集、文件优先级大于零且进度为 <code>1</code> 的文件可以计为已完成。选中但未完成的文件仅在任务状态确认仍待下载或下载中时计为已接受。优先级为零、缺失文件、错误或无法验证状态的文件不计为覆盖。旧任务由原拥有方管理，遇到重复哈希但归属不明时转对账。引擎不预扫媒体库或批量导入旧任务。</li>
@@ -211,6 +211,18 @@ POST /api/v2/torrents/start       hashes=HASH</code></pre>
       <p>如果第 04、05 集共用 <code>S01E04-E05.mkv</code>，qBittorrent 无法在一个文件内只选第 05 集。任务保持停止并转人工确认。优先级为零的文件不会作为目标下载文件，BitTorrent 分片跨文件边界时可能仍传输相邻文件的部分字节。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)#get-torrent-contents">文件与分片字段</a> · <a href="https://www.bittorrent.org/beps/bep_0003.html">BitTorrent 协议的多文件分片</a></p>
     </section>
 
+    <section id="pack">
+      <h2>全集替换</h2>
+      <ol>
+        <li>规则通过 <code>category</code> 与 <code>packCategory</code> 分别指定分集和全集分类。两个分类的绝对保存目录互不包含。</li>
+        <li>标题明确标记全集时，识别作品和季号，按规则及来源优先级选出一个候选。在全集分类停止添加，然后用本地文件清单确认同一作品同季的连续分集，选择全部正片并启动。</li>
+        <li>全集确认启动后，后续 RSS 轮次新命中的同一作品同一季分集直接跳过。此前已添加的分集继续运行，等待全集完成核验后清理。</li>
+        <li>现有 <code>POST /api/webhooks/qbittorrent/completed</code> 接收 <code>hash</code>。引擎按任务哈希核对分类、目录、文件选集和进度，确认全集覆盖已安排的旧分集。替换判断只读取 qBittorrent。</li>
+        <li>旧任务需由引擎创建，仍在分集分类及目录内，并能确认属于同一作品同一季。逐个持久化清理意图后调用 <code>POST /api/v2/torrents/delete</code>，表单包含单个 <code>hashes</code> 与 <code>deleteFiles=true</code>。随后按哈希回查，不能安全核对的旧任务保留。</li>
+        <li><code>PUT /api/download-rules/settings</code> 支持 <code>pollPackCompletion</code>，默认 <code>false</code>。开启后按 RSS 执行周期补查全集完成状态。重复回调或补查读取原清理进度。</li>
+      </ol>
+    </section>
+
     <section id="recovery">
       <h2>状态与异常恢复</h2>
       <div class="scroll" tabindex="0" role="region" aria-label="异常恢复策略">
@@ -233,7 +245,7 @@ POST /api/v2/torrents/start       hashes=HASH</code></pre>
     <section id="acceptance">
       <h2>验收场景</h2>
       <ul>
-        <li>定时执行、手动执行和规则新版本全扫均按同一候选选择流程进行。预览、全覆盖、优先级落选与全集未确认的文章均产生零次取种请求和零次任务写入。</li>
+        <li>定时执行、手动执行和规则新版本全扫均按同一候选选择流程进行。预览、已覆盖分集、优先级落选与无法确认作品和季的文章均产生零次取种请求和零次任务写入。</li>
         <li>同轮同集的高优先源胜出。上一轮已接受低优先源后，下一轮的高优先源跳过。规则改为 2160p 后旧集跳过，新集保留。</li>
         <li>旧任务文件按优先级、进度及任务状态判断覆盖。旧任务第 03 集已下载、第 04 集在排队、第 05 集未选中时，引擎不把第 05 集算作已覆盖，也不改写旧任务。</li>
         <li>03–05 选单集时验证请求顺序为停止添加、读取清单、修改文件、完整回读、启动。存在合并文件、优先级不符或回读为空时，断言零次启动。</li>

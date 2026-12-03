@@ -36,6 +36,7 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
   const item = { id: 'candidate1', ruleName: '示例规则', title: '示例剧.E05', feed: '来源乙', status: 'matched', episodes: ['S01E05'], skippedEpisodes: ['S01E04'], recognition: 'template' };
   let rules = [], runs = [], reviews = [pending, retry, pendingAdd], saved, reviewed, rechecked, runBody, reorderBody;
   let intervalMinutes = 15;
+  let pollPackCompletion = false;
   let jobs = 0;
   const pollCalls = new Map();
   await page.route('**/api/**', async route => {
@@ -45,7 +46,7 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
     if (path === '/api/setup/status') data = { initialized: true };
     if (path === '/api/auth/session') data = { csrfToken: 'mock' };
     if (path === '/api/qbittorrent/rss') data = { 来源甲: { url: first }, 来源乙: { url: second } };
-    if (path === '/api/qbittorrent/categories') data = { series: { name: 'series' } };
+    if (path === '/api/qbittorrent/categories') data = { series: { name: 'series' }, packs: { name: 'packs' } };
     if (path === '/api/download-rules') {
       if (request.method() === 'POST') {
         saved = request.postDataJSON();
@@ -54,7 +55,7 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
           { ...saved, id: 'rule2', name: '备用规则', enabled: false, priority: 0, fullScan: true },
         ];
       }
-      data = { rules, intervalMinutes, busy: false };
+      data = { rules, intervalMinutes, pollPackCompletion, busy: false };
     }
     if (path === '/api/download-rules/rule1' && request.method() === 'PATCH') {
       data = Object.assign(rules.find(rule => rule.id === 'rule1'), request.postDataJSON());
@@ -67,8 +68,8 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
       data = { ok: true };
     }
     if (path === '/api/download-rules/settings') {
-      ({ intervalMinutes } = request.postDataJSON());
-      data = { intervalMinutes };
+      ({ intervalMinutes, pollPackCompletion = pollPackCompletion } = request.postDataJSON());
+      data = { intervalMinutes, pollPackCompletion };
     }
     if (path === '/api/download-rules/history') data = { runs, pending: reviews };
     if (path === '/api/download-rules/run') {
@@ -119,8 +120,11 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
   await dialog.getByText(/包含条件第 2 行/).waitFor({ timeout: 4000 });
   assert.equal(saved, undefined);
   await dialog.getByLabel('包含条件').fill('示例剧');
-  await dialog.getByLabel('指定分类').click();
+  await dialog.getByLabel('分集分类').click();
   await page.getByRole('option', { name: 'series', exact: true }).click();
+  await page.getByRole('option', { name: 'packs', exact: true }).waitFor({ state: 'hidden' });
+  await dialog.getByLabel('全集分类').click();
+  await page.getByRole('option', { name: 'packs', exact: true }).click();
   await dialog.getByRole('checkbox', { name: '来源甲', exact: true }).locator('..').click();
   await dialog.getByRole('checkbox', { name: '来源乙', exact: true }).locator('..').click();
   const sourceRows = dialog.locator('.rule-feed-row');
@@ -134,7 +138,7 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
   await secondRow.getByRole('button', { name: '将来源乙上移' }).click();
   await dialog.getByRole('button', { name: '保存规则' }).click();
   await dialog.waitFor({ state: 'hidden' });
-  assert.deepEqual(saved, { name: '示例规则', include: '示例剧', exclude: '', regex: true, category: 'series', feeds: [second, first] });
+  assert.deepEqual(saved, { name: '示例规则', include: '示例剧', exclude: '', regex: true, category: 'series', packCategory: 'packs', feeds: [second, first] });
   await page.getByRole('button', { name: '将规则备用规则上移' }).click();
   await page.waitForFunction(() => document.querySelector('.rule-order button')?.getAttribute('aria-label') === '将规则备用规则上移');
   assert.deepEqual(reorderBody, { id: 'rule2', direction: 'up' });
@@ -185,6 +189,9 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
   await page.getByRole('button', { name: '保存间隔', exact: true }).click();
   await page.getByText('执行间隔已保存', { exact: true }).waitFor();
   assert.equal(intervalMinutes, 21);
+  await page.getByRole('switch', { name: '定时补查全集完成状态', checked: false }).locator('..').click();
+  await page.getByRole('switch', { name: '定时补查全集完成状态', checked: true }).waitFor({ state: 'attached' });
+  assert.equal(pollPackCompletion, true);
   await row.getByRole('button', { name: '预览', exact: true }).click();
   await page.getByText('后台任务失败原因', { exact: true }).waitFor();
   assert.equal(await preview.count(), 0);

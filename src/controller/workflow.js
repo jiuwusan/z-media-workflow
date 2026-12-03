@@ -1,7 +1,7 @@
 import { AppError } from '../util/error.js';
 import { pagination, scanInput, mediaType, text } from '../util/validation.js';
 import { validateIdentity } from '../domain/media.js';
-export function workflowController(workflow, mediaLibrary, jellyfin) {
+export function workflowController(workflow, mediaLibrary, jellyfin, rssRules) {
   const accepted = (ctx, job) => { ctx.status = 202; ctx.body = { data: job }; };
   return {
     checkTorrents(ctx) {
@@ -17,7 +17,9 @@ export function workflowController(workflow, mediaLibrary, jellyfin) {
     completed(ctx) {
       const body = ctx.request.body ?? {};
       if (typeof body.hash !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(body.hash)) throw new AppError('torrent hash 无效');
-      accepted(ctx, workflow.enqueue({ hash: body.hash.toLowerCase(), ...(body.type ? { type: mediaType(body.type) } : {}) }));
+      const input = { hash: body.hash.toLowerCase(), ...(body.type ? { type: mediaType(body.type) } : {}) };
+      void rssRules?.torrentCompleted(input.hash);
+      accepted(ctx, workflow.enqueue(input));
     },
     scan(ctx) { accepted(ctx, workflow.enqueue(scanInput(ctx.request.body ?? {}))); },
     identify(ctx) {

@@ -71,6 +71,7 @@ export class RssTorrentService {
     }
     return result.map(torrent => ({
       hash: torrent.hash.toLowerCase(), category: torrent.category,
+      savePath: torrent.save_path,
       tags: torrent.tags.split(',').map(tag => tag.trim()).filter(Boolean),
       stopped: stoppedStates.has(torrent.state), active: activeStates.has(torrent.state), state: torrent.state
     }));
@@ -132,5 +133,10 @@ export class RssTorrentService {
 
   start(hash) {
     return this.http('torrents/start', { method: 'POST', form: { hashes: hash }, includeStatus: true });
+  }
+
+  remove(hash) {
+    if (!validHash(hash)) throw new AppError('种子 hash 无效');
+    return this.http('torrents/delete', { method: 'POST', form: { hashes: hash, deleteFiles: true }, includeStatus: true });
   }
 }

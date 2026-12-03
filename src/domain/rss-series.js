@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { posix, win32 } from 'node:path';
 import { isVideo, normalizeName } from './media.js';
 import { AppError } from '../util/error.js';
 
@@ -30,11 +31,12 @@ export function rssArticles(tree) {
 }
 
 export function validateRssRule(input) {
-  const { name, enabled = false, include = '', exclude = '', regex = true, category, feeds, priority = 0 } = input ?? {};
+  const { name, enabled = false, include = '', exclude = '', regex = true, category, packCategory, feeds, priority = 0 } = input ?? {};
   if (typeof name !== 'string' || !name.trim() || name.length > 200) throw new AppError('请输入规则名称（最多 200 字）');
   if (typeof enabled !== 'boolean' || typeof regex !== 'boolean' || !Number.isSafeInteger(priority)) throw new AppError('规则状态、匹配模式或优先级无效');
   if ([include, exclude].some(value => typeof value !== 'string' || value.length > 4000)) throw new AppError('包含或排除条件过长');
   if (typeof category !== 'string' || !category.trim() || category.length > 200) throw new AppError('请选择下载分类');
+  if (typeof packCategory !== 'string' || !packCategory.trim() || packCategory.length > 200 || packCategory === category) throw new AppError('请选择不同的分集分类和全集分类');
   if (!Array.isArray(feeds) || !feeds.length || feeds.length > 100 || new Set(feeds).size !== feeds.length || feeds.some(feed => {
     if (typeof feed !== 'string' || feed.length > 4000) return true;
     try { return !['http:', 'https:'].includes(new URL(feed).protocol); } catch { return true; }
@@ -44,7 +46,44 @@ export function validateRssRule(input) {
       if (regex && line.trim()) { try { new RegExp(line.trim(), 'iu'); } catch { throw new AppError(`${label}第 ${index + 1} 行正则无效`); } }
     });
   }
-  return { name: name.trim(), enabled, include, exclude, regex, category, feeds, priority };
+  return { name: name.trim(), enabled, include, exclude, regex, category, packCategory, feeds, priority };
+}
+
+export function rssIsPack(title) {
+  const text = title.normalize('NFKC');
+  return !/非全集|全集(?:预告|试看)/u.test(text) && (Boolean(rssPackCount(text))
+    || /全集|全[一二三四五六七八九十\d]*季|完结(?:打包|合集)|(?<![a-z])(?:complete[ ._-]+season|season[ ._-]+pack|S\d{1,3}[ ._-]+complete)(?![a-z])/iu.test(text));
+}
+
+export function rssPackCount(title) {
+  return Number(/全\s*(\d{1,4})\s*[集话話]/u.exec(title.normalize('NFKC'))?.[1]) || null;
+}
+
+function remotePath(value) {
+  if (typeof value !== 'string' || !value || /[\u0000-\u001f]/u.test(value) || /^[\\/]{2}[?.][\\/]/u.test(value)) return null;
+  const windows = /^[a-z]:[\\/]|^(?:\\\\|\/\/)[^\\/]/i.test(value);
+  const path = windows ? win32 : posix;
+  if (!path.isAbsolute(value) || (windows && !/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(value)) || (!windows && value.includes('\\'))) return null;
+  if (value.split(/[\\/]/u).some(part => part === '..' || (windows && /[. ]$/u.test(part)))) return null;
+  const normalized = path.normalize(value).replaceAll('\\', '/').replace(/\/+$/u, '');
+  return { windows, normalized: windows ? normalized.toLowerCase() : normalized };
+}
+
+const containsPath = (root, path) => root === path || path.startsWith(root + '/');
+
+export function rssCategoryRoots(categories, category, packCategory) {
+  if (!categories || !category || !packCategory || !Object.hasOwn(categories, category) || !Object.hasOwn(categories, packCategory)) return null;
+  const episodes = remotePath(categories[category]?.savePath), pack = remotePath(categories[packCategory]?.savePath);
+  if (!episodes?.normalized || !pack?.normalized || episodes.windows !== pack.windows) return null;
+  const oldPath = episodes.normalized.toLowerCase(), newPath = pack.normalized.toLowerCase();
+  if (containsPath(oldPath, newPath) || containsPath(newPath, oldPath)) return null;
+  return { episodes, pack };
+}
+
+export function rssTorrentWithin(torrent, root) {
+  const path = remotePath(torrent?.savePath);
+  return Boolean(path && path.windows === root.windows && containsPath(root.normalized, path.normalized) && torrent.files.length && torrent.files.every(file =>
+    !/[\u0000-\u001f:]/u.test(file.name) && file.name.split(/[\\/]/u).every(part => part && part !== '.' && part !== '..' && (!path.windows || !/[. ]$/u.test(part)))));
 }
 
 const seasonEpisode = /(?<![a-z0-9])S(\d{1,3})[ ._-]*EP?(\d{1,4})(?:[ ._-]*[-~–—][ ._-]*(?:EP?)?(\d{1,4}))?(?![a-z0-9])/giu;
@@ -109,19 +148,24 @@ export function rssIdentity(value) {
   return { name, year, nameKey: rssKey('series-name', normalizeName(name)), workId: rssKey('series', normalizeName(name), year) };
 }
 
-export function episodeFiles(files, season) {
+export function episodeFiles(files, season, strict = false) {
   const results = [];
   for (const file of files) {
     if (!isVideo(file.name) || /(?:^|[ ._/-])(?:sample|trailer)(?:$|[ ._/-])/iu.test(file.name)) continue;
     const parts = file.name.normalize('NFKC').split(/[\\/]/u);
     const named = parts.at(-1);
     const markers = episodeMarkers(named);
-    if (!markers.length) continue;
+    if (!markers.length) {
+      if (strict) throw new AppError('文件清单包含无法识别集号的正片');
+      continue;
+    }
     const fileSeason = rssSeason(parts.join('/'));
     if (fileSeason.explicit && fileSeason.season !== season) throw new AppError('种子文件季号与确认季号不一致');
     const episodes = rssTitleEpisodes(named);
     if (!episodes.length) throw new AppError('种子文件集号范围无效');
-    results.push({ index: file.index, episodes });
+    const first = Math.min(...markers.map(({ match }) => match.index));
+    const title = named.slice(0, first).replace(/^\s*(?:\[[^\]]*\]\s*)+/u, '').replace(releaseTag, '').replace(/\b(?:19|20)\d{2}\b/gu, '');
+    results.push({ index: file.index, episodes, ...(strict ? { workStem: normalizeName(title) } : {}) });
   }
   return results;
 }

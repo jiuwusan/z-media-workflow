@@ -13,6 +13,7 @@ const runs = ref([]);
 const pending = ref([]);
 const intervalMinutes = ref(15);
 const savedInterval = ref(15);
+const pollPackCompletion = ref(false);
 const busy = ref(false);
 const loading = ref(false);
 const ready = ref(false);
@@ -73,6 +74,7 @@ async function load() {
       rules.value = data.rules ?? [];
       if (intervalMinutes.value === savedInterval.value) intervalMinutes.value = data.intervalMinutes;
       savedInterval.value = data.intervalMinutes;
+      pollPackCompletion.value = data.pollPackCompletion === true;
       busy.value = Boolean(data.busy);
       ready.value = true;
     }],
@@ -105,6 +107,7 @@ function openRule(row) {
     exclude: row?.exclude ?? '',
     regex: row?.regex ?? true,
     category: row?.category ?? '',
+    packCategory: row?.packCategory ?? '',
     feeds: [...(row?.feeds ?? [])],
   };
   formErrors.value = {};
@@ -114,7 +117,9 @@ function openRule(row) {
 function validateRule(form) {
   const errors = {};
   if (!form.name.trim()) errors.name = '请输入规则名称';
-  if (!form.category || !categoryNames.value.includes(form.category)) errors.category = '请选择有效的下载分类';
+  if (!form.category || !categoryNames.value.includes(form.category)) errors.category = '请选择有效的分集分类';
+  if (!form.packCategory || !categoryNames.value.includes(form.packCategory)) errors.packCategory = '请选择有效的全集分类';
+  else if (form.packCategory === form.category) errors.packCategory = '全集和分集必须使用不同分类';
   if (!form.feeds.length) errors.feeds = '请至少选择一个订阅源';
   if (form.feeds.length > 100) errors.feeds = '最多选择 100 个订阅源';
   if (form.regex) {
@@ -210,6 +215,12 @@ async function saveSettings() {
     savedInterval.value = value;
     ElMessage.success('执行间隔已保存');
   });
+}
+
+async function togglePackPolling(value) {
+  await mutate('pack-polling', root + '/settings', {
+    method: 'PUT', body: { intervalMinutes: savedInterval.value, pollPackCompletion: value },
+  }, result => { pollPackCompletion.value = result.pollPackCompletion; });
 }
 
 function viewRun(run) {
@@ -337,6 +348,9 @@ onMounted(load);
         <el-form-item>
           <el-button native-type="submit" :loading="action === 'settings'" :disabled="!ready || loading || Boolean(action) || intervalMinutes === savedInterval">保存间隔</el-button>
         </el-form-item>
+        <el-form-item label="定时补查全集完成状态">
+          <el-switch :model-value="pollPackCompletion" aria-label="定时补查全集完成状态" :disabled="!ready || loading || Boolean(action)" @change="togglePackPolling" />
+        </el-form-item>
       </el-form>
       <div class="button-group">
         <el-tag v-if="busy || action === 'run' || action === 'preview'" type="warning" role="status" round>引擎正在运行</el-tag>
@@ -388,6 +402,7 @@ onMounted(load);
           <template #default="{ row }">
             <span>{{ row.category }}</span>
             <span v-if="row.category && !categoryNames.includes(row.category)" class="rule-note warning">分类不可用</span>
+            <span class="rule-note" :class="categoryNames.includes(row.packCategory) ? 'muted' : 'warning'">全集 · {{ row.packCategory || '未配置' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="订阅源优先顺序" min-width="175">
@@ -475,9 +490,9 @@ onMounted(load);
       <el-form-item label="排除条件" :error="formErrors.exclude">
         <el-input v-model="ruleForm.exclude" type="textarea" :autosize="{ minRows: 2, maxRows: 8 }" maxlength="4000" placeholder="每行一项，命中任一项即跳过" />
       </el-form-item>
-      <el-form-item label="指定分类" :error="formErrors.category">
-        <el-select v-model="ruleForm.category" filterable placeholder="请选择 qBittorrent 分类">
-          <el-option v-if="ruleForm.category && !categoryNames.includes(ruleForm.category)" :label="`${ruleForm.category}（不可用）`" :value="ruleForm.category" disabled />
+      <el-form-item v-for="[field, label] in [['category', '分集分类'], ['packCategory', '全集分类']]" :key="field" :label="label" :error="formErrors[field]">
+        <el-select v-model="ruleForm[field]" filterable placeholder="请选择 qBittorrent 分类">
+          <el-option v-if="ruleForm[field] && !categoryNames.includes(ruleForm[field])" :label="`${ruleForm[field]}（不可用）`" :value="ruleForm[field]" disabled />
           <el-option v-for="category in categoryNames" :key="category" :label="category" :value="category" />
         </el-select>
       </el-form-item>

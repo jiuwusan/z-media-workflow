@@ -10,7 +10,7 @@ import { lifecycleController } from '../controller/lifecycle.js';
 import { rssRulesController } from '../controller/rss-rules.js';
 export function createRouter(config, services) {
   const router = new Router();
-  const auth = authController(config, services.auth), workflow = workflowController(services.workflow, services.mediaLibrary, services.jellyfin), qbt = qbittorrentController(services.qbittorrent, config), system = systemController(config, services);
+  const auth = authController(config, services.auth), workflow = workflowController(services.workflow, services.mediaLibrary, services.jellyfin, services.rssRules), qbt = qbittorrentController(services.qbittorrent, config), system = systemController(config, services);
   const { admin, webhook, cleanup: cleanupAuth } = authenticationMiddleware(services.auth);
   const history = historyController(services), recovery = recoveryController(services.recovery);
   const configuration = configurationController(services.configuration);

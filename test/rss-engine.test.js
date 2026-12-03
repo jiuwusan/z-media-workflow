@@ -19,7 +19,7 @@ function fixture(t, options = {}) {
     add: async plan => {
       const entry = entries.get(plan.source);
       added.push(plan);
-      jobs.set(plan.tag, { ...entry, files: entry.files.map(file => ({ ...file, priority: 1 })), stopped: true, active: false });
+      jobs.set(plan.tag, { ...entry, category: plan.category, savePath: plan.category === 'Packs' ? '/media/packs' : '/media/episodes', files: entry.files.map(file => ({ ...file, priority: 1 })), stopped: true, active: false });
       return entry.hash;
     },
     reconcile: async plan => jobs.get(plan.tag) ?? null,
@@ -36,14 +36,15 @@ function fixture(t, options = {}) {
     }
   };
   const identify = async title => { calls.push(title); return options.identify ? options.identify(title) : { name: 'Example', year: 2026 }; };
-  const engineOptions = { repository, torrent, identify, model: 'mock', qbittorrent: { rss: async () => feeds, categories: async () => ({ TV: {} }) } };
+  const categories = { TV: { savePath: '/media/episodes' }, Packs: { savePath: '/media/packs' } };
+  const engineOptions = { repository, torrent, identify, model: 'mock', qbittorrent: { rss: async () => feeds, categories: async () => categories } };
   const engine = new RssRuleEngine(engineOptions);
   const add = (where, row, episodes) => {
     feeds[where].articles.push(row);
     entries.set(row.torrentURL, { hash: (entries.size + 1).toString(16).padStart(40, '0'), files: episodes.map((episode, index) => ({ index, name: `Example.S01E${episode}.mkv` })) });
   };
-  const rule = { enabled: true, name: 'Example', category: 'TV', feeds: [high, low] };
-  return { engine, restart: () => new RssRuleEngine(engineOptions), rule, add, added, submitted, calls, repository, torrent, entries, feeds };
+  const rule = { enabled: true, name: 'Example', category: 'TV', packCategory: 'Packs', feeds: [high, low] };
+  return { engine, restart: () => new RssRuleEngine(engineOptions), rule, add, added, submitted, calls, repository, torrent, entries, feeds, jobs, categories };
 }
 
 test('RSS rounds select only wanted files and keep the first accepted source across rounds', async t => {
@@ -278,7 +279,7 @@ test('bilingual title ranges reuse the work template and a preview leaves SQLite
 test('unbounded packs and contradictory ranges need human episode confirmation before any add', async t => {
   const { engine, rule, add, added, submitted } = fixture(t);
   engine.saveRule(rule);
-  add('high', { ...article('05', 'whole'), title: '示例 全集' }, ['05']);
+  add('high', { ...article('05', 'whole'), title: '示例 更新' }, ['05']);
   add('low', { ...article('06', 'conflict'), title: 'Example S01E06 [示例 第07集]' }, ['06']);
   const { items } = await engine.run();
   assert.deepEqual(items.map(({ status, needsEpisodes }) => [status, needsEpisodes]), [['review', true], ['review', true]]);
@@ -385,4 +386,112 @@ test('an observed stopped task can be released only once its tag and hash are ab
   const result = await engine.review(intentId, { action: 'release-removed' });
   assert.equal(result.items[0].status, 'error');
   assert.equal(engine.history().pending.length, 0);
+});
+
+test('whole season callback replaces only owned episode tasks once the full pack finishes', async t => {
+  const { engine, rule, add, added, submitted, torrent, jobs, restart } = fixture(t);
+  engine.saveRule({ ...rule, packCategory: 'Packs' });
+  add('high', article('01', 'old'), ['01']);
+  await engine.run();
+  add('high', { ...article('02', 'pack'), title: 'Example 2026 S01 全集' }, ['01', '02']);
+  await engine.run();
+  assert.deepEqual(added.map(job => job.category), ['TV', 'Packs']);
+  assert.deepEqual(submitted[1].selected, [0, 1]);
+  assert.equal(engine.settings().pollPackCompletion, false);
+  const deleted = [];
+  torrent.remove = async hash => {
+    deleted.push(hash);
+    jobs.delete(submitted.find(job => job.hash === hash).tag);
+  };
+  add('low', article('02', 'episode-while-pack-downloads'), ['02']);
+  const pendingRound = await restart().run();
+  assert.deepEqual(pendingRound.items.map(item => item.status), ['skipped']);
+  assert.equal(added.length, 2);
+  assert.deepEqual(deleted, []);
+  assert.equal(jobs.has(submitted[0].tag), true);
+  await engine.torrentCompleted(submitted[1].hash);
+  assert.deepEqual(deleted, []);
+  for (const file of jobs.get(submitted[1].tag).files) file.progress = 1;
+  jobs.get(submitted[0].tag).state = 'uploading';
+  await engine.run();
+  assert.deepEqual(deleted, []);
+  const restarted = restart();
+  await restarted.torrentCompleted(submitted[1].hash);
+  await restarted.torrentCompleted(submitted[1].hash);
+  assert.deepEqual(deleted, [submitted[0].hash]);
+  add('high', article('02', 'late-episode'), ['02']);
+  assert.equal((await restarted.run()).items.find(item => item.title.includes('E02')).status, 'skipped');
+  assert.equal(added.length, 2);
+});
+
+test('optional pack polling refuses old files outside their category directory', async t => {
+  const { engine, rule, add, submitted, torrent, jobs } = fixture(t);
+  engine.saveRule(rule);
+  add('high', article('01'), ['01']);
+  await engine.run();
+  add('high', { ...article('02', 'pack'), title: 'Example 2026 S01 全集' }, ['01', '02']);
+  await engine.run();
+  for (const file of jobs.get(submitted[1].tag).files) file.progress = 1;
+  jobs.get(submitted[0].tag).savePath = '/media/packs';
+  torrent.remove = async () => assert.fail('out-of-scope old files');
+  engine.setSettings({ intervalMinutes: 15, pollPackCompletion: true });
+  await engine.run();
+  assert.match(engine.history().runs[0].items[0].reason, /保留 1 个/);
+});
+
+test('category validation rejects nested directories', async t => {
+  const { engine, rule, categories } = fixture(t);
+  await engine.validateCategories(rule);
+  categories.Packs.savePath = '/media/episodes/nested';
+  await assert.rejects(engine.validateCategories(rule), /互不包含/);
+});
+
+test('a pack whose declared episode count disagrees with its files is never started', async t => {
+  const { engine, rule, add, added, submitted } = fixture(t);
+  engine.saveRule(rule);
+  add('high', { ...article('02', 'pack'), title: 'Example 2026 全3集' }, ['01', '02']);
+  const result = await engine.run();
+  assert.equal(result.items[0].status, 'error');
+  assert.equal(added[0].category, 'Packs');
+  assert.equal(submitted.length, 0);
+});
+
+test('a full pack that misses an already scheduled episode does not remove any old tasks', async t => {
+  const { engine, rule, add, submitted, torrent, jobs } = fixture(t);
+  engine.saveRule(rule);
+  add('high', article('01'), ['01']);
+  add('high', article('03'), ['03']);
+  await engine.run();
+  add('high', { ...article('02', 'pack'), title: 'Example 2026 全集' }, ['01', '02']);
+  await engine.run();
+  const pack = submitted.at(-1);
+  jobs.get(pack.tag).files.forEach(file => { file.progress = 1; });
+  torrent.remove = async () => assert.fail('incomplete replacement');
+  await engine.torrentCompleted(pack.hash);
+  assert.match(engine.history().runs[0].items[0].reason, /保留全部/);
+});
+
+test('a lost removal response is reconciled after restart without deleting the same hash twice', async t => {
+  const { engine, restart, rule, add, submitted, torrent, jobs } = fixture(t);
+  engine.saveRule(rule);
+  add('high', article('01'), ['01']);
+  await engine.run();
+  add('high', { ...article('02', 'pack'), title: 'Example 2026 全集' }, ['01', '02']);
+  await engine.run();
+  const [old, pack] = submitted;
+  jobs.get(pack.tag).files.forEach(file => { file.progress = 1; });
+  let removes = 0;
+  torrent.remove = async hash => {
+    assert.equal(hash, old.hash);
+    removes++;
+    jobs.delete(old.tag);
+    throw new Error('response lost');
+  };
+  await engine.torrentCompleted(pack.hash);
+  const restarted = restart();
+  restarted.start();
+  await restarted.active;
+  assert.equal(removes, 1);
+  assert.match(restarted.history().runs[0].items[0].reason, /1 个任务已不存在/);
+  await restarted.close(1000);
 });

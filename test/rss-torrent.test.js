@@ -118,3 +118,12 @@ test('source validation obtains magnet hashes locally and rejects malformed sour
     await assert.rejects(service.add({ ...job, source: invalid }), { status: 400 });
   }
 });
+
+test('season replacement removes one explicit hash with its download files', async () => {
+  const service = new RssTorrentService({}, { http: async (endpoint, options) => {
+    assert.equal(endpoint, 'torrents/delete');
+    assert.deepEqual(options, { method: 'POST', form: { hashes: hash, deleteFiles: true }, includeStatus: true });
+  } });
+  assert.throws(() => service.remove('all'), /hash/);
+  await service.remove(hash);
+});

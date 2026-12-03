@@ -216,6 +216,7 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
   let scan = 0, readbacks = 0, applied = null, notification = { autorun_enabled: false, autorun_program: '', autorun_on_torrent_added_enabled: false, autorun_on_torrent_added_program: '' };
   let torrentFilename = 'Journey.to.the.West.II.E01.1998.TVB.WEB-DL.1080p.H264.AAC.2Audio-HDCTV.mkv';
   const cleanupCalls = [];
+  let includePackCategory = true;
   let missingSeed = { hash: 'b'.repeat(40), name: 'Missing movie', category: 'movies', state: 'missingFiles' };
   // Simulate metadata that remains unchanged after Jellyfin accepts the chosen candidate.
   const item = () => ({ Id: itemId, Type: 'Movie', DateCreated: '2026-10-05T00:00:00Z', Name: 'Dune.2021.1080p', Path: '/media/movies/Dune.2021.1080p.mkv', ProviderIds: { Tmdb: 'wrong-self-identification' }, LockData: false, LockedFields: [], Tags: [], Genres: [] });
@@ -234,7 +235,7 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
     if (route === '/qbt/api/v2/torrents/files') return json([{ index: 0, name: torrentFilename }]);
     if (route === '/qbt/api/v2/torrents/renameFile') { const form = new URLSearchParams(raw); assert.equal(form.get('oldPath'), torrentFilename); torrentFilename = form.get('newPath'); changes.push('rename'); res.end(''); return; }
     if (route === '/qbt/api/v2/rss/items') return json({ 剧集: { 测试订阅: { url: 'https://example.com/rss', articles: Array.from({ length: 80 }, (_, index) => ({ title: index === 0 ? 'Dune 2021' : `测试文章 ${index} · 长标题订阅内容 1080p WEB-DL`, date: '2026-10-02T12:00:00Z', link: `https://example.com/article/${index}` })) } } });
-    if (route === '/qbt/api/v2/torrents/categories') return json({ movies: { name: 'movies', savePath: '/media/movies' }, series: { name: 'series', savePath: '/media/series' } });
+    if (route === '/qbt/api/v2/torrents/categories') return json({ movies: { name: 'movies', savePath: '/media/movies' }, series: { name: 'series', savePath: '/media/series' }, ...(includePackCategory ? { packs: { name: 'packs', savePath: '/media/packs' } } : {}) });
     if (route === '/jelly/Library/VirtualFolders') return json(libraryList);
     if (route === '/jelly/System/Info') return json({ Version: '10.11.11' });
     if (route === '/jelly/ScheduledTasks') return json([{ Id: 'scan-task', Key: 'RefreshLibrary', State: 'Idle', LastExecutionResult: { EndTimeUtc: `end-${scan}`, Status: 'Completed' } }]);
@@ -313,7 +314,9 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
   assert.equal(await dialog.getByLabel('剧集筛选').count(), 0);
   assert.equal(await dialog.getByRole('checkbox', { name: '使用正则表达式', exact: true }).isChecked(), true);
   await dialog.getByLabel('排除条件').fill('(Pure|HDR)');
-  await dialog.getByLabel('指定分类').click(); await page.getByRole('option', { name: 'series', exact: true }).click();
+  await dialog.getByLabel('分集分类').click(); await page.getByRole('option', { name: 'series', exact: true }).click();
+  await page.getByRole('option', { name: 'packs', exact: true }).waitFor({ state: 'hidden' });
+  await dialog.getByLabel('全集分类').click(); await page.getByRole('option', { name: 'packs', exact: true }).click();
   await dialog.getByRole('checkbox', { name: '剧集\\测试订阅', exact: true }).locator('..').click();
   await dialog.getByRole('button', { name: '保存规则' }).click();
   await page.getByText('剧集规则', { exact: true }).waitFor();
@@ -321,7 +324,7 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
   await page.reload();
   const [{ id, fullScan, createdAt, revision, ...rule }] = (await (await refreshRules).json()).data.rules;
   assert.ok(id && createdAt && revision && fullScan);
-  assert.deepEqual(rule, { name: '剧集规则', enabled: false, priority: 0, regex: true, include: '剧集.*1080p', exclude: '(Pure|HDR)', category: 'series', feeds: ['https://example.com/rss'] });
+  assert.deepEqual(rule, { name: '剧集规则', enabled: false, priority: 0, regex: true, include: '剧集.*1080p', exclude: '(Pure|HDR)', category: 'series', packCategory: 'packs', feeds: ['https://example.com/rss'] });
   await page.getByText('剧集规则', { exact: true }).waitFor();
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   const editDialog = page.getByRole('dialog', { name: '编辑下载规则' });
@@ -338,6 +341,7 @@ test('panel login, RSS rules, preview, manual confirmation, responsive navigatio
   await page.getByRole('button', { name: '删除', exact: true }).click(); await page.getByRole('button', { name: '删除', exact: true }).last().click();
   await page.getByText('下载规则已删除', { exact: true }).waitFor();
   await page.getByText('暂无下载规则', { exact: true }).waitFor();
+  includePackCategory = false;
   await page.getByRole('link', { name: '媒体识别', exact: true }).click(); await page.getByText('Dune.2021.1080p', { exact: true }).waitFor();
   libraryList.push({ Name: 'pure', ItemId: '3'.repeat(32), CollectionType: 'tvshows', Locations: ['/media/pure'] });
   await page.getByRole('button', { name: '刷新列表', exact: true }).click();

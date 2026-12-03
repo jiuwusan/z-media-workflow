@@ -112,6 +112,33 @@ export class RssRuleRepository {
     return readPayload(this.db.prepare('SELECT payload FROM rss_intents WHERE scope=? AND id=?').get(this.scope, id));
   }
 
+  updateIntentDetails(id, changes) {
+    return this.database.transaction(() => {
+      const intent = this.getIntent(id);
+      if (!intent) return null;
+      const updated = { ...intent, ...changes };
+      this.db.prepare('UPDATE rss_intents SET payload=? WHERE scope=? AND id=?').run(JSON.stringify(updated), this.scope, id);
+      return updated;
+    });
+  }
+
+  seasonIntents(workId, season) {
+    return this.db.prepare(`SELECT payload FROM rss_intents WHERE scope=? AND status IN ('submitted','starting','selecting')
+      AND json_extract(payload, '$.workId')=? AND json_extract(payload, '$.item.season')=? ORDER BY rowid`).all(this.scope, workId, season).map(readPayload);
+  }
+
+  hasSubmittedPack(workId, season) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM rss_intents WHERE scope=? AND status='submitted'
+      AND json_extract(payload, '$.kind')='pack' AND json_extract(payload, '$.workId')=?
+      AND json_extract(payload, '$.item.season')=? LIMIT 1`).get(this.scope, workId, season));
+  }
+
+  packIntents(hash = null) {
+    return this.db.prepare(`SELECT payload FROM rss_intents WHERE scope=? AND status NOT IN ('released')
+      AND json_extract(payload, '$.kind')='pack' AND COALESCE(json_extract(payload, '$.replacementDone'), 0)=0
+      AND json_extract(payload, '$.hash') IS NOT NULL AND (? IS NULL OR json_extract(payload, '$.hash')=?) ORDER BY rowid`).all(this.scope, hash, hash).map(readPayload);
+  }
+
   intents() {
     return this.db.prepare(`
       SELECT payload FROM rss_intents WHERE scope=? AND status NOT IN ('submitted', 'released') ORDER BY rowid
