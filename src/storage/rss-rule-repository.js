@@ -165,11 +165,11 @@ export class RssRuleRepository {
     });
   }
 
-  finishIntent(id, status) {
+  finishIntent(id, status, changes = {}) {
     return this.database.transaction(() => {
       const intent = this.getIntent(id);
       if (!intent || intent.status === 'submitted' || intent.status === 'released') return intent;
-      const updated = { ...intent, status };
+      const updated = { ...intent, ...changes, status };
       this.db.prepare('UPDATE rss_intents SET status=?, payload=? WHERE scope=? AND id=?')
         .run(status, JSON.stringify(updated), this.scope, id);
       if (status === 'released') this.db.prepare('DELETE FROM rss_episodes WHERE scope=? AND intent_id=?').run(this.scope, id);

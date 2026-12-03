@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>多源 RSS 电视剧下载流程</title>
+  <style>
+    :root { color-scheme: light; --ink: #172b3a; --muted: #476071; --line: #d6e1e8; --paper: #fff; --blue: #153c59; --local: #155b56; --amber: #8c470e; }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: #f4f7fa; font: 16px/1.7 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+    .wrap { width: min(1100px, calc(100% - 36px)); margin-inline: auto; }
+    header { color: #fff; background: #12334a; padding: 44px 0 35px; }
+    header p { color: #deedf4; max-width: 790px; margin-bottom: 0; }
+    .meta { font-size: .9rem; color: #bce1db; margin: 0 0 8px; }
+    h1, h2, h3 { line-height: 1.32; }
+    h1 { margin: 0; font-size: clamp(1.9rem, 5vw, 3rem); }
+    h2 { margin: 0 0 15px; font-size: 1.54rem; }
+    h3 { margin: 1.25em 0 .4em; font-size: 1.1rem; }
+    p, ul, ol { margin: .6em 0 1em; }
+    li + li { margin-top: .35em; }
+    nav { display: flex; flex-wrap: wrap; gap: 7px 19px; padding-block: 15px; }
+    a { color: #145579; text-underline-offset: .17em; }
+    a:focus-visible { outline: 2px solid #145579; outline-offset: 3px; }
+    main { padding-bottom: 35px; }
+    section { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: clamp(16px, 4vw, 30px); margin-bottom: 16px; }
+    code, pre { font-family: Consolas, "Cascadia Mono", monospace; }
+    code { font-size: .9em; overflow-wrap: anywhere; }
+    :not(pre) > code { background: #edf3f6; border-radius: 4px; padding: .08em .27em; }
+    pre { background: #102c3e; color: #e7f2f8; border-radius: 8px; padding: 14px; overflow: auto; tab-size: 2; line-height: 1.6; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .94rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: 9px 11px; vertical-align: top; }
+    thead th { background: #edf3f7; color: var(--blue); }
+    caption { text-align: left; font-weight: 700; margin-bottom: 8px; }
+    .note { border-left: 4px solid #2e817a; background: #eef8f6; padding: 10px 14px; }
+    .warn { border-color: #b46521; background: #fff5e9; }
+    figure { margin: 14px 0 0; }
+    figcaption, .muted { color: var(--muted); font-size: .92rem; }
+    .flow { display: grid; gap: 0; margin: 0 auto; max-width: 890px; }
+    .node, .branch { border-radius: 8px; border: 1px solid var(--line); padding: 9px 13px; }
+    .node { background: #edf4fa; border-color: #bfd3e2; }
+    .node.local { background: #edf8f5; border-color: #bcdcd5; }
+    .node.site { background: #fff2e3; border-color: #ecc39f; }
+    .node strong, .branch strong { display: block; }
+    .node small, .branch small { display: block; font-size: .9em; }
+    .edge { color: var(--local); font-size: .88rem; padding: 0 10px; }
+    .edge span { font-size: 1.23rem; font-weight: 700; margin-right: .4em; }
+    .fork { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 9px; align-items: start; }
+    .branch { background: #f7f8fa; color: var(--muted); border-style: dashed; }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 13px; margin: 0 0 10px; font-size: .9rem; }
+    .legend span { padding: 2px 9px; border-radius: 5px; background: #edf4fa; color: var(--blue); }
+    .legend span:nth-child(2) { background: #fff2e3; color: var(--amber); }
+    .legend span:nth-child(3) { background: #edf8f5; color: var(--local); }
+    @media (max-width: 570px) { .fork { grid-template-columns: 1fr; } .fork .branch { margin-left: 17px; } th, td { padding: 7px; } }
+    @media print {
+      body, header { color: #172b3a; background: white; }
+      .wrap { width: 100%; }
+      header { padding-block: 9px; }
+      header p, .meta { color: #335569; }
+      nav { display: none; }
+      section { padding: 10px; margin-bottom: 8px; }
+      h2, h3 { break-after: avoid; }
+      .node, .fork, tr { break-inside: avoid; }
+      pre { color: #172b3a; background: #edf3f7; white-space: pre-wrap; overflow-wrap: anywhere; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <p class="meta">z-media-workflow · 优化设计 · 2026-12-02</p>
+      <h1>多源 RSS 电视剧下载流程</h1>
+      <p>先用 RSS 标题识别剧集，完成去重和同轮来源排序。最终有缺集需要下载时，将 RSS 下载地址交给 qBittorrent，以停止状态添加。读取本地任务文件，设置并核对文件优先级，再启动任务。</p>
+    </div>
+  </header>
+  <main class="wrap">
+    <nav aria-label="文档目录">
+      <a href="#flow">完整流程图</a><a href="#rules">扫描与候选</a><a href="#api">接口调用</a><a href="#example">仅下载第 05 集</a><a href="#recovery">状态与恢复</a><a href="#acceptance">验收场景</a>
+    </nav>
+
+    <section id="flow">
+      <h2>完整流程图</h2>
+      <figure aria-labelledby="flow-caption">
+        <div class="legend"><span>候选阶段 · 不取种</span><span>qBittorrent 可能向订阅站取种</span><span>qBittorrent 本地任务操作</span></div>
+        <div class="flow">
+          <div class="node"><strong>进入一轮执行</strong><small>定时、手动执行或预览 → 读取 qBittorrent 已保存的 RSS 文章 → 确定各规则本轮扫描范围</small></div>
+          <div class="edge"><span aria-hidden="true">↓</span>按规则和订阅源匹配</div>
+          <div class="fork">
+            <div class="node"><strong>标题能确认作品、季和单集或集号范围？</strong><small>解析标题集号，作品优先使用确认记录和识别缓存，必要时调用 AI</small></div>
+            <div class="branch"><strong>无法确认 → 暂不取种</strong><small>AI 超时下轮重试。仍无法识别、只有“全集”或集号冲突时，人工补充后进入候选。</small></div>
+          </div>
+          <div class="edge"><span aria-hidden="true">↓</span>作品、季与集号可确认</div>
+          <div class="fork">
+            <div class="node"><strong>集号仍缺且在本轮胜出？</strong><small>核对引擎记录与已知哈希的旧任务。现有覆盖先去重，同一轮按规则顺序、订阅源顺序选胜者。</small></div>
+            <div class="branch"><strong>已覆盖、未胜出或仅预览 → 到此结束</strong><small>仅预览返回命中、拟下载集与原因。若同哈希的旧任务已存在但目标集未被选中，保留缺集并转对账或使用本轮其他可用候选。</small></div>
+          </div>
+          <div class="edge"><span aria-hidden="true">↓</span>真实执行，仍有缺集且已登记意图</div>
+          <div class="node site"><strong>新任务只提交一次 <code>POST /api/v2/torrents/add</code></strong><small>传 RSS 下载地址、<code>stopped=true</code>、分类和唯一标签。由 qBittorrent 获取该种子。</small></div>
+          <div class="edge"><span aria-hidden="true">↓</span>取返回 ID，或按标签回查</div>
+          <div class="fork">
+            <div class="node local"><strong>已确认唯一可管理的停止任务，且文件可精确选集？</strong><small>用 <code>info</code> 核对任务，再用 <code>files</code> 核对真实文件和集号。</small></div>
+            <div class="branch"><strong>结果不明或映射不清 → 暂停继续执行</strong><small>有限次本地回查后转待确认。已知任务保持停止，不重发添加请求。</small></div>
+          </div>
+          <div class="edge"><span aria-hidden="true">↓</span>所有目标集已映射到独立文件</div>
+          <div class="fork">
+            <div class="node local"><strong>设置并回读文件优先级</strong><small><code>filePrio</code> 关闭非目标文件，开启目标文件。用 <code>info</code> 和 <code>files</code> 验证停止状态、归属和最终选集。</small></div>
+            <div class="branch"><strong>校验未通过 → 保持停止</strong><small>记录缺失集、优先级差异或状态变化，通过本地回查恢复或交人工处理。</small></div>
+          </div>
+          <div class="edge"><span aria-hidden="true">↓</span>任务和文件优先级验证通过</div>
+          <div class="node local"><strong>启动并跟踪目标文件</strong><small><code>POST /api/v2/torrents/start</code> → 确认任务脱离停止状态 → 已接受下载 → 根据目标文件进度确认完成。</small></div>
+        </div>
+        <figcaption id="flow-caption">读取 RSS、识别标题、预览和 qBittorrent 文件回读均不发起候选种子的取种请求。新任务的取种入口集中在实际执行的 <code>add</code>。流程移除 <code>fetchMetadata</code>。</figcaption>
+      </figure>
+    </section>
+
+    <section id="rules">
+      <h2>扫描范围、标题识别与去重</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="扫描范围">
+        <table>
+          <thead><tr><th scope="col">触发方式</th><th scope="col">扫描范围与写入</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">定时或手动执行</th><td>服务端默认每 15 分钟执行一次，可配置。每轮读取 qBittorrent 当前保存的 RSS 快照，按规则、文章键与规则版本筛掉已终结的文章，继续处理新文章和可恢复事项。用文章状态判断增量，无全局时间游标。定时和手动执行共用互斥入口。</td></tr>
+            <tr><th scope="row">新建或编辑规则</th><td>新规则版本在首次实际执行时扫描所选订阅源当前保留的全部文章。去重继续使用原分集台账及本轮可验证的旧任务。停用的规则等启用后才执行待完成的全扫描。</td></tr>
+            <tr><th scope="row">重新启用已扫描规则</th><td>以重新启用时已有的文章作为基线，从之后新进入的文章开始。已提交但结果未确认的旧意图只进行本地对账。</td></tr>
+            <tr><th scope="row">预览</th><td>采用该规则当前应扫描的范围，展示命中、识别结果、拟下载集和跳过原因。允许读取 RSS、缓存和已知旧任务的本地信息，可调用 AI 识别标题。预览不推进文章状态、消耗全扫标记、占位或添加任务。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ol>
+        <li><strong>筛选规则。</strong> 按列表顺序使用正则进行包含和排除匹配，关闭正则时使用标题关键词匹配。规则优先级默认为 <code>0</code>，同级按创建先后，上移或下移改变后续执行顺序。先在同轮的分集层面比较规则优先级，再比较该规则内订阅源的顺序，同源仍同分时按稳定文章键排序。</li>
+        <li><strong>提取季和集。</strong> 标题 <code>S01E15-E16</code> 展开为第 15、16 集，<code>第03–05集</code> 在缺季号时按 <code>S01</code>。单集也可直接进入候选。全集、范围不明、标题中多种写法冲突时进入人工确认，确认时补足作品、季和无法解析的集号。</li>
+        <li><strong>确认作品身份。</strong> 先复用已确认文章和同源标题模板缓存。模板要保留作品、年份等消歧信息，去除分集、分辨率与编码差异。模板未命中或信息冲突时，调用 AI 识别标题，置信不足转人工。缓存记录来源与识别版本，人工确认后可更新对应映射。分集范围仍逐篇从标题解析。</li>
+        <li><strong>以分集去重。</strong> 键为稳定作品 ID、季号及集号。记录区分临时占位、已接受下载、已完成。第 05 集上一轮已接受低优先源时，下一轮出现高优先源仍跳过。首轮扫描时旧规则已覆盖的 1080p 分集不会因为新规则命中 2160p 被重复下载，新命中的缺集仍可候选。</li>
+        <li><strong>核对同哈希旧任务。</strong> 当哈希可由 magnet 或已验证的映射取得时，先本地读取任务和文件。只有明确匹配剧集、文件优先级大于零且进度为 <code>1</code> 的文件可以计为已完成。选中但未完成的文件仅在任务状态确认仍待下载或下载中时计为已接受。优先级为零、缺失文件、错误或无法验证状态的文件不计为覆盖。旧任务由原拥有方管理，遇到重复哈希但归属不明时转对账。引擎不预扫媒体库或批量导入旧任务。</li>
+        <li><strong>合并后占位。</strong> 同一轮所有候选明确后，按最终胜出的种子汇总目标集。事务内建立分集唯一占位与添加意图，保存候选、规则版本、分类和唯一任务标签，再发起网络请求。发送前重新核对规则状态、现有覆盖及占位。已提交的意图持续跟踪，即使规则后来停用或被修改。</li>
+      </ol>
+      <p class="note">订阅依旧由 qBittorrent 保存和更新。自定义引擎独立运行，不调用 qBittorrent 原生规则的管理接口。原生自动下载规则由用户在 qBittorrent 后管自行管理。</p>
+    </section>
+
+    <section id="api">
+      <h2>接口调用顺序</h2>
+      <h3>项目内管理入口</h3>
+      <p>定时器直接调用服务。管理页通过现有项目接口发起执行或读取历史。下面路径以项目服务为基址，沿用管理员会话和写请求的鉴权。</p>
+      <div class="scroll" tabindex="0" role="region" aria-label="项目管理接口">
+        <table>
+          <thead><tr><th scope="col">接口</th><th scope="col">请求与语义</th></tr></thead>
+          <tbody>
+            <tr><td><code>GET /api/download-rules</code></td><td>读取规则、设置及已有订阅源信息。</td></tr>
+            <tr><td><code>POST /api/download-rules</code><br><code>PUT /api/download-rules/:id</code></td><td>新建或编辑规则并安排下一次实际执行全扫描。</td></tr>
+            <tr><td><code>PATCH /api/download-rules/:id</code><br><code>POST /api/download-rules/reorder</code></td><td>请求体分别为 <code>{"enabled":true}</code> 和 <code>{"id":"RULE_ID","direction":"up"}</code>。下移用 <code>down</code>。</td></tr>
+            <tr><td><code>PUT /api/download-rules/settings</code></td><td>例 <code>{"intervalMinutes":15}</code>，现有接口接受 1–1440 分钟的整数。</td></tr>
+            <tr><td><code>POST /api/download-rules/run</code><br><code>GET /api/download-rules/runs/:id</code></td><td><code>{"preview":true,"background":true}</code> 提交后台预览，<code>preview:false</code> 为实际执行，可用 <code>ruleId</code> 限定规则。后台请求由项目返回 HTTP 202，并按任务 ID 查询结果。</td></tr>
+            <tr><td><code>GET /api/download-rules/history</code><br><code>POST /api/download-rules/reviews/:id</code></td><td>读取执行和待确认记录。人工认剧可提交 <code>name</code>、<code>season</code>、可选 <code>year</code>，集号不明确时同时提交如 <code>episodes:[3,4,5]</code>。待核对意图按意图 ID 提交 <code>{"action":"recheck"}</code>。确认来源恢复后可用 <code>{"action":"resume-source"}</code> 解除暂停。此前已确认归属的停止任务，可在从 qBittorrent 移除后用 <code>{"action":"release-removed"}</code> 核对哈希及标签均无任务，释放占位。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="muted">项目入口见 <a href="../src/router/index.js">路由定义</a>、<a href="../src/controller/rss-rules.js">管理接口控制器</a>。</p>
+
+      <h3>上游接口与结果判断</h3>
+      <p>qBittorrent 接口拼接在已配置的基址后，保留反向代理路径前缀。服务端使用 <code>Authorization: Bearer &lt;QBT_API_KEY&gt;</code>，写入参数使用表单编码，RSS 下载地址作为一个完整参数编码。下面以 qBittorrent v5.2.3 的响应为设计依据。<a href="https://github.com/qbittorrent/qBittorrent/wiki/API-Key-Authentication-%28%E2%89%A5v5.2.0%29">API Key 认证</a> · <a href="https://github.com/qbittorrent/qBittorrent/blob/release-5.2.3/src/webui/api/torrentscontroller.cpp#L995">v5.2.3 种子接口源码</a></p>
+      <div class="scroll" tabindex="0" role="region" aria-label="上游调用顺序">
+        <table>
+          <thead><tr><th scope="col">阶段与接口</th><th scope="col">参数与处理</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">读取 RSS<br><code>GET /api/v2/rss/items?withData=true</code></th><td>读取已保存订阅源及文章数据，从启用规则指定的源取标题、文章标识和下载地址。避免调用主动刷新接口。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)#get-all-items">RSS 接口</a></td></tr>
+            <tr><th scope="row">缓存未命中时认剧<br><code>POST /chat/completions</code></th><td>调用配置的 DeepSeek 基址，使用 <code>model</code> 和 <code>messages</code> 传作品识别上下文，仅发送必要的标题信息。校验作品、年份等识别结果，不发送文章的下载地址或凭据。<a href="../src/service/deepseek.js">项目客户端</a></td></tr>
+            <tr><th scope="row">已知哈希或添加后对账<br><code>GET /api/v2/torrents/info</code></th><td>提交前可用 <code>hashes=HASH</code> 查旧任务。提交后有 ID 时按哈希查证，无 ID 或响应不明时用 <code>tag=INTENT_TAG</code> 查询。检查唯一任务、标签、分类和状态。有已知哈希时也可用其定位冲突，哈希相同并不证明任务属于本次意图。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)#get-torrent-list">任务查询</a></td></tr>
+            <tr><th scope="row">实际添加最终候选<br><code>POST /api/v2/torrents/add</code></th><td>每个已登记候选一个地址。表单传 <code>urls=SEED_URL</code>、<code>stopped=true</code>、<code>category=series</code>（示例）和 <code>tags=INTENT_TAG</code>。不传 <code>filePriorities</code>，该版本 URL 添加时这个字段要求元数据已取得。HTTP 200 且取得唯一 ID 时进入回读；HTTP 202、<code>pending_count&gt;0</code> 或结果不明时先对账。<a href="https://github.com/qbittorrent/qBittorrent/blob/release-5.2.3/src/webui/api/torrentscontroller.cpp#L1090">添加参数与响应</a></td></tr>
+            <tr><th scope="row">回读文件<br><code>GET /api/v2/torrents/files?hash=HASH</code></th><td>读取 <code>index</code>、<code>name</code>、<code>priority</code>、<code>progress</code>。以真实文件名解析并核对分集，只用返回的 <code>index</code> 修改文件。空清单表示尚不能选集，有限次本地回查后交人工。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)#get-torrent-contents">文件清单</a></td></tr>
+            <tr><th scope="row">设置并验证选集<br><code>POST /api/v2/torrents/filePrio</code></th><td>表单传 <code>hash</code>、用 <code>|</code> 分隔的文件 <code>id</code> 和 <code>priority</code>。非目标文件设为 <code>0</code>，目标文件设为 <code>1</code> 或保留已确认的选中优先级。跳过空分组。写后重新读 <code>info</code>、<code>files</code>，确认任务归属、停止状态与目标文件一致。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)#set-file-priority">文件优先级</a></td></tr>
+            <tr><th scope="row">启动并监控<br><code>POST /api/v2/torrents/start</code></th><td>表单传单个 <code>hashes=HASH</code>。随后读 <code>info</code> 确认启动或排队，按选中文件的 <code>progress</code> 确认分集完成。<a href="https://github.com/qbittorrent/qBittorrent/blob/release-5.2.3/src/webui/api/torrentscontroller.cpp#L1331">启动接口源码</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note warn"><strong>取种边界。</strong> 同一持久化意图至多向 qBittorrent 发出一次添加请求。此限制约束引擎提交次数，qBittorrent 内部可能处理跳转或重试。其后的 <code>info</code>、<code>files</code> 和 <code>filePrio</code> 针对本地任务。任务启动后，正常的 BitTorrent 通信继续由 qBittorrent 管理。</div>
+    </section>
+
+    <section id="example">
+      <h2>示例 · 种子包含 03、04、05 集，仅下载 05 集</h2>
+      <p>RSS 标题为 <code>Example Show S01E03-E05</code>。第 03、04 集已在分集台账中覆盖，第 05 集缺少。本轮规则和来源排序结束后，该种子只携带第 05 集的下载意图。</p>
+      <pre><code>POST /api/v2/torrents/add
+Content-Type: application/x-www-form-urlencoded
+
+urls=https%3A%2F%2Ftracker.example.invalid%2Fdownload%2F123&amp;stopped=true
+&amp;category=series&amp;tags=rss-intent-example</code></pre>
+      <p>表单为便于阅读分行，实际发送时由客户端统一编码。即时完成时，示意返回如下。HTTP 地址若异步处理，响应可能是 HTTP 202 且 <code>added_torrent_ids</code> 为空、<code>pending_count=1</code>，此时按标签回查。</p>
+      <pre><code>{
+  "added_torrent_ids": ["0123456789abcdef0123456789abcdef01234567"],
+  "success_count": 1,
+  "pending_count": 0,
+  "failure_count": 0
+}</code></pre>
+      <div class="scroll" tabindex="0" role="region" aria-label="仅选择第 05 集的文件优先级">
+        <table>
+          <caption>根据返回的任务 ID 查询文件后的选集示例</caption>
+          <thead><tr><th scope="col">返回的 index</th><th scope="col">文件名</th><th scope="col">最终 priority</th></tr></thead>
+          <tbody>
+            <tr><td>0</td><td><code>Example.Show.S01E03.mkv</code></td><td>0</td></tr>
+            <tr><td>1</td><td><code>Example.Show.S01E04.mkv</code></td><td>0</td></tr>
+            <tr><td>2</td><td><code>Example.Show.S01E05.mkv</code></td><td>1</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code>GET  /api/v2/torrents/info?hashes=HASH
+GET  /api/v2/torrents/files?hash=HASH
+POST /api/v2/torrents/filePrio    hash=HASH&amp;id=0%7C1&amp;priority=0
+POST /api/v2/torrents/filePrio    hash=HASH&amp;id=2&amp;priority=1
+GET  /api/v2/torrents/info?hashes=HASH
+GET  /api/v2/torrents/files?hash=HASH
+POST /api/v2/torrents/start       hashes=HASH</code></pre>
+      <p>如果第 04、05 集共用 <code>S01E04-E05.mkv</code>，qBittorrent 无法在一个文件内只选第 05 集。任务保持停止并转人工确认。优先级为零的文件不会作为目标下载文件，BitTorrent 分片跨文件边界时可能仍传输相邻文件的部分字节。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-(qBittorrent-5.0)#get-torrent-contents">文件与分片字段</a> · <a href="https://www.bittorrent.org/beps/bep_0003.html">BitTorrent 协议的多文件分片</a></p>
+    </section>
+
+    <section id="recovery">
+      <h2>状态与异常恢复</h2>
+      <div class="scroll" tabindex="0" role="region" aria-label="异常恢复策略">
+        <table>
+          <thead><tr><th scope="col">场景</th><th scope="col">后续动作</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">AI 超时或无法识别</th><td>超时按文章状态留到下一轮重新识别。明确无法识别或标题冲突时，待人工确认作品、季与必要集号，再重新参与候选和去重。</td></tr>
+            <tr><th scope="row">发送前进程中断</th><td>若持久化记录仍为未派发，重新检查规则版本和分集占位后可继续。必须在发 HTTP 请求前写入已派发状态，进程重启后只要已有该状态就先当作结果未知处理。</td></tr>
+            <tr><th scope="row">添加未确认</th><td>HTTP 202、超时、断线、冲突或响应字段矛盾时，按标签或已验证哈希做最多三次自动本地回查。找到唯一且归属清楚的任务后继续。持续查不到、重复或归属冲突则保留意图和占位，可从管理页手动回查。调度器不重发添加或自动换源。</td></tr>
+            <tr><th scope="row">文件清单尚未就绪</th><td>有任务 ID 时仅本地回读 <code>files</code>。磁力链接若停止状态下无法取得文件清单，保持停止，进入待确认。不会启动整包以获取文件名。</td></tr>
+            <tr><th scope="row">文件与分集不一致</th><td>目标集缺失、存在多个同集文件、一个文件合并已覆盖集和目标集，均保持停止。人工核对文件后从本地任务继续。</td></tr>
+            <tr><th scope="row">改优先级或启动中断</th><td>核对归属后先读取实际文件优先级、任务状态。若仍为停止且允许继续，只补未生效的设置，再完整回读。启动已经生效则记录已接受下载，不再添加。状态不确定交人工对账。</td></tr>
+            <tr><th scope="row">已确认权限或限流异常</th><td>引擎串行提交种子。添加接口直接返回 HTTP 401、403 或 429 时，暂停相同下载地址主机名的后续提交，管理员确认后可解除暂停。qBittorrent 异步取种时，站点的错误未必会通过添加接口返回，超时仍按结果不明回查。日志只留状态及任务标识。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">界面区分待识别重试、待人工确认、待添加确认、待文件清单、待选集校验、已接受下载和已完成。每条状态显示下一步查什么，并持久化与任务相关的意图、标签、已知哈希和目标集。</p>
+    </section>
+
+    <section id="acceptance">
+      <h2>验收场景</h2>
+      <ul>
+        <li>定时执行、手动执行和规则新版本全扫均按同一候选选择流程进行。预览、全覆盖、优先级落选与全集未确认的文章均产生零次取种请求和零次任务写入。</li>
+        <li>同轮同集的高优先源胜出。上一轮已接受低优先源后，下一轮的高优先源跳过。规则改为 2160p 后旧集跳过，新集保留。</li>
+        <li>旧任务文件按优先级、进度及任务状态判断覆盖。旧任务第 03 集已下载、第 04 集在排队、第 05 集未选中时，引擎不把第 05 集算作已覆盖，也不改写旧任务。</li>
+        <li>03–05 选单集时验证请求顺序为停止添加、读取清单、修改文件、完整回读、启动。存在合并文件、优先级不符或回读为空时，断言零次启动。</li>
+        <li>使用注入客户端模拟异步添加、断线及进程重启，验证按标签恢复、未重复添加、不同执行间分集不会重复占位。测试使用虚构订阅和临时数据。</li>
+      </ul>
+      <p class="muted">既有规则边界和缓存设计见 <a href="2026-12-02-rss-series-download-rules-requirements.md">需求文档</a> 与 <a href="2026-12-02-rss-series-identification-cache.md">识别缓存方案</a>。</p>
+    </section>
+  </main>
+</body>
+</html>

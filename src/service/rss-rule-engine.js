@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { AppError } from '../util/error.js';
 import { log } from '../util/logger.js';
-import { episodeFiles, isRssEngineTorrent, rssArticles, rssIdentity, rssKey, rssSeason, rssTemplate, validateRssRule } from '../domain/rss-series.js';
+import { episodeFiles, rssArticles, rssIdentity, rssKey, rssSeason, rssTemplate, rssTitleEpisodes, validateRssRule } from '../domain/rss-series.js';
+import { rssSourceHashes } from './rss-torrent.js';
 
 const day = 86400000;
 const matcher = new Script(`(() => {
@@ -24,13 +25,13 @@ function matching(rule, articles) {
 const episodeLabel = (season, number) => `S${String(season).padStart(2, '0')}E${String(number).padStart(2, '0')}`;
 const fileComplete = file => file.complete === true || file.progress === 1;
 const unusableTorrent = new Set(['error', 'missingFiles']);
-const observableTorrent = new Set(['stoppedDL', 'stoppedUP', 'pausedDL', 'pausedUP', 'downloading', 'uploading', 'stalledDL', 'stalledUP', 'queuedDL', 'queuedUP', 'forcedDL', 'forcedUP']);
-const retryable = error => error?.status === 504 || ['UPSTREAM_UNAVAILABLE', 'RSS_METADATA_FAILED'].includes(error?.code) || error?.upstreamStatus === 429 || error?.upstreamStatus >= 500;
-const rejected = new Set(['RSS_TORRENT_SELECTION', 'RSS_TORRENT_REJECTED', 'RSS_METADATA_CHANGED', 'RSS_CATEGORY_MISSING']);
-const articleOrder = (a, b) => b.date - a.date || a.key.localeCompare(b.key);
+const downloadingTorrent = new Set(['downloading', 'uploading', 'stalledDL', 'stalledUP', 'queuedDL', 'queuedUP', 'forcedDL', 'forcedUP']);
+const observableTorrent = new Set(['stoppedDL', 'stoppedUP', 'pausedDL', 'pausedUP', ...downloadingTorrent]);
+const retryable = error => error?.status === 504 || error?.code === 'UPSTREAM_UNAVAILABLE' || error?.upstreamStatus === 429 || error?.upstreamStatus >= 500;
+const readbackLimit = 3;
 
-function publicItem({ id, title, feedLabel, ruleName, status, reason, recognition, episodes, skippedEpisodes, workName, season }) {
-  return { id, title, feed: feedLabel, ruleName, status, reason, recognition, episodes, skippedEpisodes, workName, season };
+function publicItem({ id, title, feedLabel, ruleName, status, reason, recognition, episodes, skippedEpisodes, workName, season, needsEpisodes, sourceBlocked, canRelease, intentId, hash, tag }) {
+  return { id, title, feed: feedLabel, ruleName, status, reason, recognition, episodes, skippedEpisodes, workName, season, needsEpisodes, sourceBlocked, canRelease, intentId, hash, tag };
 }
 
 export class RssRuleEngine {
@@ -46,7 +47,8 @@ export class RssRuleEngine {
   history() {
     const { runs, pending } = this.repository.history();
     const rules = this.repository.listRules();
-    return { runs, pending: pending.filter(item => rules.some(rule => rule.id === item.ruleId && rule.revision === item.revision)).map(publicItem) };
+    const reconciliation = this.repository.intents().map(intent => this.intentItem(intent));
+    return { runs, pending: [...pending.filter(item => !item.intentId && rules.some(rule => rule.id === item.ruleId && rule.revision === item.revision)), ...reconciliation].map(publicItem) };
   }
   rule(id) {
     const rule = this.repository.listRules().find(rule => rule.id === id);
@@ -147,23 +149,55 @@ export class RssRuleEngine {
   }
   review(id, input) {
     return this.exclusive(async () => {
+      if (input?.action === 'recheck') {
+        const intent = this.repository.getIntent(id);
+        if (!intent || ['submitted', 'released'].includes(intent.status)) throw new AppError('待核对任务不存在', 404);
+        if (intent.status === 'prepared' && intent.targets) throw new AppError('任务尚未派发，请等待执行轮次重新检查', 409);
+        return this.record(false, await this.apply(intent, true));
+      }
+      if (input?.action === 'release-removed') {
+        const intent = this.repository.getIntent(id);
+        if (!intent?.observed || ['submitted', 'released'].includes(intent.status)) throw new AppError('只有此前已确认归属的任务可以结束对账', 409);
+        if (await this.torrent.inspect(intent.hash) || await this.torrent.reconcile({ ...intent, hash: undefined })) throw new AppError('qBittorrent 任务仍存在', 409);
+        return this.record(false, this.intentResult(intent, 'error', '已确认任务移除，分集可由其他候选补齐', 'released'));
+      }
+      if (input?.action === 'resume-source') {
+        const intent = this.repository.getIntent(id);
+        const waiting = this.repository.getReview(id) ?? intent?.item;
+        const site = waiting?.source && this.siteKey(waiting.source);
+        if (!site || !this.repository.getCache('blocked-source', site)) throw new AppError('待恢复来源不存在', 404);
+        this.repository.database.transaction(() => {
+          this.repository.setCache('blocked-source', site, false);
+          for (const item of this.repository.pending()) {
+            if (item.sourceBlocked && this.siteKey(item.source) === site) this.saveArticle({ ...item, sourceBlocked: false, status: 'retry', reason: '来源已解除暂停，下一轮重新筛选' });
+          }
+        });
+        if (intent) return this.record(false, [{ ...this.intentItem(intent), reason: '来源已解除暂停，仍待核对已有添加请求' }]);
+        return this.record(false, [this.articleResult({ ...waiting, sourceBlocked: false }, false, 'retry', '来源已解除暂停，下一轮重新筛选')]);
+      }
       const item = this.repository.getReview(id), identity = rssIdentity(input);
       const season = input?.season;
+      const episodes = input?.episodes;
       if (!identity || !Number.isInteger(season) || season < 0 || season > 999) throw new AppError('请输入有效的作品名称、年份和季号');
       if (!item) throw new AppError('待确认文章不存在', 404);
+      if ((item.needsEpisodes || episodes !== undefined) && (!Array.isArray(episodes) || !episodes.length || episodes.length > 201 || episodes.some(number => !Number.isInteger(number) || number < 1 || number > 9999))) throw new AppError('请输入有效的分集号');
       const rule = this.rule(item.ruleId);
       if (!rule.enabled || item.revision !== rule.revision || !rule.feeds.includes(item.feed) || !matching(rule, [item])[0]) throw new AppError('规则已变更，请重新执行规则', 409);
       if (!Object.hasOwn(await this.qbittorrent.categories(), rule.category)) throw new AppError('下载分类已失效', 409);
-      const manual = { ...identity, season, recognition: 'manual' };
-      this.repository.setCache('manual', item.key, manual);
-      return this.record(false, [await this.process(rule, item, false, new Set(), manual)]);
+      this.repository.setCache('manual', item.key, { ...identity, season, episodes, recognition: 'manual' });
+      this.saveArticle({ ...item, status: 'retry' });
+      const observed = new Set();
+      const row = await this.prepare(rule, item, false, observed, this.repository);
+      const items = [row.item];
+      if (row.candidate) await this.plan([{ ...row.candidate, position: 0 }], observed, false, items);
+      return this.record(false, items);
     });
   }
 
   candidates(rule, feeds) {
     const pending = this.repository.pending(rule.id).filter(item => item.revision === rule.revision && item.status === 'retry');
     const seen = new Set();
-    const articles = rule.feeds.flatMap(feed => [...(feeds.get(feed) ?? []), ...pending.filter(item => item.feed === feed)].sort(articleOrder).filter(article => {
+    const articles = rule.feeds.flatMap(feed => [...(feeds.get(feed) ?? []), ...pending.filter(item => item.feed === feed)].sort((a, b) => a.key.localeCompare(b.key)).filter(article => {
       if (seen.has(article.key)) return false;
       seen.add(article.key);
       const existing = this.repository.getArticle(rule.id, article.key);
@@ -181,7 +215,8 @@ export class RssRuleEngine {
     if (requested.some(rule => !rule.enabled && !preview)) throw new AppError('请先启用下载规则', 409);
     if (!requested.length) return this.record(preview, []);
     const [tree, categories] = await Promise.all([this.qbittorrent.rss(), this.qbittorrent.categories()]);
-    const feeds = rssArticles(tree), selected = new Set(), items = [];
+    const feeds = rssArticles(tree), observed = new Set(), items = [], prepared = [], scanned = [];
+    const cache = preview ? this.previewCache() : this.repository;
     for (const rule of requested) {
       if (this.stopping) break;
       if (!Object.hasOwn(categories, rule.category)) {
@@ -197,12 +232,20 @@ export class RssRuleEngine {
           if (!preview) this.saveArticle({ ruleId: rule.id, key: article.key, status: 'skipped', revision: rule.revision });
           continue;
         }
-        items.push(await this.process(rule, article, preview, selected));
+        const row = await this.prepare(rule, article, preview, observed, cache);
+        items.push(row.item);
+        if (row.candidate) prepared.push({ ...row.candidate, position: items.length - 1 });
       }
-      const current = this.repository.listRules().find(row => row.id === rule.id);
-      if (!preview && !this.stopping && rule.fullScan && current?.revision === rule.revision) this.repository.saveRule({ ...current, fullScan: false });
+      if (rule.fullScan) scanned.push(rule);
     }
-    if (!preview) this.pruneCache(feeds);
+    await this.plan(prepared, observed, preview, items);
+    if (!preview && !this.stopping) {
+      for (const rule of scanned) {
+        const current = this.repository.listRules().find(row => row.id === rule.id);
+        if (current?.revision === rule.revision && current.enabled) this.repository.saveRule({ ...current, fullScan: false });
+      }
+      this.pruneCache(feeds);
+    }
     return this.record(preview, items);
   }
   record(preview, items) {
@@ -211,36 +254,49 @@ export class RssRuleEngine {
     return result;
   }
 
-  async recognize(article, manual) {
-    manual ??= this.repository.getCache('manual', article.key);
+  previewCache() {
+    const temporary = new Map();
+    return {
+      getCache: (kind, key) => temporary.get(`${kind}:${key}`) ?? this.repository.getCache(kind, key),
+      setCache: (kind, key, value) => temporary.set(`${kind}:${key}`, value)
+    };
+  }
+
+  async recognize(article, manual, cache) {
     if (manual) return { identity: manual, season: manual.season, recognition: 'manual' };
     const season = rssSeason(article.title);
     const key = rssKey(this.version, article.key);
-    const previous = this.repository.getCache('article', key);
+    const previous = cache.getCache('article', key);
     if (previous) return { ...previous, recognition: 'article' };
     const template = rssTemplate(article.title, season);
     const templateKey = template && rssKey(this.version, article.feed, template);
-    const cached = templateKey && this.repository.getCache('template', templateKey);
+    const cached = templateKey && cache.getCache('template', templateKey);
     const saved = cached?.identity;
     const identity = saved ?? rssIdentity(await this.identify(article.title));
     if (!identity) throw new AppError('AI 无法确认作品，请手动确认作品和季号');
     const result = { identity, season: season.season, templateKey: cached?.conflict ? null : templateKey };
-    if (!saved) this.repository.setCache('article', key, result);
+    if (!saved) cache.setCache('article', key, result);
     return { ...result, recognition: saved ? 'template' : 'ai' };
   }
-  remember(article, result) {
+  remember(article, result, cache) {
     const { identity, season, templateKey } = result;
-    const known = this.repository.getCache('work', identity.nameKey) ?? [];
+    const known = cache.getCache('work', identity.nameKey) ?? [];
     const feedKey = rssKey(article.feed);
     if (!known.some(work => work.workId === identity.workId && work.feedKey === feedKey)) {
-      this.repository.setCache('work', identity.nameKey, [...known, { workId: identity.workId, year: identity.year, feedKey }]);
+      cache.setCache('work', identity.nameKey, [...known, { workId: identity.workId, year: identity.year, feedKey }]);
     }
-    if (result.recognition === 'manual') return;
-    if (templateKey && !this.repository.getCache('template', templateKey)?.conflict) this.repository.setCache('template', templateKey, { identity });
-    this.repository.setCache('article', rssKey(this.version, article.key), { identity, season, templateKey });
+    if (result.recognition === 'manual') {
+      let fromTitle;
+      try { fromTitle = rssSeason(article.title); } catch { return; }
+      const template = fromTitle.season === season && rssTemplate(article.title, fromTitle);
+      if (template) cache.setCache('template', rssKey(this.version, article.feed, template), { identity });
+      return;
+    }
+    if (templateKey && !cache.getCache('template', templateKey)?.conflict) cache.setCache('template', templateKey, { identity });
+    cache.setCache('article', rssKey(this.version, article.key), { identity, season, templateKey });
   }
-  ambiguousIdentity(identity, article) {
-    const known = this.repository.getCache('work', identity.nameKey) ?? [];
+  ambiguousIdentity(identity, article, cache) {
+    const known = cache.getCache('work', identity.nameKey) ?? [];
     const feedKey = rssKey(article.feed);
     if (known.some(work => work.workId === identity.workId && work.feedKey === feedKey)) return false;
     return known.some(work => identity.year == null || work.year == null);
@@ -250,69 +306,117 @@ export class RssRuleEngine {
     this.repository.pruneCache({ articleBefore: Date.now() - 90 * day, templateBefore: Date.now() - 365 * day, presentKeys });
   }
 
-  async process(rule, article, preview, chosen, manual) {
-    const item = { key: article.key, title: article.title, feed: article.feed, feedLabel: article.feedLabel, date: article.date, source: article.source, id: rssKey(rule.id, article.key), ruleId: rule.id, ruleName: rule.name, revision: rule.revision, episodes: [] };
-    const save = (status, reason) => {
-      const result = { ...item, status, reason };
-      if (!preview) this.saveArticle(result);
-      return result;
-    };
-    if (!article.source) return save('review', '文章未提供种子下载地址');
-    let result, metadata, files;
-    try { result = await this.recognize(article, manual); }
-    catch (error) { return retryable(error) ? save('retry', '识别请求暂未完成，下一轮重试') : save('review', '无法确认作品或季号，请手动确认'); }
-    Object.assign(item, { workName: result.identity.name, season: result.season, recognition: result.recognition });
-    if (result.recognition !== 'manual' && this.ambiguousIdentity(result.identity, article)) return save('review', '同名作品的年份无法核对，请确认作品和年份');
-    try { metadata = await this.torrent.metadata(article.source); }
-    catch (error) { return retryable(error) ? save('retry', '未取得种子文件清单，下一轮重试') : save('review', '种子文件清单不可用'); }
-    let existing;
-    try { existing = await this.torrent.inspect(metadata.hashes ?? metadata.hash); }
-    catch { return save('retry', '未能核对 qBittorrent 已有任务，下一轮重试'); }
-    if (existing && !isRssEngineTorrent(existing)) {
-      if (!observableTorrent.has(existing.state)) return save('retry', '已有同哈希任务的文件状态暂不能确认');
-      if (!preview && (this.stopping || !this.currentRule(item))) return save('retry', '规则已暂停或修改，旧任务尚未登记');
-      return this.observeExisting(existing, item, result, preview, chosen, save);
-    }
-    try { files = episodeFiles(metadata.files, result.season); }
-    catch {
-      if (result.templateKey && result.recognition !== 'ai') this.repository.setCache('template', result.templateKey, { conflict: true });
-      return save('review', '文件季集标记与识别结果不一致');
-    }
-    if (!files.length) return save('review', '文件清单中没有可确认的分集视频');
-    this.remember(article, result);
-    const selections = [], keys = new Set(), labels = new Set(), allEpisodes = new Map();
-    let combined = false;
-    for (const file of files) {
-      const episodes = file.episodes.map(number => ({ key: rssKey(result.identity.workId, result.season, number), label: episodeLabel(result.season, number) }));
-      for (const { key, label } of episodes) allEpisodes.set(key, label);
-      const available = episodes.filter(({ key }) => !keys.has(key) && !chosen.has(key) && !this.repository.covered(key));
-      if (available.length !== episodes.length) { if (available.length) combined = true; continue; }
-      selections.push(file.index);
-      for (const { key, label } of available) { keys.add(key); labels.add(label); }
-    }
-    item.episodes = [...labels].sort();
-    item.skippedEpisodes = [...allEpisodes.values()].filter(label => !labels.has(label)).sort();
-    item.episodeKeys = [...allEpisodes.keys()];
-    if (!selections.length && !combined) return save('skipped', '这些分集已有下载安排');
-    if (existing) return save('review', '引擎已有同哈希任务，请核对尚未安排的分集');
-    if (!selections.length) return save('review', '新旧分集在同一视频文件中，无法单独选中');
-    if (preview) {
-      for (const key of keys) chosen.add(key);
-      return save('matched', '可下载所选分集');
-    }
-    if (this.stopping || !this.currentRule(item)) return save('retry', '规则已暂停或修改，下载尚未提交');
-    const id = randomUUID();
-    const intent = { id, tag: `zmw-rss-${id}`, source: article.source, hash: metadata.hash, files: metadata.files, selected: selections, category: rule.category, episodes: [...keys], status: 'prepared', item: { ...item, intentId: id } };
-    if (!this.repository.reserve(intent)) return save('skipped', '分集已有下载安排');
-    return this.apply(intent);
+  articleResult(item, preview, status, reason) {
+    const result = { ...item, status, reason };
+    if (!preview) this.saveArticle(result);
+    return result;
   }
+
+  async prepare(rule, article, preview, observed, cache) {
+    const item = {
+      ...article, id: rssKey(rule.id, article.key), ruleId: rule.id, ruleName: rule.name,
+      revision: rule.revision, episodes: []
+    };
+    const save = (status, reason) => ({ item: this.articleResult(item, preview, status, reason) });
+    let hashes;
+    try { hashes = rssSourceHashes(article.source); }
+    catch { return save('error', '文章没有有效的种子下载地址'); }
+    const manual = this.repository.getCache('manual', article.key);
+    const episodes = manual?.episodes ?? rssTitleEpisodes(article.title);
+    if (!episodes.length) {
+      item.needsEpisodes = true;
+      try { item.season = rssSeason(article.title).season; } catch { /* season also needs confirmation */ }
+      return save('review', '标题集号不明确，请确认作品、季号和分集');
+    }
+    let result;
+    try { result = await this.recognize(article, manual, cache); }
+    catch (error) { return retryable(error) ? save('retry', '识别请求暂未完成，下一轮重试') : save('review', '无法确认作品或季号，请手动确认'); }
+    const { identity, season, recognition } = result;
+    Object.assign(item, { workName: identity.name, season, recognition });
+    if (recognition !== 'manual' && this.ambiguousIdentity(identity, article, cache)) return save('review', '同名作品的年份无法核对，请确认作品和年份');
+    const sourceKey = rssKey(article.source);
+    if (!hashes.length) {
+      const known = this.repository.getCache('source-hash', sourceKey);
+      if (known) hashes = [known];
+    }
+    if (hashes.length) {
+      let existing;
+      try { existing = await this.torrent.inspect(hashes); }
+      catch { return save('retry', '未能核对 qBittorrent 已有任务，下一轮重试'); }
+      if (existing) {
+        if (!observableTorrent.has(existing.state) || !existing.files.length) return save('retry', '已有同哈希任务的文件状态暂不能确认');
+        if (!preview && (this.stopping || !this.currentRule(item))) return save('retry', '规则已暂停或修改，旧任务尚未登记');
+        this.remember(article, result, cache);
+        return { item: this.observeExisting(existing, item, result, preview, observed, (status, reason) => this.articleResult(item, preview, status, reason)) };
+      }
+    }
+    this.remember(article, result, cache);
+    const targets = [...new Set(episodes)].map(number => ({ number, key: rssKey(identity.workId, season, number), label: episodeLabel(season, number) }));
+    return { item, candidate: { item, hashes, sourceKey, targets, workId: identity.workId, category: rule.category } };
+  }
+
+  siteKey(source) {
+    const { hostname } = new URL(source);
+    return rssKey(hostname);
+  }
+
+  async plan(candidates, observed, preview, items) {
+    const groups = new Set(), byAlias = new Map();
+    const claimed = new Set(observed);
+    const unresolved = this.repository.intents();
+    for (const candidate of candidates) {
+      const { item, sourceKey, targets, position } = candidate;
+      const finish = (status, reason) => { items[position] = this.articleResult(item, preview, status, reason); };
+      if (!preview && (this.stopping || !this.currentRule(item))) { finish('retry', '规则已暂停或修改，下载尚未提交'); continue; }
+      const available = targets.filter(({ key }) => !claimed.has(key) && !this.repository.covered(key));
+      item.episodeKeys = targets.map(({ key }) => key);
+      item.episodes = available.map(({ label }) => label);
+      item.skippedEpisodes = targets.filter(target => !available.includes(target)).map(({ label }) => label);
+      if (!available.length) { finish('skipped', '这些分集已有下载安排'); continue; }
+      if (this.repository.getCache('blocked-source', this.siteKey(item.source))) {
+        item.sourceBlocked = true;
+        finish('review', '来源提交已暂停，请确认服务或站点恢复后解除暂停');
+        continue;
+      }
+      if (unresolved.some(intent => this.related(intent, candidate.hashes, sourceKey))) {
+        finish('retry', '同种子已有待核对的提交，暂缓添加');
+        continue;
+      }
+      const aliases = [sourceKey, ...candidate.hashes];
+      const related = new Set(aliases.map(alias => byAlias.get(alias)).filter(Boolean));
+      const [group] = related;
+      if (related.size > 1 || (group && (group.workId !== candidate.workId || group.item.season !== item.season))) {
+        finish('review', '同一下载地址匹配到不同作品或季号，请人工核对');
+        continue;
+      }
+      for (const target of available) claimed.add(target.key);
+      const combined = group ?? { ...candidate, rows: [] };
+      combined.rows.push({ ...candidate, targets: available });
+      aliases.forEach(alias => byAlias.set(alias, combined));
+      groups.add(combined);
+      if (preview) finish('matched', '预计可下载所选分集，实际文件待添加后核对');
+    }
+    if (preview) return;
+    for (const group of groups) {
+      const { rows, item, hashes, sourceKey, category } = group;
+      const id = randomUUID();
+      const targets = rows.flatMap(row => row.targets);
+      const intent = {
+        id, tag: 'zmw-rss-' + id, source: item.source, sourceKey, hashes, category, targets,
+        episodes: targets.map(({ key }) => key), status: 'prepared',
+        item: { ...item, intentId: id }, items: rows.map(row => ({ ...row.item, intentId: id }))
+      };
+      const results = this.repository.reserve(intent) ? await this.apply(intent) : rows.map(row => this.articleResult(row.item, false, 'skipped', '分集已有下载安排'));
+      for (const [index, row] of rows.entries()) items[row.position] = results[index];
+    }
+  }
+
   observeExisting(torrent, item, result, preview, chosen, save) {
-    const selected = torrent.files.filter(file => file.priority > 0);
+    const selected = torrent.files.filter(file => file.priority > 0 && (fileComplete(file) || downloadingTorrent.has(torrent.state)));
     const byIndex = new Map(selected.map(file => [file.index, file]));
     let files;
     try { files = episodeFiles(selected, result.season); }
     catch { return save('review', '已有同哈希任务的文件季集与识别结果不一致'); }
-    if (files.length) this.remember(item, result);
     const observed = new Map();
     for (const plan of files) {
       const file = byIndex.get(plan.index);
@@ -341,40 +445,122 @@ export class RssRuleEngine {
   saveArticle(item) {
     if (this.repository.listRules().some(current => current.id === item.ruleId && current.revision === item.revision)) this.repository.saveArticle(item.ruleId, item.key, item);
   }
-  async apply(intent) {
-    const { item } = intent;
-    let status, reason, intentStatus;
-    try {
-      await this.torrent.submit({ ...intent, shouldStart: () => !this.stopping && this.currentRule(item) });
-      [status, reason, intentStatus] = ['submitted', '已核对选集并提交下载', 'submitted'];
-    } catch (error) {
-      if (error?.code === 'RSS_RULE_CHANGED') [status, reason, intentStatus] = ['retry', '规则已暂停或修改，下载尚未提交', 'released'];
-      else if (error?.code === 'RSS_TORRENT_CONFLICT') [status, reason, intentStatus] = ['retry', 'qBittorrent 任务有变化，下一轮重新核对', 'released'];
-      else if (rejected.has(error?.code)) [status, reason, intentStatus] = ['review', 'qBittorrent 拒绝选集或目标已变化，请核对种子任务', 'released'];
-      else [status, reason, intentStatus] = ['retry', '提交结果待核对，下一轮继续', 'uncertain'];
-    }
-    const result = { ...item, status, reason };
-    this.repository.database.transaction(() => { this.repository.finishIntent(intent.id, intentStatus); this.saveArticle(result); });
-    return result;
+  intentItem(intent) {
+    const dispatched = intent.status !== 'prepared' || !intent.targets;
+    return { ...intent.item, id: intent.id, intentId: dispatched ? intent.id : undefined, hash: intent.hash, tag: intent.tag,
+      sourceBlocked: intent.source && this.repository.getCache('blocked-source', this.siteKey(intent.source)),
+      canRelease: intent.observed,
+      status: intent.itemStatus ?? 'awaiting_add', reason: intent.reason ?? '等待回查 qBittorrent 任务' };
   }
+
+  storeIntent(intent, phase, changes = {}) {
+    return this.repository.finishIntent(intent.id, phase, changes);
+  }
+
+  intentResult(intent, status, reason, phase = intent.status) {
+    if ((intent.readbacks ?? 0) >= readbackLimit && ['awaiting_add', 'awaiting_files', 'awaiting_selection'].includes(status)) reason += '。已达自动回查上限，可手动回查';
+    return this.repository.database.transaction(() => {
+      this.storeIntent(intent, phase, { itemStatus: status, reason });
+      return (intent.items ?? [intent.item]).map(row => {
+        const item = { ...row, hash: intent.hash, tag: intent.tag, status, reason };
+        this.saveArticle(phase === 'released' ? { ...item, intentId: undefined } : item);
+        return item;
+      });
+    });
+  }
+
+  selection(intent, torrent) {
+    const wanted = new Set(intent.targets.map(target => target.number));
+    const mapped = new Set(), selected = [];
+    for (const file of episodeFiles(torrent.files, intent.item.season)) {
+      if (!file.episodes.some(number => wanted.has(number))) continue;
+      if (file.episodes.some(number => !wanted.has(number) || mapped.has(number))) return null;
+      file.episodes.forEach(number => mapped.add(number));
+      selected.push(file.index);
+    }
+    if (mapped.size !== wanted.size) return null;
+    return { selected, files: torrent.files.map(({ index, name }) => ({ index, name })) };
+  }
+
+  related(intent, hashes, sourceKey) {
+    return (intent.sourceKey ?? (intent.source && rssKey(intent.source))) === sourceKey
+      || hashes.some(hash => intent.hash === hash || intent.hashes?.includes(hash));
+  }
+
+  async apply(intent, manual = false) {
+    const finish = (status, reason, phase) => this.intentResult(intent, status, reason, phase);
+    const current = () => !this.stopping && (intent.items ?? [intent.item]).every(item => this.currentRule(item));
+    if (intent.status === 'prepared' && intent.targets) {
+      if (!current()) return finish('retry', '规则已暂停或修改，下载尚未提交', 'released');
+      let categories;
+      try { categories = await this.qbittorrent.categories(); }
+      catch { return finish('retry', '无法核对下载分类，将在下一轮重试'); }
+      if (!categories || !Object.hasOwn(categories, intent.category)) return finish('retry', '下载分类已失效，下载尚未提交', 'released');
+      if (!current()) return finish('retry', '规则已暂停或修改，下载尚未提交', 'released');
+      if (this.repository.getCache('blocked-source', this.siteKey(intent.source))) {
+        for (const item of intent.items) item.sourceBlocked = true;
+        return finish('review', '来源提交已暂停，请确认服务或站点恢复后解除暂停', 'released');
+      }
+      intent = this.storeIntent(intent, 'dispatched');
+      try {
+        const hash = await this.torrent.add(intent);
+        if (hash) intent = this.storeIntent(intent, 'dispatched', { hash });
+      } catch (error) {
+        if ([401, 403, 429].includes(error?.upstreamStatus)) {
+          this.repository.setCache('blocked-source', this.siteKey(intent.source), true);
+          return finish('awaiting_add', '添加接口返回权限或限流异常，已暂停该来源，请先回查任务');
+        }
+        return finish('awaiting_add', '添加响应未确认，将按任务标签回查');
+      }
+    }
+    if (!manual) intent = this.storeIntent(intent, intent.status, { readbacks: (intent.readbacks ?? 0) + 1 });
+    let torrent;
+    try { torrent = await this.torrent.reconcile(intent); }
+    catch (error) {
+      return finish('awaiting_add', error?.code === 'RSS_TORRENT_CONFLICT' ? '任务归属或分类冲突，请在 qBittorrent 核对' : '暂未确认任务状态，将继续本地回查');
+    }
+    if (!torrent) return finish('awaiting_add', '尚未找到添加任务，按任务标签继续本地回查');
+    if (!intent.observed) intent = this.storeIntent(intent, intent.status, { hash: torrent.hash, observed: true });
+    if (intent.sourceKey) this.repository.setCache('source-hash', intent.sourceKey, torrent.hash);
+    if (!torrent.files.length) return finish('awaiting_files', '本地文件清单尚未就绪，任务保持停止等待回查');
+
+    if (torrent.active && (intent.status === 'starting' || !intent.targets) && this.torrent.matches(intent, torrent)) {
+      return finish('submitted', '已核对选集并确认下载任务', 'submitted');
+    }
+    if (!torrent.stopped || !current()) return finish('awaiting_selection', '任务状态或规则已变化，请在 qBittorrent 核对');
+    if (intent.status === 'starting') return finish('awaiting_selection', '启动尚未确认，请在 qBittorrent 核对后回查');
+    if (intent.targets) {
+      let selection;
+      try { selection = this.selection(intent, torrent); } catch { /* leave the torrent stopped */ }
+      if (!selection) return finish('awaiting_selection', '目标集缺失、重复或与非目标集共用文件，请在 qBittorrent 核对');
+      if (!manual && intent.files && (intent.files.length !== selection.files.length || !intent.files.every((file, index) => file.index === selection.files[index]?.index && file.name === selection.files[index]?.name))) {
+        return finish('awaiting_selection', '文件清单已变化，请在 qBittorrent 核对');
+      }
+      intent = this.storeIntent(intent, 'selecting', selection);
+    } else if (!this.torrent.matches(intent, torrent)) {
+      return finish('awaiting_selection', '旧版意图的文件与已记录的选集不一致，请核对');
+    }
+    try { await this.torrent.select(intent, torrent); }
+    catch { return finish('awaiting_selection', '选集校验未通过，任务保持停止等待回查'); }
+    if (!current()) return finish('awaiting_selection', '规则已暂停或修改，任务保持停止');
+    intent = this.storeIntent(intent, 'starting');
+    try {
+      await this.torrent.start(intent.hash);
+      const started = await this.torrent.reconcile(intent);
+      if (started?.active && this.torrent.matches(intent, started)) return finish('submitted', '已核对选集并确认下载任务', 'submitted');
+    } catch { /* resolve a lost start response through local readback */ }
+    return finish('awaiting_selection', '启动结果未确认，将回查任务状态');
+  }
+
   async recover() {
     for (const intent of this.repository.intents()) {
       if (this.stopping) break;
-      if (this.currentRule(intent.item)) {
-        const result = await this.apply(intent);
-        if (result.status === 'submitted') this.record(false, [result]);
-        continue;
-      }
-      let state;
-      try { state = await this.torrent.confirmed(intent); } catch { continue; }
-      if (state === 'accepted') {
-        this.repository.finishIntent(intent.id, 'submitted');
-        this.record(false, [{ ...intent.item, status: 'submitted', reason: '已核对修改规则前提交的下载' }]);
-      } else if (state === 'absent') {
-        this.repository.finishIntent(intent.id, 'released');
-      }
+      if ((intent.readbacks ?? 0) >= readbackLimit) continue;
+      const results = await this.apply(intent);
+      if (results.some(result => result.status === 'submitted')) this.record(false, results);
     }
   }
+
   async monitor() {
     const receipts = [...this.repository.submittedIntents(), ...this.repository.failedIntents()].sort((a, b) => a.hash.localeCompare(b.hash));
     let hash, torrent;
@@ -394,12 +580,12 @@ export class RssRuleEngine {
       }
       if (!torrent?.tags.includes(intent.tag)) continue;
       const selected = new Set(intent.selected);
-      const files = torrent.files.filter(file => selected.has(file.index));
-      if (files.length === selected.size && files.every(fileComplete)) {
+      const files = torrent.files.filter(file => selected.has(file.index) && file.priority > 0);
+      if (!unusableTorrent.has(torrent.state) && selected.size && files.length === selected.size && files.every(fileComplete)) {
         this.repository.setDelivery(intent.id, 'completed');
-        const item = { ...intent.item, status: 'completed', reason: '所选分集已完成下载' };
-        this.saveArticle(item);
-        this.record(false, [item]);
+        const items = (intent.items ?? [intent.item]).map(row => ({ ...row, status: 'completed', reason: '所选分集已完成下载' }));
+        items.forEach(item => this.saveArticle(item));
+        this.record(false, items);
       } else if (unusableTorrent.has(torrent.state)) {
         if (intent.delivery !== 'failed') {
           this.repository.setDelivery(intent.id, 'failed');
@@ -412,8 +598,9 @@ export class RssRuleEngine {
   }
   monitorExisting(intent, torrent) {
     if (torrent && !observableTorrent.has(torrent.state) && !unusableTorrent.has(torrent.state)) return;
+    if (torrent && !torrent.files.length && !unusableTorrent.has(torrent.state)) return;
     const file = torrent?.files.find(entry => entry.index === intent.fileIndex && entry.priority > 0);
-    if (file && observableTorrent.has(torrent.state)) {
+    if (file && (fileComplete(file) || downloadingTorrent.has(torrent.state))) {
       if (fileComplete(file)) this.repository.setDelivery(intent.id, 'completed');
       return;
     }

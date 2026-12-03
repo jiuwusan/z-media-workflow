@@ -13,29 +13,46 @@ function fixture(t, options = {}) {
   t.after(() => database.close());
   const repository = new RssRuleRepository(database, 'fake-server');
   const feeds = { low: { url: low, articles: [] }, high: { url: high, articles: [] } };
-  const entries = new Map(), submitted = [], calls = [];
+  const entries = new Map(), submitted = [], added = [], jobs = new Map(), calls = [];
   const torrent = {
-    metadata: async source => entries.get(source),
     inspect: async () => null,
-    submit: async plan => { submitted.push(plan); }
+    add: async plan => {
+      const entry = entries.get(plan.source);
+      added.push(plan);
+      jobs.set(plan.tag, { ...entry, files: entry.files.map(file => ({ ...file, priority: 1 })), stopped: true, active: false });
+      return entry.hash;
+    },
+    reconcile: async plan => jobs.get(plan.tag) ?? null,
+    matches: (plan, job) => plan.selected?.every(index => job.files.some(file => file.index === index && file.priority > 0)),
+    select: async plan => {
+      const job = jobs.get(plan.tag);
+      for (const file of job.files) file.priority = Number(plan.selected.includes(file.index));
+      job.plan = plan;
+    },
+    start: async hash => {
+      const job = [...jobs.values()].findLast(candidate => candidate.hash === hash);
+      submitted.push(job.plan);
+      Object.assign(job, { stopped: false, active: true });
+    }
   };
   const identify = async title => { calls.push(title); return options.identify ? options.identify(title) : { name: 'Example', year: 2026 }; };
-  const engine = new RssRuleEngine({ repository, torrent, identify, model: 'mock', qbittorrent: { rss: async () => feeds, categories: async () => ({ TV: {} }) } });
+  const engineOptions = { repository, torrent, identify, model: 'mock', qbittorrent: { rss: async () => feeds, categories: async () => ({ TV: {} }) } };
+  const engine = new RssRuleEngine(engineOptions);
   const add = (where, row, episodes) => {
     feeds[where].articles.push(row);
     entries.set(row.torrentURL, { hash: (entries.size + 1).toString(16).padStart(40, '0'), files: episodes.map((episode, index) => ({ index, name: `Example.S01E${episode}.mkv` })) });
   };
   const rule = { enabled: true, name: 'Example', category: 'TV', feeds: [high, low] };
-  return { engine, rule, add, submitted, calls, repository, torrent };
+  return { engine, restart: () => new RssRuleEngine(engineOptions), rule, add, added, submitted, calls, repository, torrent, entries, feeds };
 }
 
 test('RSS rounds select only wanted files and keep the first accepted source across rounds', async t => {
   const { engine, rule, add, submitted } = fixture(t);
   engine.saveRule(rule);
-  add('low', article('03'), ['01', '02', '03']);
+  add('low', article('01-E03', 'initial-pack'), ['01', '02', '03']);
   await engine.run();
   assert.deepEqual(submitted.map(plan => plan.selected), [[0, 1, 2]]);
-  add('low', article('04'), ['03', '04']);
+  add('low', article('03-E04', '04'), ['03', '04']);
   add('high', article('05', 'high-five'), ['05']);
   add('low', article('05', 'low-five'), ['05']);
   await engine.run();
@@ -52,7 +69,7 @@ test('rule edit scans existing RSS again, preserves episode coverage and reuses 
   const { engine, rule, add, submitted, calls } = fixture(t);
   const saved = engine.saveRule({ ...rule, include: '1080p' });
   add('low', article('03'), ['03']);
-  const upgrade = article('04', 'upgrade');
+  const upgrade = article('03-E05', 'upgrade');
   upgrade.title = upgrade.title.replace('1080p', '2160p');
   add('low', upgrade, ['03', '04', '05']);
   await engine.run();
@@ -116,35 +133,35 @@ test('timeouts retry, and a rejected identification continues only after adminis
 });
 
 test('uncertain submission preserves reservation until the same intent is confirmed', async t => {
-  const { engine, rule, add, submitted, torrent, repository } = fixture(t);
-  let attempts = 0;
-  torrent.submit = async plan => {
-    submitted.push(plan);
-    if (attempts++ === 0) throw new AppError('test start response lost', 504);
+  const { engine, restart, rule, add, added, submitted, torrent, repository } = fixture(t);
+  const submit = torrent.add;
+  torrent.add = async plan => {
+    assert.equal(repository.getIntent(plan.id).status, 'dispatched');
+    await submit(plan);
+    throw new AppError('test add response lost', 504);
   };
   engine.saveRule(rule);
   add('high', article('05', 'preferred'), ['05']);
   add('low', article('05', 'fallback'), ['05']);
   const first = await engine.run();
-  assert.deepEqual(first.items.map(item => item.status), ['retry', 'skipped']);
-  assert.equal(repository.intents()[0].status, 'uncertain');
-  await engine.run();
+  assert.deepEqual(first.items.map(item => item.status), ['awaiting_add', 'skipped']);
+  assert.equal(repository.intents()[0].status, 'dispatched');
+  await restart().run();
   assert.equal(repository.intents().length, 0);
-  assert.equal(submitted.length, 2);
-  assert.equal(submitted[1].tag, submitted[0].tag);
+  assert.equal(added.length, 1);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].tag, added[0].tag);
 });
 
-test('editing a rule during metadata lookup leaves old results unsubmitted', async t => {
-  const { engine, rule, add, submitted, torrent } = fixture(t);
+test('editing a rule during recognition leaves old results unsubmitted', async t => {
+  const { engine, rule, add, added } = fixture(t, { identify: async () => {
+    engine.saveRule({ ...rule, include: '2160p' }, saved.id);
+    return { name: 'Example', year: 2026 };
+  } });
   const saved = engine.saveRule(rule);
   add('high', article('05'), ['05']);
-  const metadata = torrent.metadata;
-  torrent.metadata = async source => {
-    engine.saveRule({ ...rule, include: '2160p' }, saved.id);
-    return metadata(source);
-  };
   await engine.run();
-  assert.equal(submitted.length, 0);
+  assert.equal(added.length, 0);
   assert.equal(engine.settings().rules[0].fullScan, true);
 });
 
@@ -177,35 +194,34 @@ test('explicitly failed and later absent downloads can be selected again', async
   assert.notEqual(submitted[1].tag, first.tag);
 });
 
-test('a metadata timeout does not repeat successful AI title identification', async t => {
-  const { engine, rule, add, calls, torrent, submitted } = fixture(t);
+test('missing local files do not repeat adding the torrent or recognizing its title', async t => {
+  const { engine, rule, add, calls, torrent, added, submitted } = fixture(t);
   engine.saveRule(rule);
   add('high', article('05'), ['05']);
-  const metadata = torrent.metadata;
+  const reconcile = torrent.reconcile;
   let first = true;
-  torrent.metadata = async source => {
-    if (first) { first = false; throw new AppError('test metadata pending', 504); }
-    return metadata(source);
+  torrent.reconcile = async plan => {
+    const job = await reconcile(plan);
+    if (first) { first = false; return { ...job, files: [] }; }
+    return job;
   };
-  assert.equal((await engine.run()).items[0].status, 'retry');
-  assert.equal((await engine.run()).items[0].recognition, 'article');
+  assert.equal((await engine.run()).items[0].status, 'awaiting_files');
+  await engine.run();
+  assert.equal(added.length, 1);
   assert.equal(submitted.length, 1);
   assert.equal(calls.length, 1);
 });
 
 test('matching an old same-hash task only records its selected episodes and leaves the task untouched', async t => {
-  const { engine, rule, add, torrent, submitted, repository } = fixture(t);
+  const { engine, rule, add, torrent, submitted, repository, entries, feeds } = fixture(t);
   engine.saveRule(rule);
-  const legacy = article('05', 'legacy');
+  const legacy = article('03-E05', 'legacy');
   add('high', legacy, ['03', '04', '05']);
-  add('low', article('05', 'alternate'), ['03', '04', '05']);
-  const { hash, files } = await torrent.metadata(legacy.torrentURL);
-  const metadata = torrent.metadata;
-  torrent.metadata = async source => source === legacy.torrentURL
-    ? { hash, files: files.map(file => ({ ...file, name: `original-${file.index}.mkv` })) }
-    : metadata(source);
+  add('low', article('03-E05', 'alternate'), ['03', '04', '05']);
+  const { hash, files } = entries.get(legacy.torrentURL)
+  legacy.torrentURL = 'magnet:?xt=urn:btih:' + hash;
   let legacyPresent = true;
-  torrent.inspect = async value => value === hash && legacyPresent ? {
+  torrent.inspect = async value => [value].flat().includes(hash) && legacyPresent ? {
     hash, tags: [], state: 'downloading', files: files.map((file, index) => ({ ...file, priority: index === 2 ? 0 : 1, progress: [1, 0.5, 0][index] }))
   } : null;
 
@@ -222,20 +238,151 @@ test('matching an old same-hash task only records its selected episodes and leav
   assert.equal(engine.history().pending.length, 0);
 
   legacyPresent = false;
-  add('low', article('04', 'after-removal'), ['03', '04']);
+  feeds.high.articles.length = 0;
+  add('low', article('03-E04', 'after-removal'), ['03', '04']);
   await engine.run();
   assert.deepEqual(submitted.at(-1).selected, [1]);
 });
 
 test('an old task reporting missing files does not establish episode coverage', async t => {
-  const { engine, rule, add, torrent, submitted } = fixture(t);
+  const { engine, rule, add, torrent, submitted, entries } = fixture(t);
   engine.saveRule(rule);
   const legacy = article('05', 'missing');
   add('high', legacy, ['05']);
   add('low', article('05', 'alternate'), ['05']);
-  const { hash, files } = await torrent.metadata(legacy.torrentURL);
-  torrent.inspect = async value => value === hash ? { hash, tags: [], state: 'missingFiles', files: files.map(file => ({ ...file, priority: 1, progress: 1 })) } : null;
+  const { hash, files } = entries.get(legacy.torrentURL)
+  legacy.torrentURL = 'magnet:?xt=urn:btih:' + hash;
+  torrent.inspect = async value => [value].flat().includes(hash) ? { hash, tags: [], state: 'missingFiles', files: files.map(file => ({ ...file, priority: 1, progress: 1 })) } : null;
   const actual = await engine.run();
   assert.deepEqual(actual.items.map(item => item.status), ['retry', 'submitted']);
   assert.deepEqual(submitted.map(plan => plan.source), ['https://rss.test/torrent/alternate']);
+});
+
+test('bilingual title ranges reuse the work template and a preview leaves SQLite unchanged', async t => {
+  const { engine, rule, add, added, calls, repository } = fixture(t);
+  const saved = engine.saveRule(rule);
+  for (const [range, suffix, video] of [['03-E04', '03–04', ['03', '04']], ['05-E06', '05-06', ['05', '06']]]) {
+    const item = article(range);
+    item.title = 'Example 2026 S01E' + range + ' 2160p [示例 第' + suffix + '集]';
+    add('high', item, video);
+  }
+  const preview = await engine.run({ preview: true });
+  assert.ok(preview.items.every(item => item.status === 'matched'));
+  assert.equal(calls.length, 1);
+  assert.equal(added.length, 0);
+  assert.equal(repository.listRules()[0].fullScan, true);
+  assert.equal(repository.getArticle(saved.id, preview.items[0].id), null);
+  assert.equal(repository.db.prepare('SELECT count(*) AS n FROM rss_recognition_cache').get().n, 0);
+});
+
+test('unbounded packs and contradictory ranges need human episode confirmation before any add', async t => {
+  const { engine, rule, add, added, submitted } = fixture(t);
+  engine.saveRule(rule);
+  add('high', { ...article('05', 'whole'), title: '示例 全集' }, ['05']);
+  add('low', { ...article('06', 'conflict'), title: 'Example S01E06 [示例 第07集]' }, ['06']);
+  const { items } = await engine.run();
+  assert.deepEqual(items.map(({ status, needsEpisodes }) => [status, needsEpisodes]), [['review', true], ['review', true]]);
+  assert.equal(added.length, 0);
+  await assert.rejects(engine.review(items[0].id, { name: 'Example', season: 1 }), /分集号/);
+  await engine.review(items[0].id, { name: 'Example', season: 1, episodes: [5] });
+  assert.equal(added.length, 1);
+  assert.equal(submitted.length, 1);
+});
+
+test('an overlapping file that contains a covered episode remains stopped', async t => {
+  const { engine, rule, add, added, submitted } = fixture(t);
+  engine.saveRule(rule);
+  add('high', article('03'), ['03']);
+  await engine.run();
+  add('high', article('03-E04', 'combined'), ['03-E04']);
+  const { items } = await engine.run();
+  assert.equal(items[0].status, 'awaiting_selection');
+  assert.deepEqual(items[0].episodes, ['S01E04']);
+  await engine.review(items[0].intentId, { action: 'recheck' });
+  assert.equal(added.length, 2);
+  assert.equal(submitted.length, 1);
+});
+
+test('articles with the same torrent URL are grouped into one submission', async t => {
+  const { engine, rule, add, added, submitted } = fixture(t);
+  engine.saveRule(rule);
+  const first = article('03', 'one-url');
+  const second = { ...article('04', 'other'), torrentURL: first.torrentURL };
+  add('high', first, ['03', '04']);
+  add('low', second, ['03', '04']);
+  const { items } = await engine.run();
+  assert.deepEqual(items.map(({ status }) => status), ['submitted', 'submitted']);
+  assert.equal(added.length, 1);
+  assert.deepEqual(submitted[0].selected, [0, 1]);
+});
+
+test('a disappeared or delayed task remains reserved after the readback budget is reached', async t => {
+  const { engine, restart, rule, add, added, torrent } = fixture(t);
+  engine.saveRule(rule);
+  const first = article('05', 'one-url');
+  add('high', first, ['05']);
+  let reads = 0;
+  torrent.reconcile = async () => { reads++; return null; };
+  await engine.run();
+  add('low', { ...article('06', 'second'), torrentURL: first.torrentURL }, ['06']);
+  const recovered = restart();
+  for (let round = 0; round < 5; round++) await recovered.run();
+  assert.equal(reads, 3);
+  assert.equal(added.length, 1);
+  const pending = recovered.history().pending.find(item => item.intentId);
+  assert.match(pending.reason, /上限/);
+  await recovered.review(pending.id, { action: 'recheck' });
+  assert.equal(added.length, 1);
+  assert.equal(reads, 4);
+});
+
+test('a lost start response is reconciled without repeating add or start', async t => {
+  const { engine, restart, rule, add, added, torrent, submitted } = fixture(t);
+  engine.saveRule(rule);
+  add('high', article('05'), ['05']);
+  const start = torrent.start;
+  torrent.start = async hash => {
+    await start(hash);
+    throw new AppError('lost start response', 504);
+  };
+  assert.equal((await engine.run()).items[0].status, 'awaiting_selection');
+  await restart().run();
+  assert.equal(added.length, 1);
+  assert.equal(submitted.length, 1);
+  assert.equal(engine.history().pending.length, 0);
+});
+
+test('permission or rate-limit responses prevent subsequent submissions to the same host', async t => {
+  const { engine, rule, add, added, torrent } = fixture(t);
+  engine.saveRule(rule);
+  add('high', article('05'), ['05']);
+  add('low', article('06'), ['06']);
+  const submit = torrent.add;
+  torrent.add = async plan => {
+    added.push(plan);
+    throw Object.assign(new AppError('upstream 429', 502), { upstreamStatus: 429 });
+  };
+  const { items } = await engine.run();
+  assert.deepEqual(items.map(item => item.status), ['awaiting_add', 'review']);
+  assert.equal(added.length, 1);
+  torrent.add = submit;
+  const intent = engine.history().pending.find(item => item.intentId);
+  assert.equal(intent.sourceBlocked, true);
+  await engine.review(intent.id, { action: 'resume-source' });
+  await engine.run();
+  assert.equal(added.length, 2);
+  assert.notEqual(added[0].source, added[1].source);
+});
+
+test('an observed stopped task can be released only once its tag and hash are absent', async t => {
+  const { engine, rule, add, torrent } = fixture(t);
+  engine.saveRule(rule);
+  add('high', article('05'), ['05-E06']);
+  const { items } = await engine.run();
+  const { intentId } = items[0];
+  await assert.rejects(engine.review(intentId, { action: 'release-removed' }), /任务仍存在/);
+  torrent.reconcile = async () => null;
+  const result = await engine.review(intentId, { action: 'release-removed' });
+  assert.equal(result.items[0].status, 'error');
+  assert.equal(engine.history().pending.length, 0);
 });

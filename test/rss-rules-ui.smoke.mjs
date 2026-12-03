@@ -30,10 +30,11 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const first = 'https://example.com/one', second = 'https://example.com/two';
-  const pending = { id: 'review1', ruleName: '示例规则', title: '示例剧.E06', feed: '来源乙', status: 'review', reason: '季号冲突' };
+  const pending = { id: 'review1', ruleName: '示例规则', title: '示例剧 全集', feed: '来源乙', status: 'review', reason: '集号不明确', needsEpisodes: true };
+  const pendingAdd = { id: 'add1', intentId: 'add1', ruleName: '示例规则', title: '示例剧.E08', feed: '来源乙', status: 'awaiting_add', reason: '等待按标签确认', tag: 'zmw-rss-test-intent' };
   const retry = { id: 'retry1', ruleName: '示例规则', title: '示例剧.E07', feed: '来源甲', status: 'retry', reason: '未取得文件清单' };
   const item = { id: 'candidate1', ruleName: '示例规则', title: '示例剧.E05', feed: '来源乙', status: 'matched', episodes: ['S01E05'], skippedEpisodes: ['S01E04'], recognition: 'template' };
-  let rules = [], runs = [], reviews = [pending, retry], saved, reviewed, runBody, reorderBody;
+  let rules = [], runs = [], reviews = [pending, retry, pendingAdd], saved, reviewed, rechecked, runBody, reorderBody;
   let intervalMinutes = 15;
   let jobs = 0;
   const pollCalls = new Map();
@@ -92,9 +93,14 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
     }
     if (path === '/api/download-rules/reviews/review1') {
       reviewed = request.postDataJSON();
-      reviews = [retry];
+      reviews = [retry, pendingAdd];
       data = { id: 'run2', preview: false, items: [{ ...pending, status: 'submitted', reason: '下载已提交', episodes: ['S02E06'], recognition: 'manual' }], createdAt: '2026-12-02T08:00:00Z' };
       runs = [data, ...runs];
+    }
+    if (path === '/api/download-rules/reviews/add1') {
+      rechecked = request.postDataJSON();
+      reviews = [retry];
+      data = { id: 'run4', preview: false, items: [{ ...pendingAdd, status: 'submitted', episodes: ['S01E08'] }], createdAt: '2026-12-02T08:00:00Z' };
     }
     if (data === undefined) await route.fulfill({ status: 404, json: { error: { message: '未配置的 API' } } });
     else await route.fulfill({ json: { data } });
@@ -146,16 +152,22 @@ test('RSS rules save ordered feeds and show preview and review outcomes', { time
   assert.deepEqual(runBody, { preview: true, ruleId: 'rule1', background: true });
   assert.equal(pollCalls.get('1'), 2);
   await preview.getByRole('button', { name: '关闭', exact: true }).last().click();
-  await page.getByRole('button', { name: '确认作品', exact: true }).click();
+  await page.getByRole('button', { name: '确认分集', exact: true }).click();
   const review = page.getByRole('dialog', { name: '确认 RSS 作品' });
-  await review.getByText('季号冲突').waitFor();
+  await review.getByText('集号不明确').waitFor();
   await review.getByLabel('作品名称').fill('示例剧');
   await review.getByLabel('季号').fill('2');
+  await review.getByLabel('分集号').fill('06');
   await review.getByRole('button', { name: '确认并继续' }).click();
   await review.waitFor({ state: 'hidden' });
-  assert.deepEqual(reviewed, { name: '示例剧', season: 2 });
+  assert.deepEqual(reviewed, { name: '示例剧', season: 2, episodes: [6] });
   const result = page.getByRole('dialog', { name: '规则执行结果' });
   await result.getByText('S02E06', { exact: true }).waitFor();
+  await result.getByRole('button', { name: '关闭', exact: true }).last().click();
+  await page.getByText('待添加确认', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '回查任务', exact: true }).click();
+  await result.getByText('S01E08', { exact: true }).waitFor();
+  assert.deepEqual(rechecked, { action: 'recheck' });
   await result.getByRole('button', { name: '关闭', exact: true }).last().click();
   const switchName = '示例规则启用状态';
   await row.getByRole('switch', { name: switchName, checked: false }).locator('..').click({ timeout: 4000 });

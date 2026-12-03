@@ -41,10 +41,11 @@ const feedRows = computed(() => {
 const canRun = computed(() => ready.value && !loading.value && !busy.value && !action.value);
 const queued = computed(() => pending.value.some(item => item.status === 'retry'));
 const statusNames = {
-  matched: '计划下载', submitted: '已提交', completed: '已完成', skipped: '已跳过',
+  matched: '计划下载', submitted: '已接受下载', completed: '已完成', skipped: '已跳过',
   retry: '待重试', review: '待确认', error: '失败',
+  awaiting_add: '待添加确认', awaiting_files: '待文件清单', awaiting_selection: '待选集校验',
 };
-const statusTypes = { matched: 'primary', submitted: 'success', completed: 'success', skipped: 'info', retry: 'warning', review: 'warning', error: 'danger' };
+const statusTypes = { matched: 'primary', submitted: 'success', completed: 'success', skipped: 'info', retry: 'warning', review: 'warning', error: 'danger', awaiting_add: 'warning', awaiting_files: 'warning', awaiting_selection: 'warning' };
 const recognitionNames = { article: '文章缓存', template: '模板缓存', ai: 'AI 识别', manual: '人工确认' };
 
 let readRequest;
@@ -263,28 +264,41 @@ async function runRules(preview, row) {
 
 function openReview(item) {
   reviewItem.value = item;
-  reviewForm.value = { name: item.workName ?? '', year: undefined, season: undefined };
+  reviewForm.value = { name: item.workName ?? '', year: undefined, season: item.season ?? undefined, episodes: '' };
   reviewError.value = '';
   reviewOpen.value = true;
 }
 
 async function confirmReview() {
   const item = reviewItem.value;
-  const { name, year, season } = reviewForm.value;
+  const { name, year, season, episodes: text } = reviewForm.value;
   const trimmedName = name.trim();
   const hasYear = year != null;
   if (!trimmedName || !Number.isInteger(season) || season < 0 || season > 999 || (hasYear && (!Number.isInteger(year) || year < 1800 || year > 2200))) {
     reviewError.value = '请输入作品名称、0–999 的整数季号及 1800–2200 的年份（如填写）';
     return;
   }
+  const episodeText = text.trim();
+  const episodes = episodeText ? episodeText.split(/[,，\s]+/u).map(Number) : [];
+  if (item.needsEpisodes && (!episodes.length || episodes.length > 201 || episodes.some(number => !Number.isInteger(number) || number < 1 || number > 9999))) {
+    reviewError.value = '请输入分集号，用逗号或空格分隔';
+    return;
+  }
   reviewError.value = '';
   await mutate('review', `${root}/reviews/${encodeURIComponent(item.id)}`, {
     method: 'POST',
-    body: { name: trimmedName, season, ...(hasYear ? { year } : {}) },
+    body: { name: trimmedName, season, ...(hasYear ? { year } : {}), ...(item.needsEpisodes ? { episodes } : {}) },
   }, result => {
     reviewOpen.value = false;
     viewRun(result);
   });
+}
+
+async function reconcileItem(item, operation) {
+  if (operation === 'release-removed' && !await confirmAction('确认已从 qBittorrent 移除该任务？结束对账后，其他候选可以补齐这些分集。', '结束对账', '核对并结束')) return;
+  await mutate(operation, `${root}/reviews/${encodeURIComponent(item.intentId ?? item.id)}`, {
+    method: 'POST', body: { action: operation },
+  }, viewRun);
 }
 
 function formatDate(value) {
@@ -412,13 +426,19 @@ onMounted(load);
         <el-table-column label="订阅源" min-width="125">
           <template #default="{ row }">{{ resultFeed(row.feed) }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="94">
+        <el-table-column label="状态" width="120">
           <template #default="{ row }"><el-tag :type="statusTypes[row.status]" round>{{ statusNames[row.status] ?? row.status }}</el-tag></template>
         </el-table-column>
         <el-table-column prop="reason" label="原因" min-width="180" />
-        <el-table-column label="操作" width="104">
+        <el-table-column label="qBittorrent 任务" min-width="150">
+          <template #default="{ row }"><span :title="row.hash ?? row.tag">{{ row.hash ?? row.tag ?? '—' }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="156">
           <template #default="{ row }">
-            <el-button v-if="row.status === 'review'" link type="primary" :disabled="!canRun" @click="openReview(row)">确认作品</el-button>
+            <el-button v-if="row.intentId" link type="primary" :disabled="!canRun" @click="reconcileItem(row, 'recheck')">回查任务</el-button>
+            <el-button v-if="row.sourceBlocked" link type="primary" :disabled="!canRun" @click="reconcileItem(row, 'resume-source')">解除暂停</el-button>
+            <el-button v-if="row.canRelease && !row.sourceBlocked" link :disabled="!canRun" @click="reconcileItem(row, 'release-removed')">结束对账</el-button>
+            <el-button v-if="!row.intentId && !row.sourceBlocked && row.status === 'review'" link type="primary" :disabled="!canRun" @click="openReview(row)">{{ row.needsEpisodes ? '确认分集' : '确认作品' }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -514,6 +534,7 @@ onMounted(load);
         <el-form-item label="年份（选填）"><el-input-number v-model="reviewForm.year" :min="1800" :max="2200" :precision="0" /></el-form-item>
         <el-form-item label="季号"><el-input-number v-model="reviewForm.season" :min="0" :max="999" :precision="0" /></el-form-item>
       </div>
+      <el-form-item v-if="reviewItem?.needsEpisodes" label="分集号"><el-input v-model="reviewForm.episodes" placeholder="例如 03, 04, 05" maxlength="1200" /></el-form-item>
       <p v-if="reviewError" class="error" role="alert">{{ reviewError }}</p>
       <p class="muted">确认后会重新检查已安排的分集，并提交仍缺失的剧集。</p>
       <div class="button-group button-group-end">

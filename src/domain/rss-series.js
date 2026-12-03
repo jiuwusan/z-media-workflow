@@ -47,15 +47,23 @@ export function validateRssRule(input) {
   return { name: name.trim(), enabled, include, exclude, regex, category, feeds, priority };
 }
 
-const seasonEpisode = /(?<![a-z0-9])S(\d{1,3})[ ._-]*EP?(\d{1,4})(?:[ ._-]*[-~～][ ._-]*(?:EP?)?(\d{1,4}))?(?![a-z0-9])/giu;
-const episodeOnly = /(?<![a-z0-9])EP?(\d{1,4})(?:[ ._-]*[-~～][ ._-]*(?:EP?)?(\d{1,4}))?(?![a-z0-9])|第\s*(\d{1,4})\s*[集话話]/giu;
+const seasonEpisode = /(?<![a-z0-9])S(\d{1,3})[ ._-]*EP?(\d{1,4})(?:[ ._-]*[-~–—][ ._-]*(?:EP?)?(\d{1,4}))?(?![a-z0-9])/giu;
+const episodeOnly = /(?<![a-z0-9])EP?(\d{1,4})(?:[ ._-]*[-~–—][ ._-]*(?:EP?)?(\d{1,4}))?(?![a-z0-9])|第\s*(\d{1,4})(?:\s*[-~–—至到]\s*(\d{1,4}))?\s*[集话話]/giu;
 const releaseTag = /(?<![a-z0-9])(?:8k|4k|2160p|1080p|720p|WEB[ ._-]?(?:DL|Rip)|Blu[ ._-]?Ray|HEVC|[HX][ ._-]?26[45]|HDR10\+?|HDR|Dolby[ ._-]?Vision|DV|AAC|DDP|DTS(?:[ ._-]?HD)?|ATMOS)(?![a-z0-9])/giu;
 
 function episodeMarkers(text) {
   const explicit = [...text.matchAll(seasonEpisode)];
   return [...explicit.map(match => ({ match, season: Number(match[1]), start: Number(match[2]), end: Number(match[3] ?? match[2]) })), ...[...text.matchAll(episodeOnly)]
     .filter(match => !explicit.some(part => part.index <= match.index && match.index < part.index + part[0].length))
-    .map(match => ({ match, start: Number(match[1] ?? match[3]), end: Number(match[2] ?? match[1] ?? match[3]) }))];
+    .map(match => ({ match, start: Number(match[1] ?? match[3]), end: Number(match[2] ?? match[1] ?? match[4] ?? match[3]) }))];
+}
+
+export function rssTitleEpisodes(title) {
+  const markers = episodeMarkers(title.normalize('NFKC'));
+  if (!markers.length) return [];
+  const [{ start, end }] = markers;
+  if (start < 1 || end < start || end - start > 200 || markers.some(marker => marker.start !== start || marker.end !== end)) return [];
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index);
 }
 
 function chineseSeason(text) {
@@ -78,14 +86,19 @@ export function rssSeason(title) {
 
 export function rssTemplate(title, { season, explicit }) {
   const normalized = title.normalize('NFKC');
-  const markers = episodeMarkers(normalized);
-  if (markers.length !== 1 || markers[0].start < 1 || markers[0].end < markers[0].start) return null;
-  const { match } = markers[0];
-  const before = normalized.slice(0, match.index).trim();
+  if (!rssTitleEpisodes(normalized).length) return null;
+  const markers = episodeMarkers(normalized).sort((a, b) => a.match.index - b.match.index);
+  const before = normalized.slice(0, markers[0].match.index).trim();
   if (!/\p{L}/u.test(before)) return null;
-  const after = normalized.slice(match.index + match[0].length).replace(releaseTag, '').replace(/[\s._\-\[\]()+]+/gu, ' ').trim();
-  const marker = markers[0].season !== undefined ? 'SE' : match[3] ? 'zh' : 'E';
-  return [before, marker, after, season, explicit];
+  let end = markers[0].match.index;
+  const parts = markers.map(({ match, season: markerSeason }) => {
+    const text = normalized.slice(end, match.index);
+    end = match.index + match[0].length;
+    return [text.replace(releaseTag, '').replace(/[\s._\-\[\]()+]+/gu, ' ').trim(), markerSeason !== undefined ? 'SE' : match[3] ? 'zh' : 'E'];
+  });
+  const after = normalized.slice(end).replace(releaseTag, '').replace(/[\s._\-\[\]()+]+/gu, ' ').trim();
+  // Keep the existing cache key shape for feeds that use a single marker.
+  return [before, markers.length === 1 ? parts[0][1] : parts, after, season, explicit];
 }
 
 export function rssIdentity(value) {
@@ -106,12 +119,9 @@ export function episodeFiles(files, season) {
     if (!markers.length) continue;
     const fileSeason = rssSeason(parts.join('/'));
     if (fileSeason.explicit && fileSeason.season !== season) throw new AppError('种子文件季号与确认季号不一致');
-    const episodes = new Set();
-    for (const { start, end } of markers) {
-      if (start < 1 || end < start || end - start > 200) throw new AppError('种子文件集号范围无效');
-      for (let number = start; number <= end; number++) episodes.add(number);
-    }
-    results.push({ index: file.index, episodes: [...episodes] });
+    const episodes = rssTitleEpisodes(named);
+    if (!episodes.length) throw new AppError('种子文件集号范围无效');
+    results.push({ index: file.index, episodes });
   }
   return results;
 }
