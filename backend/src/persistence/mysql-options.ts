@@ -7,6 +7,7 @@ import { CreateSettings1796774400000 } from './migrations/1796774400000-create-s
 import { UpdateSettingsColumns1796860800000 } from './migrations/1796860800000-update-settings-columns';
 import { AddSettingsCreatedAt1796947200000 } from './migrations/1796947200000-add-settings-created-at';
 import { RenameSettingsToSystemConfigs1797033600000 } from './migrations/1797033600000-rename-settings-to-system-configs';
+import { CreateDownloadRuleState1797120000000 } from './migrations/1797120000000-create-download-rule-state';
 import { Setting } from './setting.entity';
 
 type ReadConfig = <Key extends keyof Environment>(key: Key) => Environment[Key];
@@ -34,6 +35,7 @@ export function mysqlOptions(read: ReadConfig): MysqlConnectionOptions {
       UpdateSettingsColumns1796860800000,
       AddSettingsCreatedAt1796947200000,
       RenameSettingsToSystemConfigs1797033600000,
+      CreateDownloadRuleState1797120000000,
     ],
     synchronize: false,
   };

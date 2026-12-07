@@ -64,6 +64,7 @@ export function validateEnvironment(env: Record<string, unknown>) {
     REDIS_URL: redisUrl,
     SESSION_COOKIE_SECURE: flag(env, 'SESSION_COOKIE_SECURE'),
     LOGIN_TRUST_PROXY: flag(env, 'LOGIN_TRUST_PROXY'),
+    DOWNLOAD_COMPLETION_TOKEN: String(env.DOWNLOAD_COMPLETION_TOKEN ?? '').trim(),
   };
 }
 

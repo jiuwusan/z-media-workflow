@@ -49,6 +49,30 @@ pnpm run check
 
 在「配置」保存 qBittorrent 地址和 API Key 后，从左侧打开「订阅管理」。页面读取 qBittorrent 的 RSS 订阅和文章，支持添加、手动刷新和删除订阅源。添加时可填写完整的订阅路径，使用反斜杠分隔目录。刷新由 qBittorrent 异步执行，稍后可重新读取文章。删除订阅会保留已下载的文件。qBittorrent API Key 认证需要 qBittorrent 5.2.0 或以上版本。
 
+## 下载规则
+
+升级后先运行数据库迁移。配置好 qBittorrent 和 DeepSeek 后，在「下载规则」选择一个或多个现有 RSS 源，设置来源顺序、标题条件、分集分类和全集分类。两个 qBittorrent 分类需要配置各自的绝对保存目录，且目录互不包含。规则按列表顺序执行，排除条件优先。同组任意一行匹配即命中，正则按忽略大小写模式处理。
+
+可先预览匹配结果。预览可能调用 DeepSeek，结果不写入下载队列，不会向 qBittorrent 添加种子。规则启用后，新建或修改会触发一次全量扫描，后续默认每 15 分钟检查新增文章及待重试候选。手动执行与定时执行使用同一去重记录和队列。启用多条规则之前，可先预览其匹配范围。
+
+本项目每次只向 qBittorrent 提交一个种子，上一次提交结束后至少等待 5 秒。停机重启会保留队列和间隔。提交不明确时先回查，权限或限流响应会暂停对应来源，确认站点恢复后可在「待确认」恢复来源。qBittorrent 的手动添加和原生 RSS 下载规则由 qBittorrent 自己调度。
+
+种子元数据就绪后，系统核对季号和文件，然后启动选中的分集。全集完成后，系统只清理本引擎登记、仍在分集分类及原目录、且已被全集覆盖的旧分集任务和文件。归属、目录或选集无法确认时保留旧任务。
+
+### 全集完成通知
+
+可以在「下载规则」启用「定时补查全集完成状态」，按扫描间隔补查。也可在后端设置独立的 `DOWNLOAD_COMPLETION_TOKEN`，让 qBittorrent 在任务完成时调用管理端域名下的 `POST /api/download-rules/completed`。请求使用 Bearer 凭据和 JSON 请求体 `{"hash":"种子 ID"}`。qBittorrent 外部程序参数用 `%K` 传入种子 ID。可将下面的调用保存为 qBittorrent 容器可执行的脚本，再把完成命令设置为 `/path/to/script "%K"`。在脚本运行环境中注入与后端相同的令牌和管理端 URL。 [qBittorrent 外部程序说明](https://github.com/qbittorrent/qBittorrent/wiki/External-programs-How-to)
+
+```sh
+#!/bin/sh
+set -eu
+payload=$(printf '{"hash":"%s"}' "${1:?missing torrent ID}")
+curl -fsS --max-time 10 -X POST \
+  -H "Authorization: Bearer ${DOWNLOAD_COMPLETION_TOKEN}" \
+  -H 'Content-Type: application/json' --data "$payload" \
+  "${MEDIA_WORKFLOW_URL%/}/api/download-rules/completed"
+```
+
 ## 生产部署
 
 将 [docker-compose.prod.yml](docker-compose.prod.yml) 和 [.env.production.example](.env.production.example) 放到生产主机。复制示例为 `.env.production`，填入已有 MySQL 和 Redis 的连接配置，设置 `DOCKER_IMAGE` 为已发布的镜像标签或摘要。MySQL 库名通过 `MYSQL_DATABASE=z_media_workflow` 注入，Redis 密码中需要转义的字符先做 URL 编码，再填入 `REDIS_URL`。

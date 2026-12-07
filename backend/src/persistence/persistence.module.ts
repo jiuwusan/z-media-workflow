@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import type { Environment } from '../config/environment';
 import { AdministratorRepository } from './administrator.repository';
+import { DownloadRulesRepository } from './download-rules.repository';
 import { mysqlOptions } from './mysql-options';
 import { RedisConnection } from './redis.connection';
 import { SettingsRepository } from './settings.repository';
@@ -29,7 +30,7 @@ import { SettingsRepository } from './settings.repository';
       },
     }),
   ],
-  providers: [AdministratorRepository, RedisConnection, SettingsRepository],
-  exports: [AdministratorRepository, RedisConnection, SettingsRepository],
+  providers: [AdministratorRepository, DownloadRulesRepository, RedisConnection, SettingsRepository],
+  exports: [AdministratorRepository, DownloadRulesRepository, RedisConnection, SettingsRepository],
 })
 export class PersistenceModule {}

@@ -9,7 +9,7 @@ export function Brand() {
   );
 }
 
-const symbols = { home: '⌂', rss: '◔', settings: '⚙', health: '≋' } as const;
+const symbols = { home: '⌂', rss: '◔', download: '↓', settings: '⚙', health: '≋' } as const;
 
 export function UiIcon({ name }: { name: keyof typeof symbols }) {
   return <span className={`ui-icon ui-icon-${name}`} aria-hidden="true">{symbols[name]}</span>;

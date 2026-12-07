@@ -10,6 +10,7 @@ export const dynamic = 'force-dynamic';
 
 const shortcuts = [
   { href: '/subscriptions', title: '订阅管理', description: '管理 qBittorrent RSS 订阅源并浏览文章。', icon: 'rss' },
+  { href: '/download-rules', title: '下载规则', description: '配置自动下载规则并查看执行记录。', icon: 'download' },
   { href: '/configuration', title: '服务配置', description: '管理 qBittorrent、Jellyfin 和 DeepSeek 的连接。', icon: 'settings' },
 ] as const;
 

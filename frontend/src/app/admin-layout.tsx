@@ -5,6 +5,7 @@ import { Brand, UiIcon } from './brand';
 const menu = [
   { href: '/', label: '首页', icon: 'home' },
   { href: '/subscriptions', label: '订阅管理', icon: 'rss' },
+  { href: '/download-rules', label: '下载规则', icon: 'download' },
   { href: '/configuration', label: '配置', icon: 'settings' },
 ] as const;
 

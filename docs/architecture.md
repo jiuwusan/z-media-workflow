@@ -22,4 +22,8 @@ MySQL 是业务持久数据的来源，使用 TypeORM 和 mysql2，关闭自动�
 
 订阅管理复用 `system_configs` 中的 qBittorrent 地址和 API Key。订阅源及文章由 qBittorrent 持有。管理员通过 `GET /subscriptions` 浏览列表、`POST /subscriptions` 添加、`POST /subscriptions/refresh` 请求刷新、`DELETE /subscriptions` 删除单个订阅源。浏览器经 Next.js 的同域 `/api` 使用这些接口。列表只返回订阅名称、路径和供浏览的文章字段，订阅 URL 和 API Key 留在服务端。
 
+下载规则复用现有订阅源、qBittorrent 分类和 DeepSeek 配置。MariaDB 的 `download_rule_state` 持久化有序规则、扫描请求与记录、分集占位、识别缓存、队列及来源暂停状态。行锁保护状态写入，独立的数据库会话锁分别协调跨进程扫描和派发。派发以数据库时钟记录全局冷却时间，每次添加请求只包含一个种子，结束后至少间隔 5 秒。未知的提交或清理结果通过原 qBittorrent 实例回查。
+
+下载规则接口位于 `/download-rules`，管理操作校验管理员会话。`POST /download-rules/completed` 使用独立的 `DOWNLOAD_COMPLETION_TOKEN`，只接收完成种子 ID。清理逐条核对已经完成的全集和本引擎持有的旧分集任务，以持久化意图记录每次删除。
+
 旧业务需求和设计文档供重新设计参考。当前工程没有定义旧 API 或 SQLite 数据的迁移方案。
