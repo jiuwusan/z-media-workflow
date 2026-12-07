@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { AuthLayout } from '../auth-layout';
 import { getSetupStatus } from '../setup/status';
 import { SetupUnavailable } from '../setup/unavailable';
 import { LoginForm } from './login-form';
@@ -13,9 +14,8 @@ export default async function LoginPage() {
   }
 
   return (
-    <main className="home setup-home">
-      <h1>管理员登录</h1>
+    <AuthLayout title="管理员登录" description="登录后即可管理 RSS 订阅和服务配置。">
       {initialized === null ? <SetupUnavailable href="/login" /> : <LoginForm />}
-    </main>
+    </AuthLayout>
   );
 }

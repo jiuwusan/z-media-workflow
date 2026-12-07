@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { AuthLayout } from '../auth-layout';
 import { SetupForm } from './setup-form';
 import { getSetupStatus } from './status';
 import { SetupUnavailable } from './unavailable';
@@ -14,9 +15,8 @@ export default async function SetupPage() {
   }
 
   return (
-    <main className="home setup-home">
-      <h1>创建管理员</h1>
+    <AuthLayout title="创建管理员" description="首次运行，请设置管理媒体工作流的账号。">
       {initialized === null ? <SetupUnavailable href="/setup" /> : <SetupForm />}
-    </main>
+    </AuthLayout>
   );
 }

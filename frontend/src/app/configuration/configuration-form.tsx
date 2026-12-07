@@ -4,9 +4,9 @@ import { Alert, Button, Form, Input } from 'antd';
 import { useState } from 'react';
 
 const services = [
-  { key: 'qbittorrent', label: 'qBittorrent' },
-  { key: 'jellyfin', label: 'Jellyfin' },
-  { key: 'deepseek', label: 'DeepSeek' },
+  { key: 'qbittorrent', label: 'qBittorrent', initial: 'qB' },
+  { key: 'jellyfin', label: 'Jellyfin', initial: 'J' },
+  { key: 'deepseek', label: 'DeepSeek', initial: 'D' },
 ] as const;
 
 type ServiceKey = (typeof services)[number]['key'];
@@ -102,30 +102,38 @@ export function ConfigurationForm({ initial }: { initial: Configuration }) {
 
   return (
     <Form<Fields> form={form} layout="vertical" initialValues={formValues(initial)} onFinish={save} disabled={action !== null}>
-      {services.map(({ key, label }) => (
-        <section key={key} className="setup-panel configuration-group" aria-labelledby={`${key}-heading`}>
-          <h2 id={`${key}-heading`}>{label}</h2>
-          <Form.Item name={[key, 'url']} label="服务地址">
-            <Input type="url" autoComplete="url" maxLength={2048} placeholder={key === 'deepseek' ? 'https://api.deepseek.com' : 'http://'} />
-          </Form.Item>
-          {key === 'deepseek' && (
-            <Form.Item name={[key, 'model']} label="模型名称">
-              <Input maxLength={128} />
+      <div className="configuration-grid">
+        {services.map(({ key, label, initial }) => (
+          <section key={key} className="setup-panel configuration-group" aria-labelledby={`${key}-heading`}>
+            <header className="configuration-card-heading">
+              <span className={`service-icon service-icon-${key}`} aria-hidden="true">{initial}</span>
+              <h2 id={`${key}-heading`}>{label}</h2>
+              <span className="service-status" data-configured={current[key].apiKeyConfigured}>
+                {current[key].apiKeyConfigured ? '已保存密钥' : '未保存密钥'}
+              </span>
+            </header>
+            <Form.Item name={[key, 'url']} label="服务地址">
+              <Input type="url" autoComplete="url" maxLength={2048} placeholder={key === 'deepseek' ? 'https://api.deepseek.com' : 'http://'} />
             </Form.Item>
-          )}
-          <Form.Item name={[key, 'apiKey']} label="API Key"
-            extra={current[key].apiKeyConfigured ? '已保存，留空保留原密钥。' : '尚未保存密钥。'}>
-            <Input.Password autoComplete="new-password" maxLength={4096} />
-          </Form.Item>
-        </section>
-      ))}
+            {key === 'deepseek' && (
+              <Form.Item name={[key, 'model']} label="模型名称">
+                <Input maxLength={128} />
+              </Form.Item>
+            )}
+            <Form.Item name={[key, 'apiKey']} label="API Key"
+              extra={current[key].apiKeyConfigured ? '留空保留原密钥。' : undefined}>
+              <Input.Password autoComplete="new-password" maxLength={4096} />
+            </Form.Item>
+          </section>
+        ))}
+      </div>
       {notice && (
         <Alert className="setup-error" type={notice.type} title={notice.text} showIcon
           role={notice.type === 'error' ? 'alert' : 'status'} />
       )}
-      <div className="configuration-actions">
-        <Button type="primary" htmlType="submit" loading={action === 'save'}>保存配置</Button>
+      <div className="configuration-actions configuration-save">
         <Button onClick={logout} loading={action === 'logout'}>退出登录</Button>
+        <Button type="primary" htmlType="submit" loading={action === 'save'}>保存配置</Button>
       </div>
     </Form>
   );

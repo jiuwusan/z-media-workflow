@@ -1,25 +1,29 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { Brand, UiIcon } from './brand';
 
 const menu = [
-  { href: '/', label: '首页' },
-  { href: '/configuration', label: '配置' },
+  { href: '/', label: '首页', icon: 'home' },
+  { href: '/subscriptions', label: '订阅管理', icon: 'rss' },
+  { href: '/configuration', label: '配置', icon: 'settings' },
 ] as const;
 
 type AdminLayoutProps = {
   active: (typeof menu)[number]['href'];
   title: string;
+  description?: string;
   children: ReactNode;
 };
 
-export function AdminLayout({ active, title, children }: AdminLayoutProps) {
+export function AdminLayout({ active, title, description, children }: AdminLayoutProps) {
   return (
     <div className="admin-layout">
       <aside className="admin-sidebar">
-        <div className="admin-brand">媒体工作流</div>
+        <Brand />
         <nav className="admin-menu" aria-label="管理菜单">
-          {menu.map(({ href, label }) => (
+          {menu.map(({ href, label, icon }) => (
             <Link key={href} href={href} aria-current={active === href ? 'page' : undefined}>
+              <UiIcon name={icon} />
               {label}
             </Link>
           ))}
@@ -27,7 +31,10 @@ export function AdminLayout({ active, title, children }: AdminLayoutProps) {
       </aside>
       <main className="admin-content" aria-labelledby="admin-page-title">
         <div className="admin-content-inner">
-          <h1 id="admin-page-title">{title}</h1>
+          <header className="page-heading">
+            <h1 id="admin-page-title">{title}</h1>
+            {description && <p>{description}</p>}
+          </header>
           {children}
         </div>
       </main>

@@ -56,8 +56,7 @@ export function SetupForm() {
   }
 
   return (
-    <section className="setup-panel" aria-label="首次运行配置">
-      <p className="setup-intro">首次运行，请设置用于管理媒体工作流的账号。</p>
+    <section className="auth-form" aria-label="首次运行配置">
       {error && <Alert className="setup-error" title={error} type="error" showIcon role="alert" />}
       <Form<SetupFields> layout="vertical" onFinish={createAdministrator} disabled={submitting}>
         <Form.Item name="username" label="用户名" rules={[

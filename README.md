@@ -47,6 +47,8 @@ pnpm run check
 
 从首页打开「配置」，使用已有管理员账号登录。三个服务共用 MariaDB 或 MySQL 的 `system_configs` 表。qBittorrent 和 Jellyfin 可填写服务地址和 API Key，DeepSeek 还可填写模型名称。编辑时将 API Key 留空即可保留原值。升级时先执行数据库迁移，已有 `settings` 表会重命名为 `system_configs`。若浏览器通过 HTTPS 访问反向代理，请设置 `SESSION_COOKIE_SECURE=true`。
 
+在「配置」保存 qBittorrent 地址和 API Key 后，从左侧打开「订阅管理」。页面读取 qBittorrent 的 RSS 订阅和文章，支持添加、手动刷新和删除订阅源。添加时可填写完整的订阅路径，使用反斜杠分隔目录。刷新由 qBittorrent 异步执行，稍后可重新读取文章。删除订阅会保留已下载的文件。qBittorrent API Key 认证需要 qBittorrent 5.2.0 或以上版本。
+
 ## 生产部署
 
 将 [docker-compose.prod.yml](docker-compose.prod.yml) 和 [.env.production.example](.env.production.example) 放到生产主机。复制示例为 `.env.production`，填入已有 MySQL 和 Redis 的连接配置，设置 `DOCKER_IMAGE` 为已发布的镜像标签或摘要。MySQL 库名通过 `MYSQL_DATABASE=z_media_workflow` 注入，Redis 密码中需要转义的字符先做 URL 编码，再填入 `REDIS_URL`。

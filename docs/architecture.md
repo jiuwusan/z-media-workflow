@@ -20,4 +20,6 @@ MySQL 是业务持久数据的来源，使用 TypeORM 和 mysql2，关闭自动�
 
 健康检查分别查询 MySQL 和 Redis，设置超时，响应只包含依赖状态。应用停机时由 Nest 生命周期关闭连接。
 
+订阅管理复用 `system_configs` 中的 qBittorrent 地址和 API Key。订阅源及文章由 qBittorrent 持有。管理员通过 `GET /subscriptions` 浏览列表、`POST /subscriptions` 添加、`POST /subscriptions/refresh` 请求刷新、`DELETE /subscriptions` 删除单个订阅源。浏览器经 Next.js 的同域 `/api` 使用这些接口。列表只返回订阅名称、路径和供浏览的文章字段，订阅 URL 和 API Key 留在服务端。
+
 旧业务需求和设计文档供重新设计参考。当前工程没有定义旧 API 或 SQLite 数据的迁移方案。

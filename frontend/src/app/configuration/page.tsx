@@ -35,7 +35,7 @@ export default async function ConfigurationPage() {
   }
 
   return (
-    <AdminLayout active="/configuration" title="配置">
+    <AdminLayout active="/configuration" title="服务配置" description="管理外部服务的连接地址和 API Key。">
       {configuration ? (
         <ConfigurationForm initial={configuration} />
       ) : (

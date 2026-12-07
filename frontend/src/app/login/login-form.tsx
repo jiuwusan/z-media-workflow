@@ -37,7 +37,7 @@ export function LoginForm() {
   }
 
   return (
-    <section className="setup-panel" aria-label="管理员登录">
+    <section className="auth-form" aria-label="登录表单">
       {error && <Alert className="setup-error" title={error} type="error" showIcon role="alert" />}
       <Form<LoginFields> layout="vertical" onFinish={login} disabled={submitting}>
         <Form.Item name="username" label="用户名" rules={[{ required: true, whitespace: true }]}>
