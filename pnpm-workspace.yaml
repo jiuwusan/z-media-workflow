@@ -1,3 +1,8 @@
+packages:
+  - backend
+  - frontend
+sharedWorkspaceLockfile: true
+
 overrides:
   "@nestjs/cli>glob": ^14.0.6
   "typeorm>glob": ^14.0.6

@@ -1,6 +1,6 @@
 # 项目架构
 
-应用使用 NestJS 11 和 TypeScript，以 `src/main.ts` 为运行入口，`src/app.module.ts` 为模块装配入口。
+后端位于 `backend/`，使用 NestJS 11 和 TypeScript，以 `backend/src/main.ts` 为运行入口，`backend/src/app.module.ts` 为模块装配入口。下表路径以 `backend/` 为基准。`frontend/` 预留给独立的前端项目。
 
 | 目录 | 职责 |
 | --- | --- |

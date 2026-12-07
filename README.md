@@ -2,20 +2,24 @@
 
 基于 NestJS 和 TypeScript 的媒体工作流项目。当前提供新后端的工程骨架、MySQL 持久层、Redis 连接和健康检查。业务流程和管理端将在后续按新需求设计。
 
+## 项目布局
+
+`backend/` 是 NestJS 后端，`frontend/` 是前端项目的预留目录。两个子项目各有自己的 `package.json`，通过 pnpm workspace 共享根目录的 `pnpm-lock.yaml`。安装依赖、执行检查和管理 Compose 均从仓库根目录运行。
+
 ## 本地启动
 
 需要 Node.js 22.13+、pnpm 12.26.0 和 Docker Compose。以下命令适用于 PowerShell。
 
 ```powershell
-Copy-Item .env.example .env
-docker compose up -d --wait
+Copy-Item backend/.env.example backend/.env
+docker compose --env-file backend/.env up -d --wait
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm run dev
 ```
 
-Docker 运行在 WSL 中时，可在 PowerShell 用 `wsl.exe -e docker compose up -d --wait` 启动数据库容器。
+首次使用本地数据库容器时复制示例配置。已有外部 MySQL 和 Redis 时，沿用 `backend/.env` 并跳过 Compose 启动命令。Docker 运行在 WSL 中时，可在 PowerShell 用 `wsl.exe -e docker compose --env-file backend/.env up -d --wait` 启动数据库容器。
 
-应用默认监听 `http://127.0.0.1:3000`。MySQL 8.4 和 Redis 7.4 通过本地 Compose 启动，并使用独立数据卷。环境变量见 [.env.example](.env.example)。如需修改 Redis 的宿主机端口，请同步修改 `REDIS_PORT` 和 `REDIS_URL`。已有 MySQL 数据卷会保留初始化时的数据库和账号设置。
+应用默认监听 `http://127.0.0.1:3000`。MySQL 8.4 和 Redis 7.4 通过本地 Compose 启动，并使用独立数据卷。环境变量见 [后端环境变量示例](backend/.env.example)。如需修改 Redis 的宿主机端口，请同步修改 `REDIS_PORT` 和 `REDIS_URL`。已有 MySQL 数据卷会保留初始化时的数据库和账号设置。
 
 本地示例通过 `MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL=true` 支持 MySQL 8.4 的初次认证，应用只允许在 `127.0.0.1` 或 `::1` 使用此设置。远程数据库使用 `MYSQL_TLS=true` 校验服务端证书，如需信任私有 CA，请在 Node.js 进程启动时设置 `NODE_EXTRA_CA_CERTS`。
 
@@ -29,7 +33,7 @@ Invoke-RestMethod http://127.0.0.1:3000/health
 pnpm run check
 ```
 
-`pnpm run build` 编译到 `dist/`，`pnpm start` 启动编译产物。`pnpm run check` 执行 ESLint、TypeScript 构建和离线 HTTP 测试。
+`pnpm run build` 编译到 `backend/dist/`，`pnpm start` 启动编译产物。`pnpm run check` 执行 ESLint、TypeScript 构建和离线 HTTP 测试。
 
 分层与数据所有权见 [项目架构](docs/architecture.md)，开发及验证约定见 [开发规范](docs/development.md)。
 

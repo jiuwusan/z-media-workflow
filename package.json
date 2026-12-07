@@ -1,37 +1,16 @@
 {
   "name": "z-media-workflow",
-  "version": "1.0.0",
   "private": true,
   "packageManager": "pnpm@12.26.0",
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "build": "nest build",
-    "start": "node dist/main.js",
-    "dev": "nest start --watch",
-    "lint": "eslint src test",
-    "test": "pnpm run build && node --test",
-    "check": "pnpm run lint && pnpm run test"
-  },
-  "dependencies": {
-    "@nestjs/common": "^11",
-    "@nestjs/config": "^4",
-    "@nestjs/core": "^11",
-    "@nestjs/platform-express": "^11",
-    "@nestjs/typeorm": "^11",
-    "mysql2": "^3",
-    "redis": "^5",
-    "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.2",
-    "typeorm": "^0.3"
-  },
-  "devDependencies": {
-    "@nestjs/cli": "^11",
-    "@nestjs/testing": "^11",
-    "@types/node": "^22",
-    "eslint": "^10",
-    "typescript": "~5.9.3",
-    "typescript-eslint": "^8"
+    "build": "pnpm --filter @z-media-workflow/backend run build",
+    "start": "pnpm --filter @z-media-workflow/backend run start",
+    "dev": "pnpm --filter @z-media-workflow/backend run dev",
+    "lint": "pnpm --filter @z-media-workflow/backend run lint",
+    "test": "pnpm --filter @z-media-workflow/backend run test",
+    "check": "pnpm --filter @z-media-workflow/backend run check"
   }
 }

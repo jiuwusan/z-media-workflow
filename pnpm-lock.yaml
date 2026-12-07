@@ -187,7 +187,9 @@ overrides:
 
 importers:
 
-  .:
+  .: {}
+
+  backend:
     dependencies:
       '@nestjs/common':
         specifier: ^11
@@ -238,6 +240,8 @@ importers:
       typescript-eslint:
         specifier: ^8
         version: 8.74.0(eslint@10.16.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@5.9.3)
+
+  frontend: {}
 
 packages:
 
