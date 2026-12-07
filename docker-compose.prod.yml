@@ -15,3 +15,13 @@ services:
       REDIS_URL: ${REDIS_URL:?Set REDIS_URL}
     ports:
       - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3000}:3000"
+
+  frontend:
+    image: ${FRONTEND_IMAGE:-jiuwusan/z-media-workflow:frontend-latest}
+    init: true
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-3001}:3000"

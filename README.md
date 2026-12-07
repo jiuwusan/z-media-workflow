@@ -1,10 +1,10 @@
 # z-media-workflow
 
-基于 NestJS 和 TypeScript 的媒体工作流项目。当前提供新后端的工程骨架、MySQL 持久层、Redis 连接和健康检查。业务流程和管理端将在后续按新需求设计。
+基于 NestJS 和 TypeScript 的媒体工作流项目。当前提供新后端的工程骨架、MySQL 持久层、Redis 连接和健康检查。管理端使用 Next.js 和 Ant Design，当前首页提供后端健康检查入口。
 
 ## 项目布局
 
-`backend/` 是 NestJS 后端，`frontend/` 是前端项目的预留目录。两个子项目各有自己的 `package.json`，通过 pnpm workspace 共享根目录的 `pnpm-lock.yaml`。安装依赖、执行检查和管理 Compose 均从仓库根目录运行。
+`backend/` 是 NestJS 后端，`frontend/` 是 Next.js 管理端。两个子项目各有自己的 `package.json`，通过 pnpm workspace 共享根目录的 `pnpm-lock.yaml`。安装依赖、执行检查和管理 Compose 均从仓库根目录运行。
 
 ## 本地启动
 
@@ -37,6 +37,12 @@ pnpm run check
 
 分层与数据所有权见 [项目架构](docs/architecture.md)，开发及验证约定见 [开发规范](docs/development.md)。
 
+### 启动管理端
+
+后端启动后，在另一个终端从根目录执行 `pnpm run dev:frontend`，访问 `http://127.0.0.1:3001`。前端将同域 `/api/health` 转发为 NestJS 的 `/health`。后端地址默认是 `http://127.0.0.1:3000`，也可在启动前设置 `BACKEND_URL`。
+
+从根目录运行 `pnpm run build:frontend` 构建前端。`pnpm run check` 检查两个子项目。
+
 ## 生产部署
 
 将 [docker-compose.prod.yml](docker-compose.prod.yml) 和 [.env.production.example](.env.production.example) 放到生产主机。复制示例为 `.env.production`，填入已有 MySQL 和 Redis 的连接配置，设置 `DOCKER_IMAGE` 为已发布的镜像标签或摘要。MySQL 库名通过 `MYSQL_DATABASE=z_media_workflow` 注入，Redis 密码中需要转义的字符先做 URL 编码，再填入 `REDIS_URL`。
@@ -45,13 +51,13 @@ pnpm run check
 chmod 600 .env.production
 docker compose --env-file .env.production -f docker-compose.prod.yml pull
 docker compose --env-file .env.production -f docker-compose.prod.yml up -d --wait --wait-timeout 120
-curl -fsS http://127.0.0.1:3000/health
+curl -fsS http://127.0.0.1:3001/api/health
 ```
 
-Compose 仅启动 NestJS，数据库地址须能从容器访问。应用默认只向生产宿主机的 `127.0.0.1:3000` 发布端口，可由本机反向代理转发。`APP_BIND_ADDRESS` 和 `APP_PORT` 用于调整绑定地址和宿主机端口。MySQL 默认验证 TLS 证书及主机名。使用私有 CA 时，通过 Compose 覆盖文件把 CA 只读挂载到应用容器，并设置 `NODE_EXTRA_CA_CERTS` 指向容器内路径。升级或回滚时修改 `DOCKER_IMAGE` 后重新执行部署命令。
+Compose 启动 NestJS 和独立的 Next.js 容器，数据库地址须能从后端容器访问。服务默认绑定生产宿主机的环回地址。将反向代理指向 `127.0.0.1:3001` 即可访问管理端和同域 `/api`。`APP_BIND_ADDRESS` 控制绑定地址，`APP_PORT` 和 `FRONTEND_PORT` 分别控制后端和前端端口。MySQL 默认验证 TLS 证书及主机名。使用私有 CA 时，通过 Compose 覆盖文件把 CA 只读挂载到应用容器，并设置 `NODE_EXTRA_CA_CERTS` 指向容器内路径。升级或回滚时可分别修改后端的 `DOCKER_IMAGE` 和前端的 `FRONTEND_IMAGE` 后重新部署。
 
 ### GitHub Actions 发布
 
-[镜像工作流](.github/workflows/docker-publish.yml) 仅在 `master` 收到推送时触发。工作流先运行 `pnpm run check`，再构建 Linux amd64 和 arm64 镜像，发布到 `jiuwusan/z-media-workflow`。每次发布更新 `latest` 和 `master`，同时生成 `sha-<完整提交 SHA>`。当 `nest` 合入 `master` 后，NestJS 镜像将替换原 Koa 镜像的 `latest` 和 `master` 标签。
+[镜像工作流](.github/workflows/docker-publish.yml) 仅在 `master` 收到推送时触发。工作流先运行 `pnpm run check`，再构建 Linux amd64 和 arm64 镜像，发布到 `jiuwusan/z-media-workflow`。每次发布更新 `latest` 和 `master`，同时生成 `sha-<完整提交 SHA>`。当 `nest` 合入 `master` 后，NestJS 镜像将替换原 Koa 镜像的 `latest` 和 `master` 标签。Next.js 发布为独立镜像，使用同一仓库的 `frontend-latest`、`frontend-master` 和 `frontend-sha-<完整提交 SHA>` 标签。
 
 在 GitHub 仓库的 Actions Secrets 中配置有 Docker Hub 推送权限的 `DOCKERHUB_TOKEN`。如需指定登录账号，可设置仓库变量 `DOCKERHUB_USERNAME`。生产环境可用提交 SHA 标签或镜像摘要固定版本。

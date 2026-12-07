@@ -10,6 +10,10 @@
 !backend/src/**
 !frontend/
 !frontend/package.json
+!frontend/next.config.ts
+!frontend/tsconfig.json
+!frontend/src/
+!frontend/src/**
 **/.env
 **/.env.*
 **/node_modules

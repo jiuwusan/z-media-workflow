@@ -154,3 +154,5 @@ vite.config.ts.timestamp-*
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+/frontend/next-env.d.ts

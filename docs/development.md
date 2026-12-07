@@ -10,7 +10,9 @@
 | `pnpm run dev` | 监听 TypeScript 文件并重新启动 |
 | `pnpm run build` | 运行 Nest 构建和 TypeScript 类型检查 |
 | `pnpm test` | 先构建，再用 Node 测试运行器执行离线测试 |
-| `pnpm run check` | 依次执行 ESLint、构建和测试 |
+| `pnpm run dev:frontend` | 在环回地址的 3001 端口启动 Next.js |
+| `pnpm run build:frontend` | 构建和检查 Next.js 类型 |
+| `pnpm run check` | 执行后端检查、前端 ESLint 和生产构建 |
 
 自动测试使用虚构配置、环回地址及注入替身。仅使用本地隔离的 MySQL 和 Redis 做集成检查。验证时记录实际命令、结果和环境限制。
 

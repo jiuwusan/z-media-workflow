@@ -11,6 +11,8 @@
     "dev": "pnpm --filter @z-media-workflow/backend run dev",
     "lint": "pnpm --filter @z-media-workflow/backend run lint",
     "test": "pnpm --filter @z-media-workflow/backend run test",
-    "check": "pnpm --filter @z-media-workflow/backend run check"
+    "dev:frontend": "pnpm --filter @z-media-workflow/frontend run dev",
+    "build:frontend": "pnpm --filter @z-media-workflow/frontend run build",
+    "check": "pnpm --filter @z-media-workflow/backend run check && pnpm --filter @z-media-workflow/frontend run check"
   }
 }
