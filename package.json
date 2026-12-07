@@ -2,6 +2,7 @@
   "name": "z-media-workflow",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "pnpm@12.26.0",
   "engines": {
     "node": ">=22.13.0"
   },
@@ -10,9 +11,8 @@
     "start": "node dist/main.js",
     "dev": "nest start --watch",
     "lint": "eslint src test",
-    "pretest": "npm run build",
-    "test": "node --test",
-    "check": "npm run lint && npm test"
+    "test": "pnpm run build && node --test",
+    "check": "pnpm run lint && pnpm run test"
   },
   "dependencies": {
     "@nestjs/common": "^11",
@@ -33,13 +33,5 @@
     "eslint": "^10",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8"
-  },
-  "overrides": {
-    "@nestjs/cli": {
-      "glob": "^14.0.6"
-    },
-    "typeorm": {
-      "glob": "^14.0.6"
-    }
   }
 }

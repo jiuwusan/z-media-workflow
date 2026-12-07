@@ -1,6 +1,7 @@
 **
 !package.json
-!package-lock.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
 !nest-cli.json
 !tsconfig.json
 !src/

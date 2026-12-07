@@ -2,15 +2,15 @@
 
 ## 工具与检查
 
-使用 Node.js 22.13+ 和 npm，以根目录 `package-lock.json` 锁定依赖。
+使用 Node.js 22.13+ 和 pnpm 12.26.0。pnpm 版本由 `package.json` 的 `packageManager` 固定，依赖由根目录 `pnpm-lock.yaml` 锁定。
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm ci --ignore-scripts` | 安装锁定的依赖 |
-| `npm run dev` | 监听 TypeScript 文件并重新启动 |
-| `npm run build` | 运行 Nest 构建和 TypeScript 类型检查 |
-| `npm test` | 先构建，再用 Node 测试运行器执行离线测试 |
-| `npm run check` | 依次执行 ESLint、构建和测试 |
+| `pnpm install --frozen-lockfile --ignore-scripts` | 安装锁定的依赖 |
+| `pnpm run dev` | 监听 TypeScript 文件并重新启动 |
+| `pnpm run build` | 运行 Nest 构建和 TypeScript 类型检查 |
+| `pnpm test` | 先构建，再用 Node 测试运行器执行离线测试 |
+| `pnpm run check` | 依次执行 ESLint、构建和测试 |
 
 自动测试使用虚构配置、环回地址及注入替身。仅使用本地隔离的 MySQL 和 Redis 做集成检查。验证时记录实际命令、结果和环境限制。
 
@@ -20,6 +20,6 @@
 
 本地配置从 `.env` 或进程环境变量加载，应用层统一读取经过校验的配置。真实凭据只通过运行环境注入。持久化数据由 MySQL 管理，结构变更随代码维护迁移并在独立部署步骤执行。
 
-Nest CLI 和 TypeORM 的 glob 间接依赖由根包统一锁到已修复版本。升级前运行 `npm audit`，升级后重跑构建和测试。
+Nest CLI 和 TypeORM 的 glob 间接依赖由根包统一锁到已修复版本。升级前运行 `pnpm audit`，升级后重跑构建和测试。
 
 工作区默认沿用当前分支。提交、推送、发布需用户授权。

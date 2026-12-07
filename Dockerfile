@@ -1,18 +1,19 @@
-FROM node:22-bookworm-slim AS build
+FROM node:22-bookworm-slim AS dependencies
+COPY --from=ghcr.io/pnpm/pnpm:12.26.0 /opt/pnpm /opt/pnpm
+ENV PATH="/opt/pnpm:${PATH}"
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+
+FROM dependencies AS build
+RUN pnpm install --frozen-lockfile --ignore-scripts
 
 COPY nest-cli.json tsconfig.json ./
 COPY src/ ./src/
-RUN npm run build
+RUN pnpm run build
 
-FROM node:22-bookworm-slim AS production-dependencies
-WORKDIR /app
-
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
+FROM dependencies AS production-dependencies
+RUN pnpm install --prod --frozen-lockfile --ignore-scripts
 
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app

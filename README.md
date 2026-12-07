@@ -4,13 +4,13 @@
 
 ## 本地启动
 
-需要 Node.js 22.13+、npm 和 Docker Compose。以下命令适用于 PowerShell。
+需要 Node.js 22.13+、pnpm 12.26.0 和 Docker Compose。以下命令适用于 PowerShell。
 
 ```powershell
 Copy-Item .env.example .env
 docker compose up -d --wait
-npm ci --ignore-scripts
-npm run dev
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run dev
 ```
 
 Docker 运行在 WSL 中时，可在 PowerShell 用 `wsl.exe -e docker compose up -d --wait` 启动数据库容器。
@@ -26,10 +26,10 @@ Docker 运行在 WSL 中时，可在 PowerShell 用 `wsl.exe -e docker compose u
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:3000/health
-npm run check
+pnpm run check
 ```
 
-`npm run build` 编译到 `dist/`，`npm start` 启动编译产物。`npm run check` 执行 ESLint、TypeScript 构建和离线 HTTP 测试。
+`pnpm run build` 编译到 `dist/`，`pnpm start` 启动编译产物。`pnpm run check` 执行 ESLint、TypeScript 构建和离线 HTTP 测试。
 
 分层与数据所有权见 [项目架构](docs/architecture.md)，开发及验证约定见 [开发规范](docs/development.md)。
 
@@ -48,6 +48,6 @@ Compose 仅启动 NestJS，数据库地址须能从容器访问。应用默认�
 
 ### GitHub Actions 发布
 
-[镜像工作流](.github/workflows/docker-publish.yml) 仅在 `master` 收到推送时触发。工作流先运行 `npm run check`，再构建 Linux amd64 和 arm64 镜像，发布到 `jiuwusan/z-media-workflow`。每次发布更新 `latest` 和 `master`，同时生成 `sha-<完整提交 SHA>`。当 `nest` 合入 `master` 后，NestJS 镜像将替换原 Koa 镜像的 `latest` 和 `master` 标签。
+[镜像工作流](.github/workflows/docker-publish.yml) 仅在 `master` 收到推送时触发。工作流先运行 `pnpm run check`，再构建 Linux amd64 和 arm64 镜像，发布到 `jiuwusan/z-media-workflow`。每次发布更新 `latest` 和 `master`，同时生成 `sha-<完整提交 SHA>`。当 `nest` 合入 `master` 后，NestJS 镜像将替换原 Koa 镜像的 `latest` 和 `master` 标签。
 
 在 GitHub 仓库的 Actions Secrets 中配置有 Docker Hub 推送权限的 `DOCKERHUB_TOKEN`。如需指定登录账号，可设置仓库变量 `DOCKERHUB_USERNAME`。生产环境可用提交 SHA 标签或镜像摘要固定版本。
