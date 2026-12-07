@@ -2,6 +2,12 @@ import type { MysqlConnectionOptions } from 'typeorm/driver/mysql/MysqlConnectio
 import type { Environment } from '../config/environment';
 import { Administrator } from './administrator.entity';
 import { CreateAdministrators1796601600000 } from './migrations/1796601600000-create-administrators';
+import { RenameAdministratorsToUsers1796688000000 } from './migrations/1796688000000-rename-administrators-to-users';
+import { CreateSettings1796774400000 } from './migrations/1796774400000-create-settings';
+import { UpdateSettingsColumns1796860800000 } from './migrations/1796860800000-update-settings-columns';
+import { AddSettingsCreatedAt1796947200000 } from './migrations/1796947200000-add-settings-created-at';
+import { RenameSettingsToSystemConfigs1797033600000 } from './migrations/1797033600000-rename-settings-to-system-configs';
+import { Setting } from './setting.entity';
 
 type ReadConfig = <Key extends keyof Environment>(key: Key) => Environment[Key];
 
@@ -20,8 +26,15 @@ export function mysqlOptions(read: ReadConfig): MysqlConnectionOptions {
       waitForConnections: false,
       allowPublicKeyRetrieval: read('MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL'),
     },
-    entities: [Administrator],
-    migrations: [CreateAdministrators1796601600000],
+    entities: [Administrator, Setting],
+    migrations: [
+      CreateAdministrators1796601600000,
+      RenameAdministratorsToUsers1796688000000,
+      CreateSettings1796774400000,
+      UpdateSettingsColumns1796860800000,
+      AddSettingsCreatedAt1796947200000,
+      RenameSettingsToSystemConfigs1797033600000,
+    ],
     synchronize: false,
   };
 }

@@ -1,6 +1,6 @@
 # z-media-workflow
 
-基于 NestJS 和 TypeScript 的媒体工作流项目。当前提供新后端的工程骨架、MySQL 持久层、Redis 连接和健康检查。管理端使用 Next.js 和 Ant Design，首次运行可创建管理员，初始化完成后首页提供后端健康检查入口。
+基于 NestJS 和 TypeScript 的媒体工作流项目。管理端使用 Next.js 和 Ant Design，支持首任管理员初始化、登录，以及 qBittorrent、Jellyfin 和 DeepSeek 的服务配置。MySQL 持久化账号和配置，Redis 管理登录会话。
 
 ## 项目布局
 
@@ -45,6 +45,8 @@ pnpm run check
 
 首次访问管理端会打开「创建管理员」。填写用户名、密码和确认密码即可，首次初始化无需登录或一次性密钥。账号保存后会进入首页，初始化接口随后停止接受创建请求。部署到多人可访问的内网时，可在开放访问前先完成账号设置。从根目录运行 `pnpm run build:frontend` 构建前端，运行 `pnpm run check` 检查两个子项目。
 
+从首页打开「配置」，使用已有管理员账号登录。三个服务共用 MariaDB 或 MySQL 的 `system_configs` 表。qBittorrent 和 Jellyfin 可填写服务地址和 API Key，DeepSeek 还可填写模型名称。编辑时将 API Key 留空即可保留原值。升级时先执行数据库迁移，已有 `settings` 表会重命名为 `system_configs`。若浏览器通过 HTTPS 访问反向代理，请设置 `SESSION_COOKIE_SECURE=true`。
+
 ## 生产部署
 
 将 [docker-compose.prod.yml](docker-compose.prod.yml) 和 [.env.production.example](.env.production.example) 放到生产主机。复制示例为 `.env.production`，填入已有 MySQL 和 Redis 的连接配置，设置 `DOCKER_IMAGE` 为已发布的镜像标签或摘要。MySQL 库名通过 `MYSQL_DATABASE=z_media_workflow` 注入，Redis 密码中需要转义的字符先做 URL 编码，再填入 `REDIS_URL`。
@@ -57,7 +59,7 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --wai
 curl -fsS http://127.0.0.1:3001/api/health
 ```
 
-Compose 启动 NestJS 和独立的 Next.js 容器，数据库地址须能从后端容器访问。服务默认绑定生产宿主机的环回地址。将反向代理指向 `127.0.0.1:3001` 即可访问管理端和同域 `/api`。`APP_BIND_ADDRESS` 控制绑定地址，`APP_PORT` 和 `FRONTEND_PORT` 分别控制后端和前端端口。生产内网由后端容器直接连接 MySQL 和 Redis，部署配置使用 `MYSQL_TLS=false` 和 `redis://`，数据库连接不启用 TLS。升级或回滚时可分别修改后端的 `DOCKER_IMAGE` 和前端的 `FRONTEND_IMAGE` 后重新部署。
+Compose 启动 NestJS 和独立的 Next.js 容器，数据库地址须能从后端容器访问。服务默认绑定生产宿主机的环回地址。将反向代理指向 `127.0.0.1:3001` 即可访问管理端和同域 `/api`。`APP_BIND_ADDRESS` 控制绑定地址，`APP_PORT` 和 `FRONTEND_PORT` 分别控制后端和前端端口。生产内网由后端容器直接连接 MySQL 和 Redis，部署配置使用 `MYSQL_TLS=false` 和 `redis://`，数据库连接不启用 TLS。已有 `administrators` 表的部署升级时，先停旧后端，运行迁移将该表重命名为 `users`，再启动新版后端。已有账号和密码哈希沿用原记录。选择回滚镜像前，请核对目标版本所需的表结构。仍读取 `administrators` 的后端要求先恢复旧版账号表结构。
 
 ### 通过外部 Nginx 部署到独立二级域名
 
@@ -73,12 +75,14 @@ server {
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
     }
 }
 ```
 
 使用域名根路径访问管理端，首次运行进入 `/setup`。浏览器的 `/api/` 请求先到 Next.js，再由它转发给 NestJS。域名由 Nginx 决定，前端镜像可直接复用。
+
+若用户只能经上述 Nginx 访问管理端和 API，可以设置 `LOGIN_TRUST_PROXY=true`，按 Nginx 写入的客户端地址限制登录频率。默认使用直接连接到后端的地址。
 
 ### GitHub Actions 发布
 

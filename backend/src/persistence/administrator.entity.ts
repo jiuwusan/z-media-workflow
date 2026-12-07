@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, PrimaryColumn } from 'typeorm';
 
-@Entity({ name: 'administrators' })
+@Entity({ name: 'users' })
 export class Administrator {
   @PrimaryColumn({ type: 'int', unsigned: true })
   id!: number;

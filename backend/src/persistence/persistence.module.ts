@@ -6,6 +6,7 @@ import type { Environment } from '../config/environment';
 import { AdministratorRepository } from './administrator.repository';
 import { mysqlOptions } from './mysql-options';
 import { RedisConnection } from './redis.connection';
+import { SettingsRepository } from './settings.repository';
 
 @Module({
   imports: [
@@ -28,7 +29,7 @@ import { RedisConnection } from './redis.connection';
       },
     }),
   ],
-  providers: [AdministratorRepository, RedisConnection],
-  exports: [AdministratorRepository, RedisConnection],
+  providers: [AdministratorRepository, RedisConnection, SettingsRepository],
+  exports: [AdministratorRepository, RedisConnection, SettingsRepository],
 })
 export class PersistenceModule {}

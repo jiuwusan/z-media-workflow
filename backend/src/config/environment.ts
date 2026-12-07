@@ -62,6 +62,8 @@ export function validateEnvironment(env: Record<string, unknown>) {
     MYSQL_PASSWORD: required(env, 'MYSQL_PASSWORD'),
     MYSQL_DATABASE: required(env, 'MYSQL_DATABASE'),
     REDIS_URL: redisUrl,
+    SESSION_COOKIE_SECURE: flag(env, 'SESSION_COOKIE_SECURE'),
+    LOGIN_TRUST_PROXY: flag(env, 'LOGIN_TRUST_PROXY'),
   };
 }
 

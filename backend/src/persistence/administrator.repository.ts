@@ -12,6 +12,13 @@ export class AdministratorRepository {
     return this.dataSource.getRepository(Administrator).existsBy({ id: INITIAL_ADMINISTRATOR_ID });
   }
 
+  findForLogin(username: string): Promise<Administrator | null> {
+    return this.dataSource.getRepository(Administrator).findOne({
+      where: { id: INITIAL_ADMINISTRATOR_ID, username },
+      select: { username: true, passwordHash: true },
+    });
+  }
+
   async createInitial(username: string, passwordHash: string): Promise<boolean> {
     try {
       await this.dataSource.getRepository(Administrator).insert({
