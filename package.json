@@ -7,6 +7,7 @@
   },
   "scripts": {
     "build": "pnpm --filter @z-media-workflow/backend run build",
+    "db:migrate": "pnpm --filter @z-media-workflow/backend run db:migrate",
     "start": "pnpm --filter @z-media-workflow/backend run start",
     "dev": "pnpm --filter @z-media-workflow/backend run dev",
     "lint": "pnpm --filter @z-media-workflow/backend run lint",

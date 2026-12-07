@@ -43,3 +43,23 @@ body {
   margin: 0.375rem 0 0;
   color: #45576f;
 }
+
+.setup-home {
+  max-width: 500px;
+}
+
+.setup-panel {
+  padding: clamp(1.25rem, 5vw, 2rem);
+  border: 1px solid #d8e1ee;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.setup-intro {
+  margin: 0 0 1.5rem;
+  color: #45576f;
+}
+
+.setup-error {
+  margin-bottom: 1rem;
+}

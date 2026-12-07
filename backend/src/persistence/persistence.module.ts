@@ -3,6 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import type { Environment } from '../config/environment';
+import { AdministratorRepository } from './administrator.repository';
+import { mysqlOptions } from './mysql-options';
 import { RedisConnection } from './redis.connection';
 
 @Module({
@@ -10,23 +12,7 @@ import { RedisConnection } from './redis.connection';
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Environment, true>) => ({
-        type: 'mysql',
-        host: config.get('MYSQL_HOST', { infer: true }),
-        port: config.get('MYSQL_PORT', { infer: true }),
-        username: config.get('MYSQL_USER', { infer: true }),
-        password: config.get('MYSQL_PASSWORD', { infer: true }),
-        database: config.get('MYSQL_DATABASE', { infer: true }),
-        charset: 'utf8mb4',
-        connectTimeout: 3000,
-        ssl: config.get('MYSQL_TLS', { infer: true })
-          ? { rejectUnauthorized: true, verifyIdentity: true }
-          : undefined,
-        extra: {
-          waitForConnections: false,
-          allowPublicKeyRetrieval: config.get('MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL', { infer: true }),
-        },
-        autoLoadEntities: true,
-        synchronize: false,
+        ...mysqlOptions((key) => config.get(key, { infer: true })),
         retryAttempts: 1,
       }),
       dataSourceFactory: async (options) => {
@@ -42,7 +28,7 @@ import { RedisConnection } from './redis.connection';
       },
     }),
   ],
-  providers: [RedisConnection],
-  exports: [RedisConnection],
+  providers: [AdministratorRepository, RedisConnection],
+  exports: [AdministratorRepository, RedisConnection],
 })
 export class PersistenceModule {}
