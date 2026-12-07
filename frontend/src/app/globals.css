@@ -34,6 +34,8 @@ a:focus-visible, button:focus-visible {
   align-self: start;
   box-sizing: border-box;
   min-height: 100vh;
+  max-height: 100vh;
+  overflow: auto;
   padding: 1.75rem 1.125rem;
   border-inline-end: 1px solid var(--line);
   background: var(--surface);
@@ -434,6 +436,34 @@ a:focus-visible, button:focus-visible {
 .download-rule-preview { max-height: 55vh; overflow: auto; }
 .download-rule-loading { display: flex; align-items: center; gap: 0.625rem; padding-block: 1rem; color: var(--muted); }
 
+.workflow-stack, .workflow-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.workflow-panel h2, .workflow-panel h3, .workflow-result h3 { margin: 0; }
+.workflow-panel h2 { font-size: 1.125rem; }
+.workflow-panel .ant-table-cell, .workflow-long, .workflow-candidate { overflow-wrap: anywhere; }
+.workflow-panel .ant-table-cell .ant-btn { height: auto; white-space: normal; text-align: start; }
+.workflow-filter { min-width: 9rem; }
+.workflow-search { flex: 1 1 13rem; min-width: 0; }
+.workflow-library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(38%, 9.5rem), 1fr)); gap: 0.875rem; margin: 0; padding: 0; list-style: none; }
+.workflow-media-card { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
+.workflow-poster { position: relative; display: grid; aspect-ratio: 2 / 3; place-items: center; background: var(--accent-soft); color: var(--muted); font-size: 0.875rem; }
+.workflow-poster img { object-fit: cover; }
+.workflow-media-info { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 0.5rem; padding: 0.75rem; overflow-wrap: anywhere; }
+.workflow-media-info h3 { font-size: 0.9375rem; }
+.workflow-media-info .ant-btn { margin-block-start: auto; }
+.workflow-media-info .ant-tag { margin-inline-end: 0; }
+.workflow-candidate { display: flex; white-space: normal; }
+.workflow-candidate > span:last-child { display: grid; gap: 0.375rem; }
+.workflow-search-form .ant-form-item, .workflow-path-row .ant-form-item { margin-bottom: 0; }
+.workflow-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.workflow-event { display: grid; align-content: start; gap: 0.75rem; padding: 1rem; border: 1px solid var(--line); border-radius: 10px; }
+.workflow-event h3 { font-size: 1rem; }
+.workflow-path-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; align-items: end; gap: 0.75rem; }
+.workflow-refresh-field { margin-top: 1rem; }
+.workflow-result dl { margin: 0.625rem 0 0; }
+.workflow-result dl > div { display: grid; grid-template-columns: minmax(5.5rem, 0.25fr) minmax(0, 1fr); gap: 0.75rem; padding-block: 0.5rem; border-top: 1px solid var(--line); }
+.workflow-result dd { margin: 0; overflow-wrap: anywhere; }
+.workflow-result pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 @media (max-width: 1150px) {
   .configuration-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -441,6 +471,7 @@ a:focus-visible, button:focus-visible {
 @media (max-width: 900px) {
   .subscriptions-grid { grid-template-columns: minmax(0, 1fr); }
   .dashboard-shortcuts { grid-template-columns: minmax(0, 1fr); }
+  .workflow-settings-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 740px) {
@@ -455,8 +486,8 @@ a:focus-visible, button:focus-visible {
   }
 
   .admin-sidebar .brand { margin-inline: 0; }
-  .admin-menu { display: flex; flex-wrap: wrap; margin-top: 0.75rem; }
-  .admin-menu a { gap: 0.425rem; min-height: 2.375rem; padding-inline: 0.625rem; }
+  .admin-menu { display: flex; margin-top: 0.75rem; overflow-x: auto; padding-block: 0.2rem; }
+  .admin-menu a { flex: none; gap: 0.425rem; min-height: 2.375rem; padding-inline: 0.625rem; }
   .configuration-grid { grid-template-columns: minmax(0, 1fr); }
   .auth-card { grid-template-columns: minmax(0, 1fr); width: min(100%, 30rem); }
   .auth-art { min-height: 8.25rem; background-position: 62% 45%; }
@@ -475,4 +506,5 @@ a:focus-visible, button:focus-visible {
   .download-rule-source { flex-wrap: wrap; }
   .connection-copy { min-width: 0; }
   .auth-layout { padding: 0.875rem; }
+  .workflow-path-row { grid-template-columns: minmax(0, 1fr); }
 }

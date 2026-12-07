@@ -6,6 +6,12 @@ const menu = [
   { href: '/', label: '首页', icon: 'home' },
   { href: '/subscriptions', label: '订阅管理', icon: 'rss' },
   { href: '/download-rules', label: '下载规则', icon: 'download' },
+  { href: '/tasks', label: '任务管理', icon: 'tasks' },
+  { href: '/recognition', label: '媒体识别', icon: 'search' },
+  { href: '/torrent-naming', label: '命名检查', icon: 'naming' },
+  { href: '/torrent-notifications', label: '种子通知', icon: 'notifications' },
+  { href: '/torrent-cleanup', label: '种子清理', icon: 'cleanup' },
+  { href: '/library', label: '媒体库', icon: 'library' },
   { href: '/configuration', label: '配置', icon: 'settings' },
 ] as const;
 

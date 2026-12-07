@@ -126,3 +126,66 @@ test('uses the saved DeepSeek model and accepts only a complete, valid identity'
   finishReason = 'length';
   await assert.rejects(identify());
 });
+
+test('pages through one torrent snapshot with an exact state filter and deterministic ties', async (t) => {
+  const torrent = (character, added_on, state) => ({
+    hash: character.repeat(40), name: `Example ${character}`, added_on, state,
+    category: 'TV', tags: '', save_path: '/tv', content_path: '/tv/example', progress: 0,
+  });
+  let requests = 0;
+  const service = createService(t, (url) => {
+    requests++;
+    assert.equal(url.pathname, '/base/api/v2/torrents/info');
+    assert.equal(url.searchParams.has('offset'), false);
+    assert.equal(url.searchParams.has('limit'), false);
+    return Response.json([
+      torrent('c', 20, 'missingFiles'), torrent('a', 20, 'missingFiles'),
+      torrent('b', 30, 'error'), torrent('d', 10, 'missingFiles'),
+    ]);
+  });
+  const missing = await service.listTorrents({ start: 1, limit: 1, state: 'missingFiles' });
+  assert.equal(missing.total, 3);
+  assert.deepEqual(missing.items.map(({ name, addedAt }) => ({ name, addedAt })), [{ name: 'Example c', addedAt: 20_000 }]);
+  const all = await service.listTorrents({ start: 0, limit: 10 });
+  assert.deepEqual(all.items.map(({ name }) => name), ['Example b', 'Example a', 'Example c', 'Example d']);
+  assert.equal(all.total, 4);
+  assert.equal((await service.findTorrent({ hash: 'b'.repeat(40) })).name, 'Example b');
+  await assert.rejects(service.listTorrents({ start: -1, limit: 1 }), { status: 400 });
+  assert.equal(requests, 3);
+});
+
+test('validates lifecycle forms and updates only the targeted notification preference fields', async (t) => {
+  const requests = [];
+  const prefs = {
+    autorun_on_torrent_added_enabled: true, autorun_on_torrent_added_program: 'fixture-private-program',
+    autorun_enabled: false, autorun_program: '', mail_notification_password: 'fixture-private-password',
+  };
+  const service = createService(t, (url, options) => {
+    const action = url.pathname.split('/').at(-1);
+    if (action === 'preferences') return Response.json(prefs);
+    const form = Object.fromEntries(options.body);
+    requests.push([action, form]);
+    if (action === 'setPreferences') Object.assign(prefs, JSON.parse(form.json));
+    return new Response();
+  });
+  assert.deepEqual(await service.notificationSettings(), {
+    added: { enabled: true, configured: true }, completed: { enabled: false, configured: false },
+  });
+  await service.setNotification({ event: 'added', enabled: false });
+  await service.setNotification({ event: 'completed', enabled: true, scriptPath: '/opt/media/notify.sh' });
+  assert.equal(prefs.autorun_on_torrent_added_program, 'fixture-private-program');
+  await service.renameFile(hash.toUpperCase(), 'Show/E01.mkv', 'Show/S01E01.mkv');
+  await service.removeTorrent(hash, false);
+  for (const scriptPath of ['/tmp/../notify.sh', '/opt//notify.sh', '/opt/notify.sh;pwd', '/opt/a b', '/opt/a\n']) {
+    await assert.rejects(service.setNotification({ event: 'completed', enabled: true, scriptPath }), { status: 400 });
+  }
+  await assert.rejects(service.renameFile(hash, 'Show/E01.mkv', '../S01E01.mkv'), { status: 400 });
+  await assert.rejects(service.renameFile(hash, 'Show/E01.mkv', 'Else/S01E01.mkv'), { status: 400 });
+  await assert.rejects(service.removeTorrent(hash, 'false'), { status: 400 });
+  assert.deepEqual(requests, [
+    ['setPreferences', { json: JSON.stringify({ autorun_on_torrent_added_enabled: false }) }],
+    ['setPreferences', { json: JSON.stringify({ autorun_enabled: true, autorun_program: '/opt/media/notify.sh completed "%K"' }) }],
+    ['renameFile', { hash, oldPath: 'Show/E01.mkv', newPath: 'Show/S01E01.mkv' }],
+    ['delete', { hashes: hash, deleteFiles: 'false' }],
+  ]);
+});

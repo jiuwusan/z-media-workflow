@@ -73,6 +73,17 @@ curl -fsS --max-time 10 -X POST \
   "${MEDIA_WORKFLOW_URL%/}/api/download-rules/completed"
 ```
 
+## 媒体工作流
+
+升级时先运行数据库迁移。在左侧菜单可以查看任务、待识别媒体、命名检查、种子通知、种子清理和媒体库。
+
+- **任务管理**保存执行阶段、逐项处理结果及候选。自动识别仅应用名称和已知年份能确定的唯一有效候选，其余结果进入待确认。预览只搜索候选。媒体库海报由后端代理，手动纠错需先选择候选。
+- **媒体库与入库处理**使用现有 Jellyfin 配置。若 qBittorrent 和 Jellyfin 所见目录不同，在「种子通知」配置绝对路径映射。下载完成后，只刷新映射到的媒体库，并识别该种子对应的电影或剧集。默认等待 10 秒后开始查询，仍未出现时任务会再次检查。原有的下载规则全集完成回调继续生效。
+- **命名检查**针对已选剧集分类中的单个种子。先预览修改，确认后通过 qBittorrent 改名，保留原目录、片名、年份和发布信息。新增种子通知可自动排队检查，下载规则引擎管理的种子保留原文件名。
+- **种子清理**先固定 `missingFiles` 预览，执行前核对哈希、添加时间、目录和状态。默认只移除种子任务。「同时删除下载文件」需要单独开启，修改开关后应重新预览。结果不明的操作会回读状态，重试不重复发送写请求。
+
+要启用新增和完成通知，将 [notify-workflow.sh](scripts/notify-workflow.sh) 放到 qBittorrent 所在主机或容器可执行的目录，注入 `MEDIA_WORKFLOW_URL` 和 `DOWNLOAD_COMPLETION_TOKEN`，再在「种子通知」填写脚本绝对路径并保存对应开关。面板同时显示应用是否接收通知和 qBittorrent 开关是否同步。之前已安装的完成通知仍可用于下载规则，保存「完成通知」后方可同时触发媒体入库流程。
+
 ## 生产部署
 
 将 [docker-compose.prod.yml](docker-compose.prod.yml) 和 [.env.production.example](.env.production.example) 放到生产主机。复制示例为 `.env.production`，填入已有 MySQL 和 Redis 的连接配置，设置 `DOCKER_IMAGE` 为已发布的镜像标签或摘要。MySQL 库名通过 `MYSQL_DATABASE=z_media_workflow` 注入，Redis 密码中需要转义的字符先做 URL 编码，再填入 `REDIS_URL`。

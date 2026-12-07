@@ -10,7 +10,7 @@ export class SettingsRepository {
     return this.dataSource.getRepository(Setting).findBy({ name: In(names), deleted: false });
   }
 
-  async merge(updates: ReadonlyMap<string, Record<string, string>>): Promise<void> {
+  async merge(updates: ReadonlyMap<string, Record<string, unknown>>): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       for (const [name, fields] of updates) {
         const value = JSON.stringify(fields);

@@ -26,4 +26,8 @@ MySQL 是业务持久数据的来源，使用 TypeORM 和 mysql2，关闭自动�
 
 下载规则接口位于 `/download-rules`，管理操作校验管理员会话。`POST /download-rules/completed` 使用独立的 `DOWNLOAD_COMPLETION_TOKEN`，只接收完成种子 ID。清理逐条核对已经完成的全集和本引擎持有的旧分集任务，以持久化意图记录每次删除。
 
+媒体工作流管理接口统一位于 `/workflow`。MariaDB 的 `workflow_tasks` 持久化任务队列、候选、子任务结果及外部写入意图，`workflow_media_progress` 按 Jellyfin 实例和媒体 ID 保存自动识别的确认进度。工作流会话锁协调多进程消费者，未核验的写入意图对同一实例和资源保留唯一占位。规则引擎和媒体工作流共用 qBittorrent 派发互斥锁，避免自动选集与改名或清理同时执行。
+
+「种子通知」将目录映射、刷新等待、命名分类、删除文件开关和通知激活状态保存在 `system_configs` 的 `workflow` 项下。新增回调使用 `POST /workflow/events/added`，完成回调沿用 `POST /download-rules/completed`，两者复用独立回调凭据。完成任务固定接收通知时的 qBittorrent 与 Jellyfin 实例，核对已完成视频的实际映射路径后，只刷新和识别匹配的媒体。海报由认证接口从 Jellyfin 流式代理。
+
 旧业务需求和设计文档供重新设计参考。当前工程没有定义旧 API 或 SQLite 数据的迁移方案。

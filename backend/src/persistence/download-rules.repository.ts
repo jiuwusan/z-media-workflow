@@ -40,7 +40,7 @@ export class DownloadRulesRepository {
     });
   }
 
-  async exclusive<T>(kind: 'scan' | 'dispatch', work: () => Promise<T>): Promise<T | undefined> {
+  async exclusive<T>(kind: 'scan' | 'dispatch' | 'workflow' | 'notify-added' | 'notify-done', work: () => Promise<T>): Promise<T | undefined> {
     const database = this.dataSource.driver.database;
     if (!database) {
       throw new Error('缺少下载规则存储的数据库名');

@@ -4,6 +4,7 @@ const { after, before, test } = require('node:test');
 let app;
 let base;
 let completed;
+let mediaCompleted;
 const calls = [];
 const token = 'offline-completion-token';
 const hash = 'a'.repeat(40);
@@ -23,10 +24,14 @@ before(async () => {
   const { RedisConnection } = require('../dist/persistence/redis.connection');
   const { DownloadRulesService } = require('../dist/service/download-rules.service');
   const { DownloadSchedulerService } = require('../dist/service/download-scheduler.service');
+  const { MediaWorkflowService } = require('../dist/service/media-workflow.service');
+  const { WorkflowTaskService } = require('../dist/service/workflow-task.service');
   const module = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(DataSource).useValue({ isInitialized: true, destroy: async () => {} })
     .overrideProvider(RedisConnection).useValue({ client: { withCommandOptions() { return this; }, get: async () => '1' } })
     .overrideProvider(DownloadSchedulerService).useValue({})
+    .overrideProvider(WorkflowTaskService).useValue({})
+    .overrideProvider(MediaWorkflowService).useValue({ async queueCompleted(value) { mediaCompleted = value; } })
     .overrideProvider(DownloadRulesService).useValue({
       async save(value) { calls.push(value); },
       async list() { return { rules: [] }; },
@@ -65,4 +70,5 @@ test('completion callback uses independent credentials and validates the torrent
   assert.equal(completed, undefined);
   assert.equal((await send(token, hash.toUpperCase())).status, 204);
   assert.equal(completed, hash);
+  assert.equal(mediaCompleted, hash);
 });

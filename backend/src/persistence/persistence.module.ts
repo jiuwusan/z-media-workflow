@@ -8,6 +8,7 @@ import { DownloadRulesRepository } from './download-rules.repository';
 import { mysqlOptions } from './mysql-options';
 import { RedisConnection } from './redis.connection';
 import { SettingsRepository } from './settings.repository';
+import { WorkflowRepository } from './workflow.repository';
 
 @Module({
   imports: [
@@ -30,7 +31,7 @@ import { SettingsRepository } from './settings.repository';
       },
     }),
   ],
-  providers: [AdministratorRepository, DownloadRulesRepository, RedisConnection, SettingsRepository],
-  exports: [AdministratorRepository, DownloadRulesRepository, RedisConnection, SettingsRepository],
+  providers: [AdministratorRepository, DownloadRulesRepository, RedisConnection, SettingsRepository, WorkflowRepository],
+  exports: [AdministratorRepository, DownloadRulesRepository, RedisConnection, SettingsRepository, WorkflowRepository],
 })
 export class PersistenceModule {}

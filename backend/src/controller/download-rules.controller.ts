@@ -1,15 +1,16 @@
 import {
   BadRequestException, Body, Controller, Delete, Get, Header, Headers, HttpCode, Param,
-  Patch, Post, ServiceUnavailableException, UnauthorizedException, UseGuards,
+  Patch, Post, UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Environment } from '../config/environment';
 import type { RuleInput } from '../model/download-rules';
 import { DownloadRulesService } from '../service/download-rules.service';
+import { MediaWorkflowService } from '../service/media-workflow.service';
 import { isRecord } from '../util/rss-items';
 import { requireJson } from './http-request';
 import { SessionGuard } from './session.guard';
+import { authorizeCallback, torrentHash } from './workflow-request';
 
 function text(value: unknown, field: string, max: number, optional = false): string {
   if (typeof value !== 'string' || value.length > max || (!optional && !value.trim())) {
@@ -172,23 +173,16 @@ export class DownloadRulesController {
 export class DownloadCompletionController {
   constructor(
     private readonly rules: DownloadRulesService,
+    private readonly media: MediaWorkflowService,
     private readonly config: ConfigService<Environment, true>,
   ) {}
 
   @Post()
   @HttpCode(204)
-  complete(@Headers('authorization') authorization: string | undefined, @Headers('content-type') type: string | undefined,
+  async complete(@Headers('authorization') authorization: string | undefined, @Headers('content-type') type: string | undefined,
     @Body() body: unknown) {
-    const configured = this.config.get('DOWNLOAD_COMPLETION_TOKEN', { infer: true });
-    if (!configured) throw new ServiceUnavailableException('下载完成回调未配置');
-    const hash = (value: string) => createHash('sha256').update(value).digest();
-    if (!authorization || !timingSafeEqual(hash(authorization), hash('Bearer ' + configured))) {
-      throw new UnauthorizedException('回调凭据无效');
-    }
-    const { hash: torrentHash } = requestBody(type, body);
-    if (typeof torrentHash !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(torrentHash)) {
-      throw new BadRequestException('种子哈希无效');
-    }
-    return this.rules.onTorrentCompleted(torrentHash.toLowerCase());
+    authorizeCallback(this.config.get('DOWNLOAD_COMPLETION_TOKEN', { infer: true }), authorization);
+    const hash = torrentHash(requestBody(type, body).hash);
+    await Promise.all([this.rules.onTorrentCompleted(hash), this.media.queueCompleted(hash)]);
   }
 }
