@@ -1,24 +1,34 @@
 services:
-  z-media-workflow:
-    image: jiuwusan/z-media-workflow:latest
-    container_name: z-media-workflow
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?Set MYSQL_DATABASE in .env}
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER in .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
     ports:
-      - '3000:3000'
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
     volumes:
-      - workflow-data:/app/data
-    restart: always
-    stop_grace_period: 45s
-    logging:
-      driver: json-file
-      options:
-        max-size: '10m'
-        max-file: '3'
-    networks:
-      - wk
-
-networks:
-  wk:
-    external: true
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+      start_period: 15s
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
 
 volumes:
-  workflow-data:
+  mysql-data:
+  redis-data:
