@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const { emptyDownloadState } = require('../dist/model/download-rules');
 const { DownloadDispatcherService, ADD_SPACING_MS } = require('../dist/service/download-dispatcher.service');
 const { DownloadPlannerService } = require('../dist/service/download-planner.service');
+const { DownloadRulesService } = require('../dist/service/download-rules.service');
 const { TorrentAddRejected } = require('../dist/service/download-integrations.service');
 
 const categories = [{ name: 'episode', savePath: '/media/episodes' }, { name: 'season', savePath: '/media/seasons' }];
@@ -75,13 +76,63 @@ test('one persistent dispatcher cooldown covers all jobs, concurrent workers and
     { tag: 'zmw-rss-two', time: 105000 },
   ]);
   assert.equal(state.jobs[1].state, 'failed');
-  now += 16000;
-  await second.tick();
-  now += 5000;
+  for (now = 106000; now < 220000; now += 1000) {
+    await second.tick();
+    assert.equal(state.jobs[0].state, 'reconciling');
+  }
   await second.tick();
   assert.equal(submissions.length, 2, 'uncertain request is not resent');
   assert.equal(state.jobs[0].state, 'review');
-  assert.equal(state.jobs[0].readbacks, 3);
+  assert.equal(state.jobs[0].reviewKind, 'submission');
+});
+
+test('submission is checked every five seconds and a late torrent proceeds to selection', async (t) => {
+  const state = emptyDownloadState();
+  state.rules.push(rule());
+  const pending = job('late');
+  state.jobs.push(pending);
+  const store = repository(state);
+  const submittedAt = 100000;
+  let now = submittedAt;
+  t.mock.method(Date, 'now', () => now);
+  const pollTimes = [];
+  const started = [];
+  const dispatcher = worker(store, {
+    categories: async () => categories,
+    addStopped: async () => {},
+    async findTorrent({ hash }) {
+      if (pending.state === 'queued') return null;
+      if (!hash) pollTimes.push(now - submittedAt);
+      return now < submittedAt + 65000 ? null : {
+        hash: 'hash', tags: ['zmw-rss-late'], category: 'episode', savePath: '/media/episodes',
+        contentPath: '/media/episodes/show', progress: 0, state: now < submittedAt + 70000 ? 'metaDL' : 'stoppedDL',
+      };
+    },
+    files: async () => [{ index: 0, name: 'S01E01.mkv', progress: 0, priority: 1 }],
+    start: async (hash) => { started.push(hash); },
+  });
+  for (; now <= submittedAt + 70000; now += 1000) await dispatcher.tick();
+  assert.deepEqual(pollTimes, Array.from({ length: 14 }, (_, index) => (index + 1) * 5000));
+  assert.deepEqual(started, ['hash']);
+  assert.equal(pending.state, 'active');
+});
+
+test('manual recheck of an older submission starts a full readback window without resubmitting', async (t) => {
+  const state = emptyDownloadState();
+  const pending = job('older', { state: 'review', submittedAt: 100000, readbacks: 3 });
+  state.jobs.push(pending);
+  const store = repository(state);
+  let now = 400000;
+  t.mock.method(Date, 'now', () => now);
+  const dispatcher = worker(store, { findTorrent: async () => null });
+  await new DownloadRulesService(store).recheck(pending.id);
+  for (; now < 520000; now += 5000) {
+    await dispatcher.tick();
+    assert.equal(pending.state, 'reconciling');
+  }
+  await dispatcher.tick();
+  assert.equal(pending.state, 'review');
+  assert.equal(pending.submittedAt, 100000);
 });
 
 test('preview does not write state, ranked sources reserve only uncovered episodes and later scans do not duplicate', async () => {

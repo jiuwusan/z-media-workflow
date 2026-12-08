@@ -35,6 +35,7 @@ export type DownloadJob = {
   instance?: string;
   readbacks?: number;
   submittedAt?: number;
+  submissionRecheckAt?: number;
   hash?: string;
   external?: boolean;
   category: string;

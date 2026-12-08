@@ -8,7 +8,8 @@ import { availableEpisodes } from './download-planner.service';
 export const ADD_SPACING_MS = 5000;
 const SERVICE_BACKOFF = 20_000;
 const RECHECK_GAP = 5000;
-const AUTOMATIC_READBACKS = 3;
+const SUBMISSION_CHECK_WINDOW = 120_000;
+const METADATA_READBACKS = 3;
 const STOPPED = new Set(['stoppedDL', 'stoppedUP', 'pausedDL', 'pausedUP']);
 const INVALID = new Set(['error', 'missingFiles', 'unknown']);
 const tag = (job: DownloadJob) => 'zmw-rss-' + job.id;
@@ -110,7 +111,8 @@ export class DownloadDispatcherService {
       }
       // Leave a conservative cooldown in storage before the network request so a crash cannot bypass it.
       latest.nextAddAt = leaseTime + 20_000;
-      Object.assign(current, { instance, episodes: missing, state: 'submitting', submittedAt: began, readbacks: 0,
+      Object.assign(current, { instance, episodes: missing, state: 'submitting', submittedAt: began,
+        submissionRecheckAt: undefined, readbacks: 0,
         updatedAt: began, notBefore: began + ADD_SPACING_MS });
       return true;
     });
@@ -136,7 +138,7 @@ export class DownloadDispatcherService {
           reason: paused ? '来源因权限或限流暂停，等待管理员恢复'
             : rejection ? 'qBittorrent 明确拒绝了添加请求' : '提交结果待核对',
           updatedAt: finished,
-          notBefore: finished + 1000,
+          notBefore: finished + (rejection ? 1000 : RECHECK_GAP),
         });
         if (rejection && !paused) this.rescan(latest);
       });
@@ -232,10 +234,16 @@ export class DownloadDispatcherService {
     await this.store.change((state) => {
       const current = state.jobs.find(({ id }) => id === job.id);
       if (!current) return;
-      const readbacks = (current.readbacks ?? 0) + 1;
+      const now = Date.now();
+      const knownHash = hash ?? current.hash;
+      const reviewKind = knownHash ? 'metadata' : 'submission';
+      const readbacks = current.reviewKind === reviewKind ? (current.readbacks ?? 0) + 1 : 1;
+      const deadline = (current.submissionRecheckAt ?? current.submittedAt ?? current.updatedAt) + SUBMISSION_CHECK_WINDOW;
+      const needsReview = knownHash ? readbacks >= METADATA_READBACKS : now >= deadline;
       Object.assign(current, {
-        ...(hash ? { hash } : {}), readbacks, state: readbacks >= AUTOMATIC_READBACKS ? 'review' : current.state,
-        reviewKind: hash ? 'metadata' : 'submission', notBefore: Date.now() + RECHECK_GAP, reason,
+        ...(hash ? { hash } : {}), readbacks, state: needsReview ? 'review' : current.state,
+        reviewKind,
+        notBefore: knownHash || needsReview ? now + RECHECK_GAP : Math.min(now + RECHECK_GAP, deadline), reason,
       });
     });
   }

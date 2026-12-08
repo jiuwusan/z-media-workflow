@@ -184,9 +184,11 @@ export class DownloadRulesService {
       if (!job || job.state !== 'review' || (!job.hash && !job.submittedAt)) {
         throw new NotFoundException('待核对任务不存在');
       }
+      const now = Date.now();
       Object.assign(job, {
         state: job.hash ? (job.fileIndexes?.length ? 'starting' : 'selecting') : 'reconciling',
-        readbacks: 0, reason: undefined, notBefore: Date.now(), updatedAt: Date.now(),
+        ...(job.hash ? {} : { submissionRecheckAt: now }),
+        readbacks: 0, reason: undefined, notBefore: now, updatedAt: now,
       });
     });
   }
