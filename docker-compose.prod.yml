@@ -1,30 +1,39 @@
 services:
-  app:
-    image: ${DOCKER_IMAGE:?Set DOCKER_IMAGE to a published image tag or digest}
+  backend:
+    image: jiuwusan/z-media-workflow:latest
+    pull_policy: always
     init: true
-    restart: unless-stopped
+    restart: always
+    env_file:
+      - .env.production
     environment:
       HOST: 0.0.0.0
       PORT: "3000"
-      MYSQL_HOST: ${MYSQL_HOST:?Set MYSQL_HOST}
-      MYSQL_PORT: ${MYSQL_PORT:-3306}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:?Set MYSQL_DATABASE}
-      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD}
-      MYSQL_TLS: ${MYSQL_TLS:-false}
-      REDIS_URL: ${REDIS_URL:?Set REDIS_URL}
-      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
-      LOGIN_TRUST_PROXY: ${LOGIN_TRUST_PROXY:-false}
-      DOWNLOAD_COMPLETION_TOKEN: ${DOWNLOAD_COMPLETION_TOKEN:-}
     ports:
-      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3000}:3000"
+      - "3000:3000"
+    networks:
+      wk:
+        aliases:
+          - z-media-workflow-backend
+          - app # Compatibility for frontend images built with http://app:3000.
 
   frontend:
-    image: ${FRONTEND_IMAGE:-jiuwusan/z-media-workflow:frontend-latest}
+    image: jiuwusan/z-media-workflow:frontend-latest
+    pull_policy: always
     init: true
-    restart: unless-stopped
+    restart: always
+    environment:
+      PORT: "3001"
     depends_on:
-      app:
+      backend:
         condition: service_healthy
     ports:
-      - "${APP_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-3001}:3000"
+      - "3001:3001"
+    networks:
+      wk:
+        aliases:
+          - z-media-workflow-frontend
+
+networks:
+  wk:
+    external: true

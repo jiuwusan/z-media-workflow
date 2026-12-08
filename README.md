@@ -90,17 +90,23 @@ curl -fsS --max-time 10 -X POST \
 
 ## 生产部署
 
-将 [docker-compose.prod.yml](docker-compose.prod.yml) 和 [.env.production.example](.env.production.example) 放到生产主机。复制示例为 `.env.production`，填入已有 MySQL 和 Redis 的连接配置，设置 `DOCKER_IMAGE` 为已发布的镜像标签或摘要。MySQL 库名通过 `MYSQL_DATABASE=z_media_workflow` 注入，Redis 密码中需要转义的字符先做 URL 编码，再填入 `REDIS_URL`。
+从后端服务名仍为 `app` 的版本升级时，先在生产目录使用旧配置执行 `docker compose --env-file .env.production -f docker-compose.prod.yml down`，再安装下面的 `compose.yaml`。这样旧容器会释放宿主机端口，MySQL 和 Redis 由各自的部署继续管理。
+
+将 [docker-compose.prod.yml](docker-compose.prod.yml) 保存到生产目录，文件名使用 `compose.yaml`。将 [.env.production.example](.env.production.example) 复制到同一目录并保存为 `.env.production`，填入已有 MySQL 和 Redis 的连接配置。MySQL 库名通过 `MYSQL_DATABASE=z_media_workflow` 注入，Redis 密码中需要转义的字符先做 URL 编码，再填入 `REDIS_URL`。Compose 中的 `image` 字段直接指定前后端镜像标签，固定版本时可在该字段填写镜像摘要。
 
 ```sh
 chmod 600 .env.production
-docker compose --env-file .env.production -f docker-compose.prod.yml pull
-docker compose --env-file .env.production -f docker-compose.prod.yml run --rm --no-deps app node dist/persistence/migrate.js
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --wait --wait-timeout 120
+docker compose pull backend
+docker compose run --rm --no-deps backend node dist/persistence/migrate.js
+docker compose up -d --wait --wait-timeout 120
 curl -fsS http://127.0.0.1:3001/api/health
 ```
 
-Compose 启动 NestJS 和独立的 Next.js 容器，数据库地址须能从后端容器访问。服务默认绑定生产宿主机的环回地址。将反向代理指向 `127.0.0.1:3001` 即可访问管理端和同域 `/api`。`APP_BIND_ADDRESS` 控制绑定地址，`APP_PORT` 和 `FRONTEND_PORT` 分别控制后端和前端端口。生产内网由后端容器直接连接 MySQL 和 Redis，部署配置使用 `MYSQL_TLS=false` 和 `redis://`，数据库连接不启用 TLS。已有 `administrators` 表的部署升级时，先停旧后端，运行迁移将该表重命名为 `users`，再启动新版后端。已有账号和密码哈希沿用原记录。选择回滚镜像前，请核对目标版本所需的表结构。仍读取 `administrators` 的后端要求先恢复旧版账号表结构。
+前后端均使用 `restart: always`。每次执行 `docker compose up` 时，Compose 都会按 `pull_policy: always` 拉取镜像。
+
+生产宿主机须预先存在 Docker 外部网络 `wk`。Compose 将 NestJS 和 Next.js 接入该网络，Next.js 镜像通过 `z-media-workflow-backend:3000` 访问后端。宿主机上的 Nginx 可代理到 `127.0.0.1:3001`，同在 `wk` 的 Nginx 容器可代理到 `z-media-workflow-frontend:3001`。NestJS 监听 3000，Next.js 监听 3001，两者各自映射到宿主机的相同端口。进入生产目录后可直接执行 `docker compose stop` 停止服务，或执行 `docker compose down` 移除容器。
+
+生产内网由后端容器直接连接 MySQL 和 Redis，数据库地址须能从 `wk` 网络访问。部署配置使用 `MYSQL_TLS=false` 和 `redis://`。已有 `administrators` 表的部署升级时，先停旧后端，运行迁移将该表重命名为 `users`，再启动新版后端。已有账号和密码哈希沿用原记录。选择回滚镜像前，请核对目标版本所需的表结构。仍读取 `administrators` 的后端要求先恢复旧版账号表结构。
 
 ### 通过外部 Nginx 部署到独立二级域名
 
@@ -123,7 +129,7 @@ server {
 
 使用域名根路径访问管理端，首次运行进入 `/setup`。浏览器的 `/api/` 请求先到 Next.js，再由它转发给 NestJS。域名由 Nginx 决定，前端镜像可直接复用。
 
-若用户只能经上述 Nginx 访问管理端和 API，可以设置 `LOGIN_TRUST_PROXY=true`，按 Nginx 写入的客户端地址限制登录频率。默认使用直接连接到后端的地址。
+启用 `LOGIN_TRUST_PROXY=true` 前，通过宿主机防火墙或内网访问控制限制对 3000 和 3001 端口的直接访问，确保浏览器只能经受信任的 Nginx 访问管理端与 API。启用后按 Nginx 写入的客户端地址限制登录频率。
 
 ### GitHub Actions 发布
 

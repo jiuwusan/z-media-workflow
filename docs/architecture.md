@@ -2,6 +2,8 @@
 
 后端位于 `backend/`，使用 NestJS 11 和 TypeScript，以 `backend/src/main.ts` 为运行入口，`backend/src/app.module.ts` 为模块装配入口。下表路径以 `backend/` 为基准。`frontend/` 使用 Next.js App Router 和 Ant Design。外部 Nginx 将独立二级域名的根路径转发给 Next.js。浏览器通过同域 `/api` 访问 NestJS，业务、认证和数据由后端管理。
 
+生产 Compose 将前后端加入已存在的外部 Docker 网络 `wk`。Next.js 通过 `z-media-workflow-backend:3000` 访问 NestJS。同网络的 Nginx 可通过 `z-media-workflow-frontend:3001` 访问 Next.js。
+
 | 目录 | 职责 |
 | --- | --- |
 | `src/controller/` | 声明 HTTP 路由，处理请求参数和响应状态，调用服务 |
