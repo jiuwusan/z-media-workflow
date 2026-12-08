@@ -8,7 +8,7 @@ type File = { name: string; index: number };
 const video = /\.(?:mkv|mp4|m4v|avi|mov|ts|m2ts|wmv|webm|mpg|mpeg)$/i;
 const special = /(?:^|[\/ ._-])(?:sample|trailer|extras?|featurettes?|bonus|outtakes)(?:$|[\/ ._-])|预告|花絮|样片/iu;
 const episodePattern = /(?<![a-z0-9])(?:S(\d{1,3})[ ._-]*)?EP?(\d{1,4})(?:[ ._-]*[-~–—][ ._-]*(?:EP?)?(\d{1,4}))?(?![a-z0-9])|第\s*(\d{1,4})(?:\s*[-~–—至到]\s*(\d{1,4}))?\s*[集话話]/giu;
-const completePattern = /全集|全[一二三四五六七八九十\d]*季|完结(?:打包|合集)|(?<![a-z])(?:complete[ ._-]+season|season[ ._-]+pack|S\d{1,3}[ ._-]+complete)(?![a-z])/iu;
+const completePattern = /全集|剧集\s*\(\s*合集\s*\)|全[一二三四五六七八九十\d]*季|完结(?:打包|合集)|(?<![a-z])(?:complete[ ._-]+season|season[ ._-]+pack|S\d{1,3}[ ._-]+complete)(?![a-z])/iu;
 
 export function digest(...parts: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');

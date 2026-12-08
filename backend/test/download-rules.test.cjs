@@ -16,6 +16,16 @@ test('recognizes season, episode ranges and explicit complete seasons', () => {
   assert.notEqual(workKey({ work: 'Example', year: 2026, season: 1 }), workKey({ work: 'Example', year: 2026, season: 2 }));
 });
 
+test('recognizes the HDSky season pack label without an explicit episode total', () => {
+  for (const label of ['剧集(合集)', '剧集（合集）', '剧集 ( 合集 )']) {
+    assert.deepEqual(episodeMarkers(`[TV Series/${label}] Example S01 2160p`),
+      { season: 1, episodes: [], pack: true, conflict: false });
+  }
+  assert.equal(episodeMarkers('[TV Series/剧集(合集)] Example S01 全28集').expectedPackCount, 28);
+  assert.equal(episodeMarkers('[TV Series/剧集(分集)] Example S01E01-E28').pack, false);
+  assert.equal(episodeMarkers('[TV Series/剧集(合集)] Example S01 非全集').pack, false);
+});
+
 test('partial torrents select only the necessary files and stop on inconsistent seasons', () => {
   const files = [
     { index: 1, name: 'show/S01E03.mkv', priority: 1 },
