@@ -59,6 +59,8 @@ pnpm run check
 
 种子元数据就绪后，系统核对季号和文件，然后启动选中的分集。全集完成后，系统只清理本引擎登记、仍在分集分类及原目录、且已被全集覆盖的旧分集任务和文件。归属、目录或选集无法确认时保留旧任务。
 
+新下载记录优先显示从 RSS 标题确认的中文剧名，缺少可信中文名时显示识别出的标准作品名。分集去重和全集匹配继续使用标准作品名、年份和季号。
+
 ### 全集完成通知
 
 可以在「下载规则」启用「定时补查全集完成状态」，按扫描间隔补查。也可在后端设置独立的 `DOWNLOAD_COMPLETION_TOKEN`，让 qBittorrent 在任务完成时调用管理端域名下的 `POST /api/download-rules/completed`。请求使用 Bearer 凭据和 JSON 请求体 `{"hash":"种子 ID"}`。qBittorrent 外部程序参数用 `%K` 传入种子 ID。可将下面的调用保存为 qBittorrent 容器可执行的脚本，再把完成命令设置为 `/path/to/script "%K"`。在脚本运行环境中注入与后端相同的令牌和管理端 URL。 [qBittorrent 外部程序说明](https://github.com/qbittorrent/qBittorrent/wiki/External-programs-How-to)

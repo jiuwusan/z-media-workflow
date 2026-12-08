@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { randomUUID } from 'node:crypto';
 import type { DownloadRule, RuleInput, Work } from '../model/download-rules';
 import { DownloadRulesRepository } from '../persistence/download-rules.repository';
-import { categoryRoots } from '../util/download-series';
+import { categoryRoots, workKey } from '../util/download-series';
 import { DownloadIntegrationsService } from './download-integrations.service';
 import { availableEpisodes, DownloadPlannerService } from './download-planner.service';
 
@@ -134,7 +134,8 @@ export class DownloadRulesService {
     return {
       jobs: visible.map((job) => ({
         id: job.id, title: job.title, source: job.source, ruleName: job.ruleName, state: job.state,
-        reason: job.reason, work: job.identity?.work, season: job.identity?.season, episodes: job.episodes, updatedAt: job.updatedAt,
+        reason: job.reason, work: job.identity?.work, displayName: job.identity?.displayName,
+        season: job.identity?.season, episodes: job.episodes, updatedAt: job.updatedAt,
         sourcePaused: Boolean(job.state === 'queued' && job.sourceHost && pausedSources[job.sourceHost]),
         canConfirm: job.state === 'review' && job.reviewKind === 'identity',
         canRelease: Boolean(!job.external && job.hash && (job.state === 'review' || (job.cleanupRemovingBy && !job.replacedBy))),
@@ -150,8 +151,9 @@ export class DownloadRulesService {
       if (!job || job.state !== 'review' || job.reviewKind !== 'identity') throw new NotFoundException('待确认的作品任务不存在');
       if (!state.rules.some((rule) => rule.enabled && rule.id === job.ruleId)) throw new ConflictException('所属规则已停用');
       const missing = availableEpisodes({ ...job, identity, episodes }, state.jobs);
+      const displayName = job.identity && workKey(job.identity) === workKey(identity) ? job.identity.displayName : undefined;
       Object.assign(job, {
-        identity, episodes: missing ?? episodes, fileIndexes: undefined,
+        identity: { ...identity, displayName }, episodes: missing ?? episodes, fileIndexes: undefined,
         state: missing ? (job.hash ? 'selecting' : 'queued') : 'cancelled',
         reason: missing ? undefined : '人工确认后核对到已有分集安排',
         readbacks: 0, reviewKind: undefined, notBefore: Date.now(), updatedAt: Date.now(),

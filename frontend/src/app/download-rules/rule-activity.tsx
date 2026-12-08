@@ -69,7 +69,7 @@ function JobList({ items, sourceLabel, onAction }: {
           <p className="subscription-secondary">{sourceLabel(job.source)} · {job.ruleName} · {dateFormat.format(job.updatedAt)}</p>
           {(job.work || job.season || job.episodes.length > 0) && (
             <p className="subscription-secondary">
-              {[job.work, job.season && `第 ${job.season} 季`, job.episodes.length > 0 && `第 ${job.episodes.join('、')} 集`].filter(Boolean).join(' · ')}
+              {[job.displayName ?? job.work, job.season && `第 ${job.season} 季`, job.episodes.length > 0 && `第 ${job.episodes.join('、')} 集`].filter(Boolean).join(' · ')}
             </p>
           )}
           {job.reason && <p className="subscription-secondary">{job.reason}</p>}

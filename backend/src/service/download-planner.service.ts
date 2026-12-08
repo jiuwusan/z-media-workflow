@@ -254,14 +254,14 @@ export class DownloadPlannerService {
     articles: Cache, templates: Cache, feed: DownloadFeed, title: string,
     explicitSeason: number | undefined, articleId: string, now: number, previewDeadline?: number,
   ): Promise<{ identity?: Work; reason?: string }> {
-    const key = digest('v1', articleId);
+    const key = digest('v2', articleId);
     if (articles[key]) {
       articles[key].touched = now;
       return { identity: articles[key].identity };
     }
     const season = explicitSeason ?? 1;
     const signature = identityTemplate(title, season);
-    const template = signature ? digest('v1', feed.id, signature, explicitSeason ?? null) : undefined;
+    const template = signature ? digest('v2', feed.id, signature, explicitSeason ?? null) : undefined;
     if (template && templates[template]) {
       const identity = templates[template].identity;
       templates[template].touched = now;
@@ -274,7 +274,7 @@ export class DownloadPlannerService {
     const answer = await this.integrations.identify(title, remaining);
     if (!answer?.work) return { reason: '无法可靠识别作品，请人工确认' };
     if (answer.season && answer.season !== season) return { reason: '标题季号与识别结果不一致' };
-    const identity = { work: answer.work, year: answer.year, season };
+    const identity = { work: answer.work, year: answer.year, season, displayName: answer.displayName };
     articles[key] = { identity, touched: now };
     if (template) templates[template] = { identity, touched: now };
     return { identity };

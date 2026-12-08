@@ -38,6 +38,7 @@ export type Job = {
   state: string;
   reason?: string;
   work?: string;
+  displayName?: string;
   season?: number;
   episodes: number[];
   updatedAt: number;

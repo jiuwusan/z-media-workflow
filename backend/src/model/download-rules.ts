@@ -17,7 +17,7 @@ export type DownloadRule = RuleInput & {
   seen: string[];
 };
 
-export type Work = { work: string; year?: number; season: number };
+export type Work = { work: string; year?: number; season: number; displayName?: string };
 export type JobState = 'queued' | 'submitting' | 'reconciling' | 'selecting' | 'starting' |
   'active' | 'completed' | 'review' | 'failed' | 'cancelled';
 

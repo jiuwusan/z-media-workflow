@@ -144,13 +144,13 @@ test('preview does not write state, ranked sources reserve only uncovered episod
   const planner = new DownloadPlannerService(store, {
     withQbittorrentConnection: work => work('test-instance'),
     categories: async () => categories,
-    identify: async () => { identifications++; return identity; },
+    identify: async () => { identifications++; return { ...identity, displayName: '示例剧' }; },
     readFeeds: async () => [
       { id: 'alternate', name: '备用', path: '备用', articles: [
-        { id: 'a', title: 'Example.S01E04.1080p', url: 'https://example.test/alternate' },
+        { id: 'a', title: 'Example.S01E04.1080p [示例剧]', url: 'https://example.test/alternate' },
       ] },
       { id: 'preferred', name: '首选', path: '首选', articles: [
-        { id: 'b', title: 'Example.S01E03-E04.1080p', url: 'https://example.test/preferred' },
+        { id: 'b', title: 'Example.S01E03-E04.1080p [示例剧]', url: 'https://example.test/preferred' },
       ] },
     ],
   });
@@ -162,6 +162,10 @@ test('preview does not write state, ranked sources reserve only uncovered episod
   await planner.scan();
   assert.equal(state.jobs.length, 2);
   assert.deepEqual(state.jobs[1].episodes, [4]);
+  const activity = await new DownloadRulesService(store).activity();
+  assert.equal(activity.jobs.find(({ id }) => id === state.jobs[1].id).displayName, '示例剧');
+  assert.equal(activity.jobs.find(({ id }) => id === state.jobs[1].id).work, 'Example');
+  assert.equal(activity.jobs.find(({ id }) => id === 'old').displayName, undefined);
   const firstSeen = identifications;
   state.nextScanAt = 0;
   await planner.scan();

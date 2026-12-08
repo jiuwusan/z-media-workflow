@@ -107,6 +107,7 @@ test('reads exact torrent ownership and uses per-hash file and lifecycle endpoin
 });
 
 test('uses the saved DeepSeek model and accepts only a complete, valid identity', async (t) => {
+  const title = 'Example S03E05 [示例剧 / 示例剧别名 第5集]';
   let output = { work: ' Example ', year: 2022, season: 3 };
   let finishReason = 'stop';
   const service = createService(t, (url, options) => {
@@ -114,11 +115,17 @@ test('uses the saved DeepSeek model and accepts only a complete, valid identity'
     const request = JSON.parse(options.body);
     assert.equal(request.model, 'saved-model');
     assert.deepEqual(request.response_format, { type: 'json_object' });
-    assert.deepEqual(JSON.parse(request.messages[1].content), { title: 'Example S03E05' });
+    assert.deepEqual(JSON.parse(request.messages[1].content), { title });
     return Response.json({ choices: [{ finish_reason: finishReason, message: { content: JSON.stringify(output) } }] });
   });
-  const identify = () => service.identify('Example S03E05');
+  const identify = () => service.identify(title);
   assert.deepEqual(await identify(), { work: 'Example', year: 2022, season: 3 });
+  output.displayName = ' 示例剧 ';
+  assert.deepEqual(await identify(), { work: 'Example', year: 2022, season: 3, displayName: '示例剧' });
+  for (const displayName of ['自行翻译', 'Example', '示例剧 / 示例剧别名', 123, null]) {
+    output.displayName = displayName;
+    assert.deepEqual(await identify(), { work: 'Example', year: 2022, season: 3 });
+  }
   output = { work: null, year: null, season: null };
   assert.equal(await identify(), null);
   output = { work: 'Example', year: 2, season: 100 };
