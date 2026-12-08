@@ -1,8 +1,8 @@
 services:
   backend:
+    container_name: z-media-workflow-backend
     image: jiuwusan/z-media-workflow:latest
     pull_policy: always
-    init: true
     restart: always
     env_file:
       - .env.production
@@ -12,15 +12,12 @@ services:
     ports:
       - "3000:3000"
     networks:
-      wk:
-        aliases:
-          - z-media-workflow-backend
-          - app # Compatibility for frontend images built with http://app:3000.
+      - wk
 
   frontend:
+    container_name: z-media-workflow-frontend
     image: jiuwusan/z-media-workflow:frontend-latest
     pull_policy: always
-    init: true
     restart: always
     environment:
       PORT: "3001"
@@ -30,9 +27,7 @@ services:
     ports:
       - "3001:3001"
     networks:
-      wk:
-        aliases:
-          - z-media-workflow-frontend
+      - wk
 
 networks:
   wk:
