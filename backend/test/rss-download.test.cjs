@@ -1,0 +1,224 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { createServer } = require('node:http');
+const { resolve } = require('node:path');
+const { test } = require('node:test');
+const { RssMediaDeepSeekService } = require('../src/service/rss-media-deepseek.service.ts');
+const { DeepSeekService } = require('../src/service/deepseek.service.ts');
+const { RssMediaCatalogService } = require('../src/service/rss-media-catalog.service.ts');
+const { RssMediaRecognitionService } = require('../src/service/rss-media-recognition.service.ts');
+const { RssDownloadScanService } = require('../src/service/rss-download-scan.service.ts');
+const { rssMediaSystemPrompt } = require('../src/util/rss-media-prompt.ts');
+
+const melody = '[电视剧]The Melody of Love S01 2026 2160p TX WEB-DL H.265 HDR HFR DDP5.1-HHWEB[古乐风华录 / 琴瑟缘 | 第22-23集 | 4K HDR 60FPS | 类型: 奇幻/古装][9.82 GB][anonymous]';
+const artillery = '[TV Series/剧集(分集）]Pao Shen S01E17-E24 2015 2160p WEB-DL AAC H265-HDSWEB[炮神 / God of Artillery 第17-24集 | 主演: 于震 刘小锋 张光北]';
+const seasonPack = '[电视剧]Still a Family S01 2026 2160p TX WEB-DL H.265 DV DDP5.1-HHWEB[多喜一家人 / 荷风吹 | 全34集 | 4K 杜比视界]';
+const knownMedia = [
+  { name: 'The Melody of Love', nameZh: '古乐风华录', releaseYear: 2026, seasonNumber: '01' },
+  { name: 'God of Artillery', nameZh: '炮神', releaseYear: 2015, seasonNumber: '01' },
+];
+const options = [
+  { category: 'resolution', value: '2160p', displayName: '2160p', aliases: ['4K'], enabled: true },
+  { category: 'videoCodec', value: 'hevc', displayName: 'HEVC', aliases: ['H.265', 'H265'], enabled: false },
+  { category: 'audioCodec', value: 'ddp', displayName: 'DDP', aliases: [], enabled: false },
+  { category: 'audioCodec', value: 'aac', displayName: 'AAC', aliases: [], enabled: false },
+  { category: 'releaseGroup', value: 'hhweb', displayName: 'HHWEB', aliases: [], enabled: false },
+  { category: 'releaseGroup', value: 'hdsweb', displayName: 'HDSWEB', aliases: [], enabled: false },
+  { category: 'dynamicRange', value: 'hdr', displayName: 'HDR', aliases: [], enabled: false },
+  { category: 'dynamicRange', value: 'dv', displayName: 'DV', aliases: ['杜比视界'], enabled: false },
+];
+const recognized = {
+  name: 'The Melody of Love', nameZh: '古乐风华录', releaseYear: 2026, seasonNumber: '01', episodes: '22,23',
+  resolution: '2160p', videoCodec: 'H265', audioCodec: 'DDP', releaseGroup: 'HHWEB',
+  dynamicRanges: ['HDR'], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
+};
+
+function setupRecognition({ media = knownMedia, entries = options, result = recognized } = {}) {
+  const calls = [];
+  const writes = [];
+  const service = new RssMediaRecognitionService({
+    listOptions: async () => entries,
+    listKnownMedia: async () => media,
+    remember: async analysis => writes.push(analysis),
+  }, { analyze: async title => { calls.push(title); return result; } });
+  return { service, calls, writes };
+}
+
+test('known titles use new episodes and actual dictionary matches, including disabled options', async () => {
+  const { service, calls } = setupRecognition();
+  const result = await service.inspect(melody);
+  assert.deepEqual(result, { ...recognized, source: 'local' });
+  assert.deepEqual(calls, []);
+  const first = await service.inspect(artillery);
+  assert.equal(first.episodes, '17,18,19,20,21,22,23,24');
+  assert.equal(first.name, 'God of Artillery');
+  assert.equal(first.nameZh, '炮神');
+  assert.deepEqual(first.dynamicRanges, []);
+  assert.deepEqual(calls, []);
+});
+
+test('fallback handles conflicts, packs, ambiguous identities and new specifications', async () => {
+  const { service, calls, writes } = setupRecognition();
+  const newResolution = melody.replaceAll('2160p', '1080p').replaceAll('4K', '1080p');
+  for (const title of [newResolution, melody.replace('2026', '2027'), seasonPack,
+    artillery.replace('第17-24集', '第19-24集'), melody.replace('H.265', 'VP9')]) {
+    assert.equal((await service.inspect(title)).source, 'ai');
+  }
+  assert.equal(calls.length, 5);
+  assert.equal(writes.length, 5);
+  const ambiguous = setupRecognition({ media: [...knownMedia,
+    { ...knownMedia[0], nameZh: '另一部剧' },
+  ] });
+  assert.equal((await ambiguous.service.inspect(melody)).source, 'ai');
+});
+
+test('a recognized HDR label cannot be inherited from HDR10+ or a DV substring', async () => {
+  const { service, calls } = setupRecognition({ entries: [...options,
+    { category: 'dynamicRange', value: 'hdr10+', displayName: 'HDR10+', aliases: [], enabled: false },
+  ] });
+  const changed = melody.replaceAll('HDR', 'HDR10+').replace('HFR', 'DVDRip');
+  const result = await service.inspect(changed);
+  assert.deepEqual(result.dynamicRanges, ['HDR10+']);
+  assert.deepEqual(calls, []);
+});
+
+test('local recognition reuses English-only records without inventing a Chinese name', async () => {
+  const title = 'The Melody of Love S01E22-E23 2026 2160p WEB-DL H.265 HDR DDP5.1-HHWEB';
+  const englishOnly = { ...knownMedia[0], nameZh: null };
+  for (const media of [[englishOnly], [knownMedia[0]], [englishOnly, knownMedia[0]]]) {
+    const { service, calls } = setupRecognition({ media });
+    assert.deepEqual(await service.inspect(title), { ...recognized, nameZh: null, source: 'local' });
+    assert.deepEqual(calls, []);
+  }
+  const chineseTitle = '古乐风华录 S01E22-E23 2026 2160p WEB-DL H.265 HDR DDP5.1-HHWEB';
+  const { service, calls } = setupRecognition();
+  assert.deepEqual(await service.inspect(chineseTitle), { ...recognized, name: null, source: 'local' });
+  assert.deepEqual(calls, []);
+});
+
+test('RSS samples support compound groups, audio labels and EDR without silently dropping new formats', async () => {
+  const entries = [...options,
+    { category: 'releaseGroup', value: 'pure@hdsweb', displayName: 'Pure@HDSWEB', aliases: [], enabled: false },
+  ];
+  const title = melody.replace('HDR HFR DDP5.1-HHWEB', 'EDR DDP5.1.Atmos-Pure@HDSWEB').replace('4K HDR 60FPS', '4K 高码');
+  const withoutEdr = setupRecognition({ entries });
+  assert.equal((await withoutEdr.service.inspect(title)).source, 'ai');
+  const { service, calls } = setupRecognition({ entries: [...entries,
+    { category: 'dynamicRange', value: 'edr', displayName: 'EDR', aliases: [], enabled: false },
+  ] });
+  const edr = await service.inspect(title);
+  assert.equal(edr.source, 'local');
+  assert.deepEqual(edr.dynamicRanges, ['EDR']);
+  assert.equal(edr.audioCodec, 'DDP');
+  assert.equal(edr.releaseGroup, 'Pure@HDSWEB');
+  assert.equal((await service.inspect(title.replace('DDP5.1.Atmos', 'AAC2.0'))).audioCodec, 'AAC');
+  assert.deepEqual(calls, []);
+
+  let inserted;
+  const query = { insert: () => query, values: options => { inserted = options; return query; },
+    orIgnore: () => query, execute: async () => undefined };
+  const catalog = new RssMediaCatalogService({ getRepository: async () => ({ createQueryBuilder: () => query }) });
+  await catalog.remember(edr);
+  assert.deepEqual(inserted.find(option => option.category === 'releaseGroup'), {
+    category: 'releaseGroup', value: 'pure@hdsweb', displayName: 'Pure@HDSWEB', aliases: [],
+  });
+});
+
+test('the documented RSS media prompt matches the system message', () => {
+  const prd = readFileSync(resolve(__dirname, '../../prds/RSS 下载.html'), 'utf8');
+  const [, documented] = /可复制提示词<\/h3>\s*<pre class="prompt-sample">([\s\S]*?)<\/pre>/.exec(prd);
+  assert.equal(documented.replace(/\r\n/g, '\n'), rssMediaSystemPrompt.replace(/\r\n/g, '\n'));
+});
+
+test('DeepSeek receives only the title and validates structured output', async t => {
+  const calls = [];
+  let content = JSON.stringify({ ...recognized, episodes: '5,04,4,100' });
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    calls.push({ path: req.url, auth: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const endpoint = `http://127.0.0.1:${server.address().port}/deepseek/v1`;
+  const service = new RssMediaDeepSeekService(new DeepSeekService({ get: async () => ({ baseUrl: endpoint, apiKey: 'mock-key', defaultModel: 'mock' }) }));
+  const result = await service.analyze(melody);
+  assert.equal(result.episodes, '04,05,100');
+  assert.equal(calls[0].path, '/deepseek/v1/chat/completions');
+  assert.equal(calls[0].auth, 'Bearer mock-key');
+  assert.deepEqual(calls[0].body.messages.map(message => message.role), ['system', 'user']);
+  assert.equal(calls[0].body.messages[0].content, rssMediaSystemPrompt);
+  assert.equal(calls[0].body.messages[1].content, melody);
+  assert.deepEqual(calls[0].body.response_format, { type: 'json_object' });
+  assert.deepEqual(calls[0].body.thinking, { type: 'disabled' });
+  assert.equal(calls[0].body.max_tokens, 8192);
+  for (const names of [{ name: null }, { nameZh: null }]) {
+    const singleName = { ...recognized, ...names };
+    content = JSON.stringify(singleName);
+    assert.deepEqual(await service.analyze(melody), singleName);
+  }
+  const missingNames = { ...recognized, name: null, nameZh: null };
+  content = JSON.stringify(missingNames);
+  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  const review = { ...missingNames, parseStatus: 'needs_review', parseError: '作品名称不明确' };
+  content = JSON.stringify(review);
+  assert.deepEqual(await service.analyze(melody), review);
+  content = ' ';
+  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  content = JSON.stringify({ ...recognized, seasonNumber: 1 });
+  assert.equal((await service.analyze(melody)).seasonNumber, '01');
+  content = JSON.stringify({ ...recognized, name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: 'S01-S02', episodes: '', isSeasonPackCandidate: true });
+  const multi = await service.analyze('贵妃生存法则 Gui Fei Sheng Cun Fa Ze S01-S02 2023 2160p WEB-DL AAC H265-HDSWEB');
+  assert.equal(multi.seasonNumber, '01,02');
+  assert.equal(multi.isSeasonPackCandidate, true);
+  assert.equal(multi.episodes, '');
+  content = JSON.stringify({ ...recognized, seasonNumber: '01,02', isSeasonPackCandidate: false });
+  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  content = JSON.stringify({ ...recognized, seasonNumber: 'invalid' });
+  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+});
+
+test('DeepSeekService disables thinking except for explicit reasoner models and reports length truncation clearly', async t => {
+  const calls = [];
+  let finishReason = 'stop';
+  let content = JSON.stringify({ ok: true });
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    calls.push(JSON.parse(Buffer.concat(chunks)));
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ finish_reason: finishReason, message: { content } }] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const flashClient = new DeepSeekService({ get: async () => ({ baseUrl, apiKey: 'k', defaultModel: 'deepseek-flash' }) });
+  assert.deepEqual(await flashClient.json('sys', 'usr'), { ok: true });
+  assert.deepEqual(calls[0].thinking, { type: 'disabled' });
+  assert.equal(calls[0].max_tokens, 8192);
+
+  const reasonerClient = new DeepSeekService({ get: async () => ({ baseUrl, apiKey: 'k', defaultModel: 'deepseek-reasoner' }) });
+  assert.deepEqual(await reasonerClient.json('sys', 'usr'), { ok: true });
+  assert.equal(Object.hasOwn(calls[1], 'thinking'), false);
+  assert.equal(calls[1].max_tokens, 8192);
+
+  finishReason = 'length';
+  content = '';
+  await assert.rejects(() => flashClient.json('sys', 'usr'), /长度上限被截断/);
+});
+
+test('RSS scheduler shares a concurrent match run', async () => {
+  let calls = 0;
+  const scanner = new RssDownloadScanService({}, {
+    scan: async stopped => {
+      assert.equal(stopped(), false);
+      calls++;
+      return { processed: 0, failed: 0, queued: 0 };
+    },
+  });
+  await Promise.all([scanner.scan(), scanner.scan()]);
+  assert.equal(calls, 1);
+});

@@ -1,393 +1,238 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHash } from 'node:crypto';
-import { posix } from 'node:path';
-import {
-  BadGatewayException, BadRequestException, ConflictException, GatewayTimeoutException, HttpException, Injectable,
-  NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
-} from '@nestjs/common';
-import { SettingsRepository } from '../persistence/settings.repository';
-import { mediaBasename, providerEntries } from '../util/media-recognition';
-import { isRecord, webUrl } from '../util/rss-items';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import type { JellyfinMedia, RecognitionLibrary } from '../model/media-recognition.model';
+import { SystemConfigServiceName } from '../model/system-config.entity';
+import { isJsonObject } from '../util/rss-items';
+import { SystemConfigService } from './system-config.service';
 
-export type JellyfinMediaType = 'Movie' | 'Series';
-export type JellyfinSort = 'newest' | 'oldest' | 'name' | 'year';
-export type JellyfinLibrary = { id: string; name: string; type: JellyfinMediaType; paths: string[] };
-export type JellyfinMedia = {
-  id: string;
-  title: string;
-  year?: number;
-  type: JellyfinMediaType;
-  libraryId?: string;
-  path?: string;
-  fileName?: string;
-  hasImage?: boolean;
-  providerIds: Record<string, string>;
-  createdAt?: string;
-};
-export type JellyfinCandidate = { id: string; title: string; year?: number; providerIds: Record<string, string> };
+export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
+export type JellyfinSeriesSummary = { id: string; name: string; path: string | null };
+export type JellyfinSeasonSummary = { id: string; seasonNumber: number | null; path: string | null };
 
-export class JellyfinPreflightError extends ConflictException {}
-
-type Query = Record<string, string>;
-type ItemDto = Record<string, unknown>;
-type Connection = { url: URL; apiKey: string; libraries?: Promise<JellyfinLibrary[]> };
-type ListInput = { libraryId?: string; type?: JellyfinMediaType; search?: string; sort?: JellyfinSort; start: number; limit: number };
-
-const ITEM_ID = /^[a-z0-9_-]{1,100}$/iu;
-const ITEM_FIELDS = 'Path,ParentId,ProviderIds,DateCreated';
-const EDIT_FIELDS = `${ITEM_FIELDS},OriginalTitle,CustomRating,Genres,Overview,People,ProductionLocations,Settings,SortName,Studios,Taglines,Tags,AirTime`;
-const SORT: Record<JellyfinSort, [by: string, order: string]> = {
-  newest: ['DateCreated', 'Descending'], oldest: ['DateCreated', 'Ascending'],
-  name: ['SortName', 'Ascending'], year: ['ProductionYear', 'Descending'],
-};
-const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-const IMAGE_TYPE = /^image\/(?:jpeg|png|gif|webp|avif|bmp)$/iu;
-
-function cleanText(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+/** 原样提取候选中的远端海报链接。 */
+export function candidatePosterUrl(raw: Record<string, unknown>): string | null {
+  return typeof raw.ImageUrl === 'string' ? raw.ImageUrl.trim() || null : null;
 }
 
-function requireId(value: string): string {
-  if (!ITEM_ID.test(value)) throw new BadRequestException('Jellyfin 条目标识无效');
-  return value;
-}
-
-function digest(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function providerIds(value: unknown): Record<string, string> {
-  return isRecord(value) ? Object.fromEntries(providerEntries(value as Record<string, string>)) : {};
-}
-
-function providerSignature(ids: Record<string, string>): string[][] {
-  return Object.entries(ids).map(([key, value]) => [key.toLowerCase(), value]).sort((first, second) =>
-    first[0].localeCompare(second[0]) || first[1].localeCompare(second[1]));
-}
-
-function readYear(dto: ItemDto): number | undefined {
-  const year = dto.ProductionYear;
-  if (typeof year === 'number' && Number.isInteger(year) && year >= 1800 && year <= 2199) return year;
-  const premiere = cleanText(dto.PremiereDate);
-  const dateYear = premiere ? new Date(premiere).getUTCFullYear() : NaN;
-  return dateYear >= 1800 && dateYear <= 2199 ? dateYear : undefined;
-}
-
-function readMedia(dto: ItemDto): JellyfinMedia {
-  const { Id: id, Type: type } = dto;
-  const title = cleanText(dto.Name);
-  if (typeof id !== 'string' || !ITEM_ID.test(id) || !title || (type !== 'Movie' && type !== 'Series')) {
-    throw new BadGatewayException('Jellyfin 返回的媒体条目信息无效');
+/** 保留 Jellyfin 返回的 HTTP 状态，供调用方判断提交结果。 */
+export class JellyfinHttpError extends ServiceUnavailableException {
+  constructor(readonly upstreamStatus: number) {
+    super(`Jellyfin 返回 HTTP ${upstreamStatus}`);
   }
-  const path = typeof dto.Path === 'string' && dto.Path.trim() ? dto.Path : undefined;
-  const year = readYear(dto);
-  const createdAt = cleanText(dto.DateCreated);
-  return {
-    id, type, title, providerIds: providerIds(dto.ProviderIds),
-    hasImage: isRecord(dto.ImageTags) && !!cleanText(dto.ImageTags.Primary),
-    ...(year !== undefined ? { year } : {}),
-    ...(path ? { path, fileName: mediaBasename(path) } : {}),
-    ...(createdAt && Number.isFinite(Date.parse(createdAt)) ? { createdAt } : {}),
-  };
 }
 
-function pathKey(path: string): string {
-  const normalized = posix.normalize(path.replace(/\\/gu, '/')).replace(/\/+$/u, '');
-  return /^[a-z]:/iu.test(normalized) || /^\\\\/u.test(path) ? normalized.toLowerCase() : normalized;
+/** 将 Jellyfin 紧凑或带连字符的标识统一为小写紧凑格式。 */
+export function jellyfinId(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(value)) return null;
+  return value.replaceAll('-', '').toLowerCase();
 }
 
-function findLibrary(dto: ItemDto, media: JellyfinMedia, libraries: JellyfinLibrary[]): string | undefined {
-  if (typeof dto.ParentId === 'string' && libraries.some((entry) => entry.id === dto.ParentId)) {
-    return dto.ParentId;
-  }
-  if (!media.path) return undefined;
-  const path = pathKey(media.path);
-  let libraryId: string | undefined;
-  let length = -1;
-  for (const library of libraries) {
-    if (library.type !== media.type) continue;
-    for (const location of library.paths) {
-      const root = pathKey(location);
-      if (root.length < length || !(path === root || path.startsWith(`${root}/`))) continue;
-      if (root.length > length) {
-        length = root.length;
-        libraryId = library.id;
-      } else if (libraryId !== library.id) {
-        libraryId = undefined;
+/** 保留 Jellyfin 时间戳的七位小数，避免将同一毫秒内的条目合并。 */
+function addedAt(value: unknown): string | null {
+  if (typeof value !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return null;
+  const instant = Date.parse(value);
+  if (!Number.isFinite(instant)) return null;
+  const fraction = /\.(\d{1,7})(?:Z|[+-]\d{2}:\d{2})$/i.exec(value)?.[1] ?? '';
+  return new Date(instant).toISOString().replace(/\.\d{3}Z$/, `.${fraction.padEnd(7, '0')}Z`);
+}
+
+export class JellyfinClient {
+  /** 固定一次检查使用的服务地址和 API Key。 */
+  constructor(private readonly baseUrl: string, private readonly apiKey: string) {}
+
+  /** 读取电影和剧集媒体库，保留实际挂载目录。 */
+  async libraries(): Promise<RecognitionLibrary[]> {
+    const result = await this.request('/Library/VirtualFolders');
+    if (!Array.isArray(result) || !result.every(isJsonObject)) throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
+    return result.flatMap(item => {
+      const mediaType = item.CollectionType === 'movies' ? 'movie' : item.CollectionType === 'tvshows' ? 'series' : null;
+      if (!mediaType) return [];
+      const id = jellyfinId(item.ItemId);
+      if (!id || typeof item.Name !== 'string' || !Array.isArray(item.Locations) || !item.Locations.every(path => typeof path === 'string')) {
+        throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
       }
+      return [{ id, name: item.Name, mediaType, locations: item.Locations }];
+    });
+  }
+
+  /** 刷新指定媒体库条目及其目录，不发起全局库扫描。 */
+  async refreshLibrary(libraryId: string): Promise<void> {
+    await this.request('/Items/' + libraryId + '/Refresh?metadataRefreshMode=ValidationOnly&imageRefreshMode=None&replaceAllMetadata=false&replaceAllImages=false', {});
+  }
+
+  /** 按关键词搜索剧集条目及其路径，供清理和屏蔽联动定位目标。 */
+  async searchSeries(keyword: string): Promise<JellyfinSeriesSummary[]> {
+    const term = keyword.trim();
+    if (!term) return [];
+    const items = await this.items({
+      Recursive: 'true', IncludeItemTypes: 'Series', SearchTerm: term, Fields: 'Path', Limit: '50',
+    });
+    return items.flatMap(item => {
+      const id = jellyfinId(item.Id);
+      if (!id || typeof item.Name !== 'string') return [];
+      return [{ id, name: item.Name, path: typeof item.Path === 'string' ? item.Path : null }];
+    });
+  }
+
+  /** 分页读取指定剧集媒体库下的全部剧集条目及其路径，供搜索因译名或简繁差异未命中时按路径兜底核对。 */
+  async listSeries(libraryId: string): Promise<JellyfinSeriesSummary[]> {
+    const result: JellyfinSeriesSummary[] = [];
+    const seen = new Set<string>();
+    const limit = 200;
+    for (let offset = 0; offset < 10_000; offset += limit) {
+      const items = await this.items({
+        ParentId: libraryId, Recursive: 'true', IncludeItemTypes: 'Series',
+        SortBy: 'SortName', SortOrder: 'Ascending', Fields: 'Path',
+        StartIndex: String(offset), Limit: String(limit), CollapseBoxSetItems: 'false',
+      });
+      for (const item of items) {
+        const id = jellyfinId(item.Id);
+        if (!id || seen.has(id) || typeof item.Name !== 'string') continue;
+        seen.add(id);
+        result.push({ id, name: item.Name, path: typeof item.Path === 'string' ? item.Path : null });
+      }
+      if (items.length < limit) break;
+    }
+    return result;
+  }
+
+  /** 读取指定剧集下的全部季条目，供合目录按季隔离删除时核对。 */
+  async seriesSeasons(seriesId: string): Promise<JellyfinSeasonSummary[]> {
+    const items = await this.items({
+      ParentId: seriesId, IncludeItemTypes: 'Season', Fields: 'Path', Limit: '100',
+    });
+    return items.flatMap(item => {
+      const id = jellyfinId(item.Id);
+      if (!id) return [];
+      const seasonNumber = typeof item.IndexNumber === 'number' && Number.isInteger(item.IndexNumber)
+        ? item.IndexNumber : null;
+      return [{ id, seasonNumber, path: typeof item.Path === 'string' ? item.Path : null }];
+    });
+  }
+
+  /** 删除指定 Jellyfin 媒体条目（含磁盘目录）；404 视为已删除，超时后单次回查确认避免误报。 */
+  async deleteItem(itemId: string, timeoutMs = 60_000): Promise<void> {
+    try {
+      await this.request('/Items/' + itemId, undefined, timeoutMs, 'DELETE');
+    } catch (error) {
+      if (error instanceof JellyfinHttpError && error.upstreamStatus === 404) return;
+      // NAS 删除大目录偶尔超出客户端等待时间，单次回查该条目是否已消失即可确认结果，不做轮询。
+      if (error instanceof ServiceUnavailableException && !(error instanceof JellyfinHttpError) && error.message.includes('超时')) {
+        const remaining = await this.mediaPaths([itemId]).catch(() => null);
+        if (remaining && !remaining.has(itemId)) return;
+      }
+      throw error;
     }
   }
-  return libraryId;
-}
 
-function limitBody(response: Response): ReadableStream<Uint8Array> {
-  if (!response.body || Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) {
-    void response.body?.cancel().catch(() => undefined);
-    throw new BadGatewayException('Jellyfin 返回的响应大小无效');
+  /** 按创建时间倒序分页读取指定媒体库的作品条目。 */
+  async page(library: RecognitionLibrary, offset: number, limit: number): Promise<JellyfinMedia[]> {
+    const items = await this.items({ ParentId: library.id, Recursive: 'true', IncludeItemTypes: library.mediaType === 'movie' ? 'Movie' : 'Series',
+      SortBy: 'DateCreated,SortName', SortOrder: 'Descending,Ascending', Fields: 'DateCreated,Path',
+      StartIndex: String(offset), Limit: String(limit), CollapseBoxSetItems: 'false' });
+    const page = items.map(item => {
+      const id = jellyfinId(item.Id);
+      const date = addedAt(item.DateCreated);
+      if (!id || !date) throw new ServiceUnavailableException('Jellyfin 条目缺少有效 ID 或添加时间');
+      return { id, addedAt: date, path: typeof item.Path === 'string' ? item.Path : null };
+    });
+    if (page.length > limit || new Set(page.map(item => item.id)).size !== page.length
+        || page.some((item, index) => index > 0 && item.addedAt > page[index - 1].addedAt)) {
+      throw new ServiceUnavailableException('Jellyfin 返回了无效的分页结果');
+    }
+    return page;
   }
-  let size = 0;
-  return response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      size += chunk.byteLength;
-      if (size > MAX_RESPONSE_BYTES) throw new BadGatewayException('Jellyfin 返回的响应超过大小限制');
-      controller.enqueue(chunk);
-    },
-  }));
+
+  /** 按已登记条目 ID 批量核对是否仍存在，并获取当前路径。 */
+  async mediaPaths(ids: string[]): Promise<Map<string, string | null>> {
+    const items = await this.items({ Ids: ids.join(','), Recursive: 'true', Limit: String(ids.length), Fields: 'Path' });
+    return new Map(items.map(item => {
+      const id = jellyfinId(item.Id);
+      if (!id || !ids.includes(id)) throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
+      return [id, typeof item.Path === 'string' ? item.Path : null];
+    }));
+  }
+
+  /** 按条目 ID 批量读取 Jellyfin 当前保存的外部影视数据库标识。 */
+  async mediaProviderIds(ids: string[]): Promise<Map<string, Record<string, string>>> {
+    const items = await this.items({ Ids: ids.join(','), Recursive: 'true', Limit: String(ids.length), Fields: 'ProviderIds' });
+    const result = new Map<string, Record<string, string>>();
+    for (const item of items) {
+      const id = jellyfinId(item.Id);
+      if (!id || !ids.includes(id) || result.has(id)) {
+        throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
+      }
+      const providerIds = isJsonObject(item.ProviderIds) ? item.ProviderIds : {};
+      result.set(id, Object.fromEntries(Object.entries(providerIds).filter((entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && Boolean(entry[1].trim()))));
+    }
+    return result;
+  }
+
+  /** 按媒体类型查询候选，保留 Jellyfin 返回的原始对象供最终提交。 */
+  async candidates(library: Pick<RecognitionLibrary, 'mediaType'>, itemId: string, name: string, year: number | null): Promise<JellyfinCandidate[]> {
+    const type = library.mediaType === 'movie' ? 'Movie' : 'Series';
+    const result = await this.request('/Items/RemoteSearch/' + type, { ItemId: itemId, SearchInfo: { Name: name, ...(year === null ? {} : { Year: year }) } });
+    if (!Array.isArray(result) || !result.every(isJsonObject) || result.length > 100) {
+      throw new ServiceUnavailableException('Jellyfin 识别候选响应格式无效');
+    }
+    return result.flatMap(raw => {
+      if (typeof raw.Name !== 'string' || !raw.Name.trim() || raw.Name.length > 255 || !isJsonObject(raw.ProviderIds)) return [];
+      const providerIds = Object.fromEntries(Object.entries(raw.ProviderIds).filter((entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && Boolean(entry[1].trim())));
+      if (!Object.keys(providerIds).length) return [];
+      const premiered = addedAt(raw.PremiereDate);
+      const publicationYear = typeof raw.ProductionYear === 'number' && Number.isInteger(raw.ProductionYear)
+        && raw.ProductionYear >= 1800 && raw.ProductionYear <= 2199 ? raw.ProductionYear : null;
+      const premiereYear = premiered ? Number(premiered.slice(0, 4)) : 0;
+      return [{ name: raw.Name.trim(), year: publicationYear ?? (premiereYear >= 1800 && premiereYear <= 2199 ? premiereYear : null), providerIds, raw }];
+    });
+  }
+
+  /** 提交原始候选，HTTP 成功表示已响应，候选是否应用由后续检查确认。 */
+  async apply(itemId: string, candidate: JellyfinCandidate): Promise<void> {
+    await this.request('/Items/RemoteSearch/Apply/' + itemId + '?replaceAllImages=false', candidate.raw, 45_000);
+  }
+
+  /** 读取条目列表，检查 JSON 结构后再交给调用方处理。 */
+  private async items(query: Record<string, string>) {
+    const response = await this.request('/Items?' + new URLSearchParams({ ...query, EnableImages: 'false', EnableUserData: 'false',
+      EnableTotalRecordCount: 'false' }));
+    if (!isJsonObject(response) || !Array.isArray(response.Items) || !response.Items.every(isJsonObject)) {
+      throw new ServiceUnavailableException('Jellyfin 条目列表响应格式无效');
+    }
+    return response.Items;
+  }
+
+  /** 限制接口调用时长，保留部署子路径并禁止带凭据跟随跳转。 */
+  private async request(path: string, body?: unknown, timeoutMs = 8_000, method?: 'GET' | 'POST' | 'DELETE'): Promise<unknown> {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const httpMethod = method ?? (body === undefined ? 'GET' : 'POST');
+    try {
+      const response = await fetch(this.baseUrl + path, { method: httpMethod,
+        headers: { 'X-Emby-Token': this.apiKey, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error', signal });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new JellyfinHttpError(response.status);
+      }
+      if (response.status === 204) return null;
+      return await response.json() as unknown;
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException(signal.aborted ? '读取 Jellyfin 超时' : '无法读取 Jellyfin，请检查服务地址与 API Key');
+    }
+  }
 }
 
 @Injectable()
 export class JellyfinService {
-  private readonly context = new AsyncLocalStorage<Connection>();
+  /** 复用系统配置及其缓存。 */
+  constructor(private readonly configs: SystemConfigService) {}
 
-  constructor(private readonly settings: SettingsRepository) {}
-
-  async withConnection<T>(work: (instance: string) => Promise<T>): Promise<T> {
-    const connection = this.context.getStore() ?? await this.readConnection();
-    return this.context.run(connection, () => work(digest(connection.url.href)));
-  }
-
-  async libraries(): Promise<JellyfinLibrary[]> {
-    const connection = this.context.getStore();
-    if (!connection) return this.withConnection(() => this.libraries());
-    connection.libraries ??= this.readLibraries().catch((error: unknown) => {
-      connection.libraries = undefined;
-      throw error;
-    });
-    return connection.libraries;
-  }
-
-  async list(input: ListInput): Promise<{ items: JellyfinMedia[]; total: number }> {
-    return this.withConnection(async () => {
-      const { libraryId, type, search, sort = 'newest', start, limit } = input;
-      if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
-        throw new BadRequestException('媒体分页参数无效');
-      }
-      const libraries = await this.libraries();
-      const library = libraryId === undefined ? undefined : libraries.find((entry) => entry.id === libraryId);
-      if (libraryId !== undefined && !library) throw new NotFoundException('Jellyfin 媒体库不存在');
-      if (library && type && type !== library.type) return { items: [], total: 0 };
-      const [sortBy, sortOrder] = SORT[sort];
-      const result = await this.queryItems({
-        Recursive: 'true', IncludeItemTypes: type ?? library?.type ?? 'Movie,Series', Fields: ITEM_FIELDS,
-        ...(library ? { ParentId: library.id } : {}), ...(search ? { SearchTerm: search } : {}),
-        SortBy: sortBy, SortOrder: sortOrder, StartIndex: String(start), Limit: String(limit),
-      });
-      return { total: result.total, items: result.items.map((dto) => this.withLibrary(dto, libraries, library?.id)) };
-    });
-  }
-
-  async item(id: string): Promise<JellyfinMedia | null> {
-    return this.withConnection(async () => {
-      const dto = await this.readItem(id);
-      return dto ? this.withLibrary(dto, await this.libraries()) : null;
-    });
-  }
-
-  async search(item: JellyfinMedia, title: string, year?: number): Promise<JellyfinCandidate[]> {
-    if (item.type !== 'Movie' && item.type !== 'Series') throw new BadRequestException('Jellyfin 媒体类型无效');
-    const results = await this.json(`Items/RemoteSearch/${item.type}`, undefined, {
-      ItemId: requireId(item.id), SearchInfo: { Name: title, ...(year !== undefined ? { Year: year } : {}) },
-      IncludeDisabledProviders: false,
-    }, 15_000);
-    if (!Array.isArray(results)) throw new BadGatewayException('Jellyfin 返回的候选列表无效');
-    const candidates = results.flatMap((result: unknown) => {
-      if (!isRecord(result)) return [];
-      const candidateTitle = cleanText(result.Name);
-      if (!candidateTitle) return [];
-      const candidateYear = readYear(result);
-      const ids = providerIds(result.ProviderIds);
-      const id = digest(JSON.stringify([candidateTitle, candidateYear, providerSignature(ids)]));
-      return [{ id, title: candidateTitle, ...(candidateYear !== undefined ? { year: candidateYear } : {}), providerIds: ids }];
-    });
-    return [...new Map(candidates.map((candidate) => [candidate.id, candidate])).values()];
-  }
-
-  async apply(item: JellyfinMedia, candidate: JellyfinCandidate, title?: string, year?: number): Promise<void> {
-    return this.withConnection(async () => {
-      const { update, ids, selectedTitle, selectedYear } = await this.prepareUpdate(item, candidate, title, year).catch((error: unknown) => {
-        const message = error instanceof HttpException ? error.message : '暂时无法核验 Jellyfin 元数据，尚未发送保存请求';
-        throw new JellyfinPreflightError(message);
-      });
-      await this.post(`Items/${item.id}`, undefined, update);
-      const saved = await this.readItem(item.id);
-      const actual = saved && readMedia(saved);
-      const actualIds = new Map(actual ? providerSignature(actual.providerIds).map(([key, value]) => [key, value]) : []);
-      if (!actual || actual.path !== item.path || actual.type !== item.type || actual.title !== selectedTitle ||
-        (selectedYear !== undefined && actual.year !== selectedYear) ||
-        !providerSignature(ids).every(([key, value]) => actualIds.get(key) === value)) {
-        throw new BadGatewayException('Jellyfin 保存请求已提交，回读未能确认所选元数据');
-      }
-    });
-  }
-
-  async refreshItem(id: string): Promise<void> {
-    await this.refresh(requireId(id));
-  }
-
-  async refreshLibrary(id: string): Promise<void> {
-    return this.withConnection(async () => {
-      if (!(await this.libraries()).some((library) => library.id === id)) throw new NotFoundException('Jellyfin 媒体库不存在');
-      await this.refresh(id);
-    });
-  }
-
-  async poster(id: string): Promise<Response> {
-    const { response } = await this.request(`Items/${requireId(id)}/Images/Primary`, { MaxWidth: '400', Quality: '85' });
-    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim();
-    if (!contentType || !IMAGE_TYPE.test(contentType)) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new BadGatewayException('Jellyfin 返回的海报格式无效');
-    }
-    return new Response(limitBody(response), { headers: { 'Content-Type': contentType } });
-  }
-
-  private async readLibraries(): Promise<JellyfinLibrary[]> {
-    const response = await this.json('Library/VirtualFolders');
-    if (!Array.isArray(response)) throw new BadGatewayException('Jellyfin 返回的媒体库列表无效');
-    return response.flatMap((dto: unknown) => {
-      if (!isRecord(dto)) return [];
-      const { ItemId: id, CollectionType, Locations } = dto;
-      const type = CollectionType === 'movies' ? 'Movie' : CollectionType === 'tvshows' ? 'Series' : undefined;
-      const name = cleanText(dto.Name);
-      if (typeof id !== 'string' || !ITEM_ID.test(id) || !name || !type) return [];
-      const paths = Array.isArray(Locations) ? Locations.filter((path): path is string => typeof path === 'string' && !!path.trim()) : [];
-      return [{ id, name, type, paths }];
-    });
-  }
-
-  private withLibrary(dto: ItemDto, libraries: JellyfinLibrary[], scopedId?: string): JellyfinMedia {
-    const media = readMedia(dto);
-    const libraryId = scopedId ?? findLibrary(dto, media, libraries);
-    return libraryId ? { ...media, libraryId } : media;
-  }
-
-  private async readItem(id: string, editable = false): Promise<ItemDto | null> {
-    const { items } = await this.queryItems({ Ids: requireId(id), Fields: editable ? EDIT_FIELDS : ITEM_FIELDS, Limit: '1' });
-    const dto = items[0];
-    if (!dto) return null;
-    if (dto.Id !== id) throw new BadGatewayException('Jellyfin 返回了不同的媒体条目标识');
-    return dto.Type === 'Movie' || dto.Type === 'Series' ? dto : null;
-  }
-
-  private async prepareUpdate(item: JellyfinMedia, candidate: JellyfinCandidate, title?: string, year?: number) {
-    const ids = providerIds(candidate.providerIds);
-    const selectedTitle = cleanText(candidate.title) ?? cleanText(title);
-    const selectedYear = candidate.year ?? year;
-    if (!selectedTitle || !Object.keys(ids).length) throw new UnprocessableEntityException('候选缺少媒体名称或有效的提供方 ID');
-    const expected = await this.editableItem(item);
-    if (item.type === 'Series') await this.checkSeriesRatings(item.id, expected);
-    const dto = item.type === 'Series' ? await this.editableItem(item) : expected;
-    if (dto.OfficialRating !== expected.OfficialRating || dto.CustomRating !== expected.CustomRating) {
-      throw new ConflictException('Jellyfin 剧集评级已变化，请重新识别');
-    }
-    const update = {
-      ...dto, Name: selectedTitle, ProviderIds: ids,
-      ...(selectedYear !== undefined ? { ProductionYear: selectedYear } : {}),
-    };
-    return { update, ids, selectedTitle, selectedYear };
-  }
-
-  private async editableItem(item: JellyfinMedia): Promise<ItemDto> {
-    const update = await this.readItem(item.id, true);
-    if (!update) throw new NotFoundException('Jellyfin 媒体条目不存在');
-    const current = readMedia(update);
-    if (!item.path || current.path !== item.path || current.type !== item.type || current.title !== item.title || current.year !== item.year ||
-      JSON.stringify(providerSignature(current.providerIds)) !== JSON.stringify(providerSignature(item.providerIds))) {
-      throw new ConflictException('Jellyfin 媒体路径或识别信息已变化，请重新识别');
-    }
-    if (typeof update.LockData !== 'boolean' || !Array.isArray(update.Tags)) {
-      throw new BadGatewayException('Jellyfin 未返回完整编辑设置，无法安全保存识别结果');
-    }
-    return update;
-  }
-
-  private async checkSeriesRatings(id: string, series: ItemDto): Promise<void> {
-    // Jellyfin 10.11 sends the series ratings to its seasons and episodes when UpdateItem runs.
-    for (let start = 0; start < 10_000;) {
-      const { items, total } = await this.queryItems({
-        ParentId: id, Recursive: 'true', IncludeItemTypes: 'Season,Episode', Fields: 'CustomRating,Settings',
-        StartIndex: String(start), Limit: '200',
-      });
-      for (const child of items) {
-        if ((child.CustomRating ?? null) !== (series.CustomRating ?? null) ||
-          (!(Array.isArray(child.LockedFields) && child.LockedFields.includes('OfficialRating')) &&
-            (child.OfficialRating ?? null) !== (series.OfficialRating ?? null))) {
-          throw new ConflictException('季或集存在独立评级，无法安全保存节目识别结果');
-        }
-      }
-      start += items.length;
-      if (start >= total) return;
-      if (!items.length) break;
-    }
-    throw new BadGatewayException('无法核验 Jellyfin 剧集子条目的评级');
-  }
-
-  private async queryItems(query: Query): Promise<{ items: ItemDto[]; total: number }> {
-    const data = await this.json('Items', { ...query, EnableTotalRecordCount: 'true' });
-    if (!isRecord(data) || !Array.isArray(data.Items) || !data.Items.every(isRecord) ||
-      typeof data.TotalRecordCount !== 'number' || !Number.isSafeInteger(data.TotalRecordCount) || data.TotalRecordCount < data.Items.length) {
-      throw new BadGatewayException('Jellyfin 返回的媒体分页数据无效');
-    }
-    return { items: data.Items, total: data.TotalRecordCount };
-  }
-
-  private async refresh(id: string): Promise<void> {
-    await this.post(`Items/${id}/Refresh`, {
-      MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', ReplaceAllMetadata: 'false', ReplaceAllImages: 'false',
-    });
-  }
-
-  private async readConnection(): Promise<Connection> {
-    const [config] = await this.settings.read(['jellyfin']).catch(() => {
-      throw new ServiceUnavailableException('暂时无法读取 Jellyfin 配置');
-    });
-    const url = webUrl(config?.value?.url);
-    const apiKey = config?.value?.apiKey;
-    if (!url || url.search || url.hash || typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/u.test(apiKey)) {
-      throw new ServiceUnavailableException('请先在「配置」中保存 Jellyfin 地址和 API Key');
-    }
-    url.pathname = `${url.pathname.replace(/\/+$/u, '')}/`;
-    return { url, apiKey };
-  }
-
-  private async json(path: string, query?: Query, body?: ItemDto, timeoutMs?: number): Promise<unknown> {
-    const { response, timeout } = await this.request(path, query, body, body ? 'POST' : 'GET', timeoutMs);
-    const stream = limitBody(response);
-    try {
-      return await new Response(stream).json();
-    } catch {
-      if (timeout.aborted) throw new GatewayTimeoutException('Jellyfin 响应超时');
-      throw new BadGatewayException('Jellyfin 返回了无效的响应数据');
-    }
-  }
-
-  private async post(path: string, query?: Query, body?: ItemDto): Promise<void> {
-    const { response } = await this.request(path, query, body, 'POST');
-    await response.body?.cancel().catch(() => undefined);
-  }
-
-  private async request(path: string, query?: Query, body?: ItemDto, method = 'GET', timeoutMs = 8_000) {
-    const { url, apiKey } = this.context.getStore() ?? await this.readConnection();
-    const target = new URL(path, url);
-    if (query) target.search = new URLSearchParams(query).toString();
-    const timeout = AbortSignal.timeout(timeoutMs);
-    let response: Response;
-    try {
-      response = await fetch(target, {
-        method, redirect: 'error', signal: timeout,
-        headers: { 'X-Emby-Token': apiKey, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-    } catch {
-      if (timeout.aborted) throw new GatewayTimeoutException('Jellyfin 响应超时');
-      throw new BadGatewayException('暂时无法连接 Jellyfin');
-    }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      if (response.status === 404) throw new NotFoundException('Jellyfin 资源不存在');
-      if (response.status === 401 || response.status === 403) throw new BadGatewayException('Jellyfin 拒绝访问，请检查 API Key');
-      throw new BadGatewayException('Jellyfin 暂时无法处理请求');
-    }
-    return { response, timeout };
+  /** 为当前操作建立使用已配置服务地址的客户端。 */
+  async connect(): Promise<JellyfinClient> {
+    const config = await this.configs.get<{ baseUrl: string | null; apiKey: string | null }>('integration.' + SystemConfigServiceName.Jellyfin);
+    if (!config?.baseUrl || !config.apiKey) throw new ServiceUnavailableException('请先配置 Jellyfin 服务地址和 API Key');
+    return new JellyfinClient(config.baseUrl.replace(/\/+$/u, ''), config.apiKey);
   }
 }

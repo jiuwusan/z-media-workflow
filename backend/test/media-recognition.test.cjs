@@ -1,0 +1,1028 @@
+const assert = require('node:assert/strict');
+const { createHash, randomUUID } = require('node:crypto');
+const { createServer } = require('node:http');
+const { setTimeout: delay } = require('node:timers/promises');
+const { test } = require('node:test');
+const { Module } = require('@nestjs/common');
+const { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, NestFactory } = require('@nestjs/core');
+const { createConnection } = require('mysql2/promise');
+const { DataSource } = require('typeorm');
+const { MediaRecognitionController } = require('../src/controller/media-recognition.controller');
+const { databaseOptions } = require('../src/database/database-options');
+const { AdminGuard } = require('../src/middleware/admin.guard');
+const { ApiExceptionFilter } = require('../src/middleware/api-exception.filter');
+const { ApiHttpAdapter } = require('../src/middleware/api-http.adapter');
+const { ApiResponseInterceptor } = require('../src/middleware/api-response.interceptor');
+const { AuthGuard } = require('../src/middleware/auth.guard');
+const { MediaRecognitionRecord } = require('../src/model/media-recognition.entity');
+const { SystemConfig } = require('../src/model/system-config.entity');
+const { DatabaseService } = require('../src/service/database.service');
+const { DeepSeekService } = require('../src/service/deepseek.service');
+const { candidatePosterUrl, JellyfinService } = require('../src/service/jellyfin.service');
+const { MediaRecognitionCompletionService } = require('../src/service/media-recognition-completion.service');
+const { isLaterSeason, MediaRecognitionMatcherService } = require('../src/service/media-recognition-matcher.service');
+const { MediaRecognitionService } = require('../src/service/media-recognition.service');
+const { RedisService } = require('../src/service/redis.service');
+const { SessionService } = require('../src/service/session.service');
+const { SystemConfigService } = require('../src/service/system-config.service');
+const { completionDueKey, completionHistoryKey, completionJobsKey, manualDueKey, manualRecognitionMember,
+  scheduleMediaCompletion } = require('../src/util/media-completion-queue');
+
+const movieLibraryId = 'a'.repeat(32);
+const seriesLibraryId = 'b'.repeat(32);
+const adminToken = 'a'.repeat(43);
+const userToken = 'u'.repeat(43);
+const id = number => number.toString(16).padStart(32, '0');
+const boundary = '2026-12-11T14:20:00.1230001Z';
+const movieCollection = 'A.Chinese.Ghost.Story.1-3.1987-1991';
+const originalMovie = 'A.Chinese.Ghost.Story.1987';
+const sequelMovie = 'A.Chinese.Ghost.Story.II.1990';
+const item = (number, date = '2026-12-10T12:00:00.0000000Z') => ({
+  Id: id(number), DateCreated: date, Path: number === 1 ? '/movies/Single (2024).mkv' : `/movies/Film ${number}/Film ${number}.mkv`,
+  ProviderIds: { Tmdb: String(number) },
+});
+
+test('media matching abstains on ambiguous or fabricated choices and bypasses AI for a unique exact match', async () => {
+  let answer = { index: null, reason: '无法区分同名作品' };
+  let calls = 0;
+  const matcher = new MediaRecognitionMatcherService({ json: async () => { calls++; return answer; } });
+  const film = { name: '星际穿越', year: 2014, providerIds: { Tmdb: '157336' }, raw: { Name: '星际穿越' } };
+  const another = { ...film, providerIds: { Tmdb: '99999' } };
+  const title = { name: ' 星际穿越 ', year: 2014 };
+  assert.equal((await matcher.match(title, 'movie', [film])).method, 'exact');
+  assert.equal(calls, 0);
+  assert.equal((await matcher.match(title, 'movie', [film, another])).candidate, null);
+  assert.equal(calls, 1);
+  answer = { index: 3, reason: '不在返回列表中' };
+  assert.equal((await matcher.match({ ...title, year: null }, 'movie', [film, another])).candidate, null);
+  answer = { index: 2, reason: '核对为第二条' };
+  const decided = await matcher.match({ ...title, year: null }, 'movie', [film, another]);
+  assert.equal(decided.candidate, another);
+  assert.equal(decided.method, 'ai');
+});
+
+test('only explicit, unambiguous later-season markers relax the series title match', () => {
+  for (const source of ['Crash.S02.2024', '你好，星期六2026.H!6.S05E48.2022', '剧集 Season 2', '剧集 Ｓ０２ 第２季', '剧集第十二季']) {
+    assert.equal(isLaterSeason(source), true, source);
+  }
+  for (const source of ['Crash.2026', 'Crash.S01.2024', 'Crash.S00', 'Crash.S02-03', 'Crash.S01E09-S02E02', 'Crash.S02 第三季', 'Crash第2至3季']) {
+    assert.equal(isLaterSeason(source), false, source);
+  }
+  assert.equal(isLaterSeason('Initial.D.Fifth.Stage.2012', '05'), true);
+  assert.equal(isLaterSeason('Crash.2026', '01'), false);
+  assert.equal(isLaterSeason('Crash.2026', null), false);
+  assert.equal(isLaterSeason('Crash.S02.2026', '01'), true);
+  assert.equal(isLaterSeason('Crash.S01.2026', '05'), false);
+  assert.equal(isLaterSeason('Crash.S01E09-S02E02', '02'), false);
+  assert.equal(isLaterSeason('Crash.S02-03', '02'), false);
+  const matcher = new MediaRecognitionMatcherService();
+  const original = { name: '碰撞搜查线', year: 2024, providerIds: { Tmdb: '226102' }, raw: { OriginalTitle: 'Crash' } };
+  const other = { name: 'Crash', year: 2026, providerIds: { Tmdb: '8016' }, raw: {} };
+  assert.equal(matcher.matchLaterSeason('Ｃｒａｓｈ', [original]).candidate, original);
+  assert.equal(matcher.matchLaterSeason('Crash', [original, other]).candidate, null);
+  assert.equal(matcher.matchLaterSeason('Crash II', [original, other]).candidate, null);
+});
+
+test('series title parsing requests and caches a two-digit season with names and year', async () => {
+  const values = new Map();
+  const requests = [];
+  const writes = [];
+  const reads = [];
+  const sourceName = 'Initial.D.Fifth.Stage.2012.1080p.BluRay.DTS.x265-10bit-HDS';
+  const base = { nameZh: '头文字D', nameEn: 'Initial D', year: 2012 };
+  let answer = { ...base, seasonNumber: '05' };
+  const matcher = new MediaRecognitionMatcherService({
+    json: async (prompt, input) => { requests.push({ prompt, input: JSON.parse(input) }); return answer; },
+  }, {
+    get: async key => { reads.push(key); return values.get(key) ?? null; },
+    set: async (key, value, ttl) => { values.set(key, value); writes.push({ key, ttl }); },
+  });
+  const hash = createHash('sha256').update(sourceName).digest('hex');
+  const legacyKey = 'media-recognition:title:series:' + hash;
+  const currentKey = 'media-recognition:title:v2:series:' + hash;
+  values.set(legacyKey, JSON.stringify(base));
+  assert.equal(await matcher.cachedTitle(sourceName, 'series'), undefined);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await matcher.parse(sourceName, 'series'), answer);
+  assert.deepEqual(requests[0].input, { sourceName, mediaType: 'series' });
+  assert.match(requests[0].prompt, /Fifth\.Stage.*"seasonNumber":"05"/u);
+  const regularTitle = '今天是太阳雨.Sunshine.through.the.Rain.S01.2026.1080p.WEB-DL.AAC.H265-HDSWEB';
+  const regularResult = { nameZh: '今天是太阳雨', nameEn: 'Sunshine through the Rain', year: 2026, seasonNumber: '01' };
+  assert.ok(requests[0].prompt.includes(regularTitle + ' → ' + JSON.stringify(regularResult)));
+  assert.deepEqual(JSON.parse(values.get(legacyKey)), base);
+  assert.deepEqual(JSON.parse(values.get(currentKey)), answer);
+  assert.deepEqual(writes, [{ key: currentKey, ttl: 30 * 24 * 60 * 60 }]);
+  assert.ok(reads.every(key => key === currentKey));
+  assert.deepEqual(await matcher.parse(sourceName, 'series'), answer);
+  assert.equal(requests.length, 1);
+
+  for (const [name, seasonNumber] of [['Crash.S01.2024', '01'], ['Crash 2024', null], ['Long Series S100', '100']]) {
+    answer = { ...base, seasonNumber };
+    assert.deepEqual(await matcher.parse(name, 'series'), answer);
+    assert.deepEqual(await matcher.cachedTitle(name, 'series'), answer);
+  }
+  assert.equal((await matcher.parse('Crash 2024', 'series')).seasonNumber, null);
+  assert.equal(requests.length, 4);
+  for (const seasonNumber of [5, '5', 'S05', '005']) {
+    answer = { ...base, seasonNumber };
+    await assert.rejects(() => matcher.parse('Invalid season ' + seasonNumber, 'series'), /解析结果无效/u);
+  }
+  answer = base;
+  await assert.rejects(() => matcher.parse('Missing season', 'series'), /解析结果无效/u);
+  const movieTitle = 'Movie.2012';
+  const movieHash = createHash('sha256').update(movieTitle).digest('hex');
+  const legacyMovieKey = 'media-recognition:title:movie:' + movieHash;
+  const legacyMovie = { nameZh: null, nameEn: 'Legacy Movie', year: 2012 };
+  values.set(legacyMovieKey, JSON.stringify(legacyMovie));
+  const requestCount = requests.length;
+  assert.deepEqual(await matcher.parse(movieTitle, 'movie'), base);
+  assert.deepEqual(await matcher.parse(movieTitle, 'movie'), base);
+  assert.equal(requests.length, requestCount + 1);
+  assert.equal(reads.includes(legacyMovieKey), false);
+  assert.deepEqual(JSON.parse(values.get(legacyMovieKey)), legacyMovie);
+  assert.deepEqual(JSON.parse(values.get('media-recognition:title:v2:movie:' + movieHash)), base);
+  assert.doesNotMatch(requests.at(-1).prompt, /seasonNumber/u);
+});
+
+test('candidate poster URL extraction returns trimmed ImageUrl verbatim or null when empty', () => {
+  assert.equal(candidatePosterUrl({ ImageUrl: ' https://image.tmdb.org/t/p/original/abc.jpg ' }), 'https://image.tmdb.org/t/p/original/abc.jpg');
+  assert.equal(candidatePosterUrl({ ImageUrl: 'https://artworks.thetvdb.com/banners/posters/123.jpg' }), 'https://artworks.thetvdb.com/banners/posters/123.jpg');
+  assert.equal(candidatePosterUrl({ ImageUrl: '   ' }), null);
+  assert.equal(candidatePosterUrl({ ImageUrl: '' }), null);
+  assert.equal(candidatePosterUrl({}), null);
+});
+
+test('manual checks bypass the 24-hour retry cooldown while completion checks preserve it and lost manual jobs stay untouched in the same round', async () => {
+  const queries = [];
+  const processed = [];
+  const updated = [];
+  let returnedPage = false;
+  const repository = {
+    find: async options => {
+      if (!Array.isArray(options.where)) return [{ jellyfinItemId: id(99) }];
+      queries.push(options.where);
+      if (returnedPage) return [];
+      returnedPage = true;
+      return [{ jellyfinItemId: id(99), status: 'retry', selectedCandidate: null }, { jellyfinItemId: id(100), status: 'retry', selectedCandidate: null }];
+    },
+    update: async (criteria, patch) => { updated.push({ criteria, patch }); return { affected: 1 }; },
+  };
+  const service = new MediaRecognitionService(
+    {},
+    { getRepository: async () => repository },
+    { evaluate: async script => (script.includes('HMGET') ? [null] : 1) },
+    {},
+    {},
+  );
+  service.recognizeBatch = async (_library, _client, _task, rows) => { processed.push(...rows.map(row => row.jellyfinItemId)); };
+  const library = { id: movieLibraryId, name: 'Movies', mediaType: 'movie', locations: ['/movies'] };
+
+  await service.recognizePending(library, {}, {
+    id: randomUUID(), libraryId: movieLibraryId, trigger: 'completed', status: 'checking',
+    registered: 0, recognized: 0, retry: 0, removed: 0, startedAt: new Date().toISOString(), finishedAt: null, message: null,
+  }, []);
+  const completedRetryCriteria = queries[0].find(criteria => criteria.status === 'retry');
+  assert.ok('lastAttemptAt' in completedRetryCriteria);
+  assert.deepEqual(processed, [id(100)]);
+  assert.equal(updated.length, 1);
+
+  queries.length = 0;
+  processed.length = 0;
+  updated.length = 0;
+  returnedPage = false;
+  await service.recognizePending(library, {}, {
+    id: randomUUID(), libraryId: movieLibraryId, trigger: 'manual', status: 'checking',
+    registered: 0, recognized: 0, retry: 0, removed: 0, startedAt: new Date().toISOString(), finishedAt: null, message: null,
+  }, []);
+  const manualRetryCriteria = queries[0].find(criteria => criteria.status === 'retry');
+  assert.equal('lastAttemptAt' in manualRetryCriteria, false);
+  assert.deepEqual(processed, [id(100)]);
+  assert.equal(updated.length, 1);
+});
+
+test('administrator checks persist resumable progress in Redis and preserve MariaDB recognition results', {
+  skip: process.env.MEDIA_RECOGNITION_INTEGRATION_TEST !== '1' && 'Run with isolated MariaDB and Redis using MEDIA_RECOGNITION_INTEGRATION_TEST=1',
+}, async t => {
+  const options = databaseOptions();
+  const schema = 'media_recognition_test_' + randomUUID().replaceAll('-', '');
+  const holder = await createConnection({ host: options.host, port: options.port, user: options.username, password: options.password });
+  await holder.query('CREATE DATABASE `' + schema + '`');
+  const dataSource = new DataSource({ ...options, database: schema });
+  const previous = process.env.MARIADB_DATABASE;
+  process.env.MARIADB_DATABASE = schema;
+  const redis = new RedisService();
+  if (previous === undefined) delete process.env.MARIADB_DATABASE;
+  else process.env.MARIADB_DATABASE = previous;
+  const progressKey = 'media-recognition:progress:' + movieLibraryId;
+  const titleCacheKey = (name, type = 'movie') => 'media-recognition:title:v2:' + type + ':' + createHash('sha256').update(name).digest('hex');
+  const titleCacheKeys = new Set();
+  const redisKeys = [progressKey, 'media-recognition:lock:' + movieLibraryId, 'media-recognition:task:' + movieLibraryId,
+    ...['progress', 'lock', 'task'].map(key => 'media-recognition:' + key + ':' + seriesLibraryId),
+    'config:integration.jellyfin', 'config:integration.deepseek', 'config:media.recognition'];
+  t.after(async () => {
+    try {
+      if (dataSource.isInitialized) await dataSource.destroy();
+      await holder.query('DROP DATABASE `' + schema + '`');
+    } finally { await holder.end(); }
+  });
+  await dataSource.initialize();
+  await dataSource.runMigrations();
+
+  let items = Array.from({ length: 55 }, (_, index) => item(index + 1, index < 2 ? boundary : undefined));
+  items[1].Path = `/movies/Collections/${movieCollection}/${originalMovie}.mkv`;
+  items[53].Path = `/movies/Collections/${movieCollection}/${sequelMovie}.MKV`.replaceAll('/', '\\');
+  const seriesItem = { Id: id(100), DateCreated: boundary, Path: '/shows/国产剧/古乐风华录.2026/' };
+  const series = [seriesItem];
+  let failPage = false;
+  let pendingPage;
+  const scans = [];
+  const retryLookups = [];
+  const confirmationLookups = [];
+  const confirmationProviderIds = new Map();
+  let failConfirmationRead = false;
+  const applies = [];
+  const searches = [];
+  const parses = [];
+  const bilingualTitles = new Map([
+    ['海边影院 Seaside Cinema', { nameZh: '海边影院', nameEn: 'Seaside Cinema' }],
+    ['午夜剧场 Midnight Theater', { nameZh: '午夜剧场', nameEn: 'Midnight Theater' }],
+    ['雾中桥 Bridge in the Fog', { nameZh: '雾中桥', nameEn: 'Bridge in the Fog' }],
+    ['远山 Distant Hills', { nameZh: '远山', nameEn: 'Distant Hills' }],
+    ['归途 Way Home', { nameZh: '归途', nameEn: 'Way Home' }],
+    ['2160p.WEB-DL.H265', { nameZh: null, nameEn: null }],
+    ['Uncached Movie', { nameZh: null, nameEn: 'Uncached Movie' }],
+  ]);
+  let allowAmbiguousChoice = false;
+  let failingSubmit;
+  let waitForApply;
+  let firstCandidateReadyAt;
+  let failTitleRequest = true;
+  const upstream = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const send = (value, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    if (req.method === 'POST') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (url.pathname === '/deepseek/chat/completions' && req.headers.authorization === 'Bearer fixture-ai-key') {
+        const input = JSON.parse(body.messages[1].content);
+        if (!input.candidates) {
+          parses.push(input.sourceName);
+          titleCacheKeys.add(titleCacheKey(input.sourceName, input.mediaType));
+          if (input.sourceName === 'Uncached Movie' && failTitleRequest) return send({}, 503);
+        }
+        const titles = bilingualTitles.get(input.sourceName) ?? (/\p{Script=Han}/u.test(input.sourceName)
+          ? { nameZh: input.sourceName, nameEn: null } : { nameZh: null, nameEn: input.sourceName });
+        const value = input.candidates
+          ? { index: input.name === '雾中桥' ? null : input.name === 'Film 57' && !allowAmbiguousChoice ? 9 : 1, reason: '核对了本轮候选名称' }
+          : { ...titles, year: /^Film (56|57)$/.test(input.sourceName) ? null
+            : Number(input.sourceName.match(/\.(1987|1990|2012|2026)(?:\.|$)/)?.[1] ?? 2024),
+            ...(input.mediaType === 'series'
+              ? { seasonNumber: titles.seasonNumber ?? input.sourceName.match(/\bS(\d{2,})\b/u)?.[1] ?? null } : {}),
+          };
+        return send({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }] });
+      }
+      if (req.headers['x-emby-token'] !== 'fixture-key') return send({}, 403);
+      if (['/jellyfin/Items/RemoteSearch/Movie', '/jellyfin/Items/RemoteSearch/Series'].includes(url.pathname)) {
+        const { Name, Year = 2024 } = body.SearchInfo;
+        searches.push([body.ItemId, Name, Year, Object.hasOwn(body.SearchInfo, 'Year')]);
+        const seriesCandidate = (Name, ProductionYear, id) => ({ Name, ProductionYear, ProviderIds: { Tmdb: id }, SearchProviderName: 'fixture-provider' });
+        if (body.ItemId === id(101)) return send([seriesCandidate('碰撞搜查线', 2024, '226102')]);
+        if (body.ItemId === id(102)) return send([seriesCandidate('Crash', 2024, '226102'), seriesCandidate('Crash', 2008, '8016')]);
+        if (body.ItemId === id(103)) return send(Name === '冒险之旅' ? [seriesCandidate('冒险之旅外传', 2026, '111')] : [seriesCandidate('Adventure', 2024, '555')]);
+        if (body.ItemId === id(104)) return send([seriesCandidate('你好，星期六', 2022, '154770')]);
+        if (body.ItemId === id(106)) return send([seriesCandidate('头文字D', 1998, '11')]);
+        if (Name === '手动搜索') return send([
+          { Name: '旧版候选', ProductionYear: 1986, ProviderIds: { Tmdb: '111' }, SearchProviderName: 'fixture-provider' },
+          {
+            Name: '正确候选', ProductionYear: 2024, ProviderIds: { Tmdb: '222' },
+            SearchProviderName: 'fixture-provider', ImageUrl: 'https://image.tmdb.org/t/p/original/poster-222.jpg',
+          },
+        ]);
+        if (['午夜剧场', '远山', 'Distant Hills'].includes(Name)) return send([]);
+        if (Name === '雾中桥') {
+          return send([{ Name: '雾中桥旧版', ProductionYear: 1985, ProviderIds: { Tmdb: '321' } }]);
+        }
+        if (body.ItemId === id(1)) firstCandidateReadyAt = Date.now();
+        return send([{ Name, PremiereDate: `${Year}-02-01T00:00:00Z`, ProviderIds: { Tmdb: '123' }, SearchProviderName: 'fixture-provider' }]);
+      }
+      if (url.pathname.startsWith('/jellyfin/Items/RemoteSearch/Apply/')) {
+        const itemId = url.pathname.split('/').at(-1);
+        applies.push(itemId);
+        if (waitForApply) await waitForApply(itemId);
+        if (itemId === failingSubmit) return send({}, 403);
+        if (itemId === id(56)) return send({}, 503);
+        if (itemId === id(58)) return res.destroy();
+        if (body.SearchProviderName !== 'fixture-provider' || url.searchParams.get('replaceAllImages') !== 'false') return send({}, 400);
+        return res.writeHead(204).end();
+      }
+    }
+    if (req.method !== 'GET' || req.headers['x-emby-token'] !== 'fixture-key') return send({}, 403);
+    if (url.pathname === '/jellyfin/Library/VirtualFolders') return send([
+      { ItemId: movieLibraryId, Name: 'Movies', CollectionType: 'movies', Locations: ['/movies'] },
+      { ItemId: seriesLibraryId, Name: 'Shows', CollectionType: 'tvshows', Locations: ['/shows'] },
+      { Name: '音乐', CollectionType: 'music' },
+    ]);
+    if (url.pathname !== '/jellyfin/Items') return send({}, 404);
+    const query = url.searchParams;
+    if (query.has('Ids')) {
+      const ids = query.get('Ids').split(',');
+      if (query.get('Fields') === 'ProviderIds') {
+        confirmationLookups.push(ids);
+        if (failConfirmationRead) return send({}, 503);
+        return send({ Items: [...items, ...series].filter(entry => ids.includes(entry.Id))
+          .map(entry => ({ Id: entry.Id, ProviderIds: confirmationProviderIds.get(entry.Id) ?? entry.ProviderIds })) });
+      }
+      retryLookups.push(ids);
+      return send({ Items: [...items, ...series].filter(entry => ids.includes(entry.Id)) });
+    }
+    if (query.get('ParentId') === seriesLibraryId && query.get('IncludeItemTypes') === 'Series') {
+      const start = Number(query.get('StartIndex'));
+      return send({ Items: series.slice(start, start + Number(query.get('Limit'))) });
+    }
+    if (query.get('ParentId') !== movieLibraryId || query.get('IncludeItemTypes') !== 'Movie'
+        || query.get('SortBy') !== 'DateCreated,SortName' || query.get('SortOrder') !== 'Descending,Ascending') return send({}, 400);
+    const offset = Number(query.get('StartIndex'));
+    scans.push(offset);
+    if (pendingPage) await pendingPage;
+    if (failPage && offset > 0) return send({}, 503);
+    return send({ Items: items.slice(offset, offset + Number(query.get('Limit'))) });
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { upstream.closeAllConnections(); upstream.close(resolve); }));
+  await dataSource.getRepository(SystemConfig).update({ name: 'integration.jellyfin' }, {
+    value: { baseUrl: `http://127.0.0.1:${upstream.address().port}/jellyfin/`, apiKey: 'fixture-key' },
+  });
+  await dataSource.getRepository(SystemConfig).update({ name: 'integration.deepseek' }, {
+    value: { baseUrl: `http://127.0.0.1:${upstream.address().port}/deepseek`, apiKey: 'fixture-ai-key', defaultModel: 'fixture-model' },
+  });
+
+  class TestModule {}
+  Module({ controllers: [MediaRecognitionController], providers: [
+    MediaRecognitionService, MediaRecognitionMatcherService, DeepSeekService, JellyfinService, SystemConfigService, AdminGuard,
+    { provide: MediaRecognitionCompletionService, useValue: { recent: async () => ({ items: [] }) } },
+    { provide: DatabaseService, useValue: new DatabaseService(dataSource) },
+    { provide: RedisService, useValue: redis },
+    { provide: SessionService, useValue: { findUser: async token => token === adminToken ? { role: 'admin' } : { role: 'user' } } },
+    { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_FILTER, useClass: ApiExceptionFilter },
+    { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
+  ] })(TestModule);
+  const app = await NestFactory.create(TestModule, new ApiHttpAdapter(), { logger: false });
+  app.setGlobalPrefix('api');
+  await app.listen(0, '127.0.0.1');
+  t.after(async () => {
+    await Promise.all([...redisKeys, ...titleCacheKeys].map(key => redis.delete(key)));
+    await app.close();
+  });
+  const base = (await app.getUrl()) + '/api/media-recognition/';
+  const path = 'libraries/' + movieLibraryId + '/check';
+  const recordsPath = 'libraries/' + movieLibraryId + '/records';
+  async function api(route, method = 'GET', token = adminToken, body = {}) {
+    const response = await fetch(base + route, { method, headers: {
+      ...(token ? { Cookie: 'z_media_workflow_session=' + token } : {}),
+      ...(method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-Media-Workflow-Request': '1' }),
+    }, body: method === 'GET' ? undefined : JSON.stringify(body) });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  async function done(route = path) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const { data } = await api(route);
+      if (data.task?.status !== 'checking') return data.task;
+      await delay(20);
+    }
+    assert.fail('background check did not finish');
+  }
+  async function waitForRecord(number, predicate) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const record = await repository.findOneBy({ jellyfinItemId: id(number) });
+      if (record && predicate(record)) return record;
+      await delay(20);
+    }
+    assert.fail('recognition record did not reach the expected state');
+  }
+
+  assert.equal((await api('libraries', 'GET', null)).code, 1401);
+  assert.equal((await api('completions', 'GET', userToken)).code, 1403);
+  assert.equal((await api(path, 'POST', userToken)).code, 1403);
+  assert.equal((await api('libraries/not-a-guid/check', 'POST')).code, 1400);
+  assert.deepEqual((await api('libraries')).data.items.map(x => x.mediaType), ['movie', 'series']);
+  assert.deepEqual((await api('settings')).data, { refreshWaitSeconds: 30 });
+  assert.equal((await api('settings', 'PUT', adminToken, { refreshWaitSeconds: -1 })).code, 1400);
+  assert.deepEqual((await api('settings', 'PUT', adminToken, { refreshWaitSeconds: 45 })).data, { refreshWaitSeconds: 45 });
+
+  failPage = true;
+  let resumePage;
+  pendingPage = new Promise(resolve => { resumePage = resolve; });
+  const started = await api(path, 'POST');
+  assert.equal(started.data.status, 'checking');
+  try { assert.match((await api(path, 'POST')).message, /正在检查/); }
+  finally { resumePage(); pendingPage = undefined; }
+  assert.equal((await done()).status, 'failed');
+  const interrupted = JSON.parse(await redis.get(progressKey));
+  assert.equal(interrupted.boundary, null);
+  assert.equal(interrupted.scan.offset, 49);
+  const initial = (await api(recordsPath + '?limit=100')).data;
+  assert.equal(initial.total, 50);
+  assert.ok(initial.items.every(row => row.lastTaskId === null));
+
+  failPage = false;
+  scans.length = 0;
+  let releaseAutomatic;
+  const heldAutomatic = new Promise(resolve => { releaseAutomatic = resolve; });
+  waitForApply = itemId => itemId === id(1) ? heldAutomatic : undefined;
+  let resumed;
+  try {
+    await api(path, 'POST');
+    resumed = await done();
+    assert.equal(resumed.status, 'completed');
+    assert.ok(applies.includes(id(54)));
+  } finally {
+    releaseAutomatic();
+    waitForApply = undefined;
+  }
+  assert.equal(resumed.registered, 5);
+  assert.equal(resumed.recognized, 0);
+  assert.deepEqual(scans, [0, 49, 0]);
+  const saved = JSON.parse(await redis.get(progressKey));
+  assert.deepEqual(saved, { boundary: { addedAt: boundary, itemIds: [id(1), id(2)] } });
+  assert.equal(await redis.evaluate("return redis.call('TTL', KEYS[1])", [progressKey]), -1);
+
+  const repository = dataSource.getRepository(MediaRecognitionRecord);
+  const first = await repository.findOneBy({ jellyfinItemId: id(1) });
+  assert.equal(first.sourceName, 'Single (2024)');
+  assert.equal(first.matchMethod, 'exact');
+  assert.equal(first.status, 'confirming');
+  assert.ok(first.lastAttemptAt.getTime() >= firstCandidateReadyAt);
+  assert.equal(first.recognizedAt, null);
+  assert.equal(first.lastTaskId, resumed.id);
+  await repository.update({ jellyfinItemId: id(1) }, { parsedName: '已确认片名' });
+  const [original, sequel] = await Promise.all([id(2), id(54)].map(jellyfinItemId => repository.findOneBy({ jellyfinItemId })));
+  assert.deepEqual([original, sequel].map(row => [row.sourceName, row.parsedYear]), [[originalMovie, 1987], [sequelMovie, 1990]]);
+  const dayMs = 24 * 60 * 60 * 1000;
+  await repository.update({ jellyfinItemId: id(54) }, {
+    status: 'retry', sourceName: movieCollection, lastAttemptAt: new Date(Date.now() - dayMs),
+  });
+  await repository.update({ jellyfinItemId: id(55) }, { status: 'retry', lastAttemptAt: null });
+  items.pop();
+  items.splice(2, 0, item(56, boundary));
+  scans.length = 0;
+  retryLookups.length = 0;
+  failingSubmit = id(54);
+  await api(path, 'POST');
+  const incremental = await done();
+  assert.deepEqual([incremental.registered, incremental.recognized, incremental.removed], [1, 0, 1]);
+  assert.deepEqual(scans, [0, 0]);
+  assert.deepEqual(retryLookups, [[id(54), id(55), id(56)]]);
+  const failed = await waitForRecord(54, row => row.status === 'retry');
+  assert.equal(failed.status, 'retry');
+  assert.match(failed.message, /403/);
+  assert.equal(failed.lastTaskId, incremental.id);
+  const removed = await repository.findOneBy({ jellyfinItemId: id(55) });
+  assert.equal(removed.status, 'removed');
+  assert.equal(removed.lastTaskId, resumed.id);
+  const uncertain = await waitForRecord(56, row => row.message.includes('请求结果未确认'));
+  assert.equal(uncertain.status, 'confirming');
+  assert.equal(uncertain.matchMethod, 'ai');
+  const retries = await api(recordsPath + '?status=retry&limit=1');
+  assert.equal(retries.code, 200);
+  assert.equal(retries.data.total, 1);
+  assert.deepEqual(retries.data.items.map(row => row.jellyfinItemId), [id(54)]);
+  const confirmingPage = await api(recordsPath + '?status=confirming&offset=1&limit=1');
+  assert.equal(confirmingPage.data.total, 54);
+  assert.equal(confirmingPage.data.items.length, 1);
+  assert.equal(confirmingPage.data.items[0].status, 'confirming');
+  assert.deepEqual((await api(recordsPath + '?status=pending')).data, { items: [], total: 0 });
+  assert.equal((await api(recordsPath + '?status=invalid')).code, 1400);
+
+  items.unshift(item(57, '2026-12-11T14:20:00.1230002Z'));
+  await api(path, 'POST');
+  assert.equal((await done()).registered, 1);
+  assert.equal(JSON.parse(await redis.get(progressKey)).boundary.addedAt, '2026-12-11T14:20:00.1230002Z');
+  assert.equal((await repository.findOneBy({ jellyfinItemId: id(57) })).status, 'retry');
+  assert.ok(!applies.includes(id(57)));
+  allowAmbiguousChoice = true;
+  failingSubmit = undefined;
+  const almostDue = new Date(Date.now() - dayMs + 60_000);
+  await repository.update({ jellyfinItemId: id(57) }, { lastAttemptAt: almostDue });
+  const lastTaskBeforeCooldown = (await repository.findOneBy({ jellyfinItemId: id(57) })).lastTaskId;
+  retryLookups.length = 0;
+  const library = (await api('libraries')).data.items[0];
+  const recognition = app.get(MediaRecognitionService);
+  const client = await app.get(JellyfinService).connect();
+  const completedJob = { id: randomUUID(), torrentHash: '2'.repeat(40), receivedAt: Date.now() - 45000,
+    checkAfter: Date.now(), attempts: 0 };
+  const focused = await recognition.checkCompleted(library, client, completedJob, [
+    { id: id(57), addedAt: items[0].DateCreated, path: items[0].Path },
+  ]);
+  assert.deepEqual([focused.recognized, focused.retry], [0, 0]);
+  assert.deepEqual(retryLookups, []);
+  const stillCooling = await repository.findOneBy({ jellyfinItemId: id(57) });
+  assert.equal(stillCooling.status, 'retry');
+  assert.equal(stillCooling.lastAttemptAt.getTime(), almostDue.getTime());
+  assert.equal(stillCooling.lastTaskId, lastTaskBeforeCooldown);
+
+  await redis.delete(progressKey);
+  await api(path, 'POST');
+  const retried = await done();
+  assert.equal(retried.registered, 0);
+  assert.equal(retried.recognized, 0);
+  const unchanged = await repository.findOneBy({ jellyfinItemId: id(1) });
+  assert.equal(unchanged.status, 'confirming');
+  assert.equal(unchanged.parsedName, '已确认片名');
+  assert.equal(unchanged.lastTaskId, resumed.id);
+  const submittedAfterRetry = await repository.findOneBy({ jellyfinItemId: id(54) });
+  assert.equal(submittedAfterRetry.status, 'confirming');
+  assert.equal(submittedAfterRetry.sourceName, sequelMovie);
+  assert.equal(submittedAfterRetry.parsedYear, 1990);
+  assert.equal(submittedAfterRetry.lastTaskId, retried.id);
+  const retriedWithoutCooldown = await repository.findOneBy({ jellyfinItemId: id(57) });
+  assert.equal(retriedWithoutCooldown.status, 'confirming');
+  assert.equal(retriedWithoutCooldown.lastTaskId, retried.id);
+  assert.equal(applies.filter(itemId => itemId === id(1)).length, 1);
+  assert.equal(await repository.count(), 57);
+
+  // A completed download can point to an old-dated file below the incremental boundary.
+  const older = item(58, '2025-10-01T10:00:00.0000000Z');
+  items.push(older);
+  const olderJob = { ...completedJob, id: randomUUID(), torrentHash: '3'.repeat(40) };
+  scans.length = 0;
+  const completed = await recognition.checkCompleted(library, client, olderJob,
+    [{ id: older.Id, addedAt: older.DateCreated, path: older.Path }]);
+  assert.deepEqual([completed.trigger, completed.status, completed.registered, completed.recognized], ['completed', 'completed', 1, 0]);
+  assert.deepEqual(scans, [0, 0]);
+  const disconnected = await waitForRecord(58, row => row.message.includes('请求结果未确认'));
+  assert.equal(disconnected.status, 'confirming');
+  assert.equal(disconnected.lastTaskId, olderJob.id);
+
+  const seriesPath = 'libraries/' + seriesLibraryId + '/check';
+  assert.equal((await api(seriesPath, 'POST')).code, 200);
+  assert.equal((await done(seriesPath)).recognized, 0);
+  assert.equal((await repository.findOneBy({ jellyfinItemId: seriesItem.Id })).status, 'confirming');
+  assert.equal((await repository.findOneBy({ jellyfinItemId: seriesItem.Id })).sourceName, '古乐风华录.2026');
+
+  const createdAt = day => new Date(Date.UTC(2026, 0, day));
+  await repository.update({ jellyfinLibraryId: movieLibraryId }, { createdAt: createdAt(1) });
+  await repository.update({ jellyfinLibraryId: movieLibraryId, status: 'confirming' }, { status: 'recognized' });
+  for (const [number, status, day] of [
+    [2, 'retry', 2], [3, 'pending', 3], [4, 'processing', 4],
+    [5, 'recognized', 5], [6, 'removed', 6], [7, 'recognized', 4], [8, 'confirming', 1],
+  ]) {
+    await repository.update({ jellyfinItemId: id(number) }, { status, createdAt: createdAt(day) });
+  }
+  const total = await repository.countBy({ jellyfinLibraryId: movieLibraryId });
+  const recordIds = response => response.data.items.map(row => row.jellyfinItemId);
+  const firstPage = await api(recordsPath + '?limit=4');
+  assert.equal(firstPage.data.total, total);
+  assert.deepEqual(recordIds(firstPage), [4, 3, 2, 8].map(id));
+  assert.deepEqual(recordIds(await api(recordsPath + '?offset=4&limit=2')), [5, 7].map(id));
+  assert.deepEqual(recordIds(await api(recordsPath + '?offset=' + (total - 2) + '&limit=2')), [6, 55].map(id));
+  assert.deepEqual(recordIds(await api(recordsPath + '?status=recognized&limit=2')), [5, 7].map(id));
+  for (const number of [2, 3, 4]) {
+    await repository.update({ jellyfinItemId: id(number) }, { status: 'recognized' });
+  }
+
+  const firstBilingualId = 60;
+  const fixtureDate = '2026-12-12T12:00:00Z';
+  const bilingualItems = [...bilingualTitles.keys()].map((title, index) => ({
+    ...item(firstBilingualId + index, fixtureDate), Path: `/movies/Bilingual/${title}.mkv`,
+  }));
+  items.unshift(...bilingualItems);
+  failingSubmit = id(64);
+  assert.equal((await api(path, 'POST')).code, 200);
+  const bilingualTask = await done();
+  assert.deepEqual([bilingualTask.registered, bilingualTask.recognized, bilingualTask.retry], [7, 0, 3]);
+  const searched = number => searches.filter(([itemId]) => itemId === id(number)).map(([, name, year]) => [name, year]);
+  assert.deepEqual(searched(60), [['海边影院', 2024]]);
+  assert.deepEqual(searched(61), [['午夜剧场', 2024], ['Midnight Theater', 2024]]);
+  assert.deepEqual(searched(62), [['雾中桥', 2024], ['Bridge in the Fog', 2024]]);
+  assert.deepEqual(searched(63), [['远山', 2024], ['Distant Hills', 2024]]);
+  assert.deepEqual(searched(64), [['归途', 2024]]);
+  assert.deepEqual(searched(2), [[originalMovie, 1987]]);
+  for (const [number, expectedName] of [[60, '海边影院'], [61, 'Midnight Theater'], [62, 'Bridge in the Fog']]) {
+    const record = await repository.findOneBy({ jellyfinItemId: id(number) });
+    assert.equal(record.status, 'confirming');
+    assert.equal(record.parsedName, expectedName);
+    assert.equal(applies.filter(itemId => itemId === id(number)).length, 1);
+  }
+  const unmatched = await repository.findOneBy({ jellyfinItemId: id(63) });
+  assert.equal(unmatched.status, 'retry');
+  assert.match(unmatched.message, /中文.*英文/u);
+  assert.ok(!applies.includes(id(63)));
+  const submissionFailure = await waitForRecord(64, row => row.status === 'retry');
+  assert.equal(submissionFailure.status, 'retry');
+  assert.match(submissionFailure.message, /403/);
+
+  const ttl = 30 * 24 * 60 * 60;
+  const cachedNameKey = titleCacheKey('远山 Distant Hills');
+  const emptyNameKey = titleCacheKey('2160p.WEB-DL.H265');
+  assert.deepEqual(JSON.parse(await redis.get(cachedNameKey)), { nameZh: '远山', nameEn: 'Distant Hills', year: 2024 });
+  const remaining = await redis.evaluate("return redis.call('TTL', KEYS[1])", [cachedNameKey]);
+  assert.ok(remaining > ttl - 10 && remaining <= ttl);
+  assert.equal(await redis.get(emptyNameKey), null);
+  assert.equal(await redis.get(titleCacheKey('Uncached Movie')), null);
+  await redis.evaluate("return redis.call('EXPIRE', KEYS[1], 3600)", [cachedNameKey]);
+  await redis.evaluate("return redis.call('EXPIRE', KEYS[1], 0)", [titleCacheKey('归途 Way Home')]);
+  await repository.update([id(63), id(64), id(65), id(66)], { lastAttemptAt: new Date(Date.now() - dayMs) });
+  parses.length = 0;
+  searches.length = 0;
+  failTitleRequest = false;
+  failingSubmit = undefined;
+  assert.equal((await api(path, 'POST')).code, 200);
+  const cachedRetry = await done();
+  assert.deepEqual([cachedRetry.recognized, cachedRetry.retry], [0, 2]);
+  assert.deepEqual(parses, ['归途 Way Home', '2160p.WEB-DL.H265', 'Uncached Movie']);
+  assert.deepEqual(searched(63), [['远山', 2024], ['Distant Hills', 2024]]);
+  assert.equal(await redis.get(emptyNameKey), null);
+  const remainingAfterRetry = await redis.evaluate("return redis.call('TTL', KEYS[1])", [cachedNameKey]);
+  assert.ok(remainingAfterRetry > 3590 && remainingAfterRetry <= 3600);
+
+  const movedMovie = { ...item(67, '2026-12-12T12:01:00Z'), Path: '/movies/Another Folder/远山 Distant Hills.mp4' };
+  items.unshift(movedMovie);
+  parses.length = 0;
+  assert.equal((await api(path, 'POST')).code, 200);
+  const movedCheck = await done();
+  assert.deepEqual([movedCheck.registered, movedCheck.retry], [1, 1]);
+  assert.deepEqual(parses, []);
+  assert.deepEqual(searched(67), [['远山', 2024], ['Distant Hills', 2024]]);
+
+  const matcher = app.get(MediaRecognitionMatcherService);
+  await matcher.parse('远山 Distant Hills', 'series');
+  assert.deepEqual(parses, ['远山 Distant Hills']);
+
+  const identifyPath = number => `libraries/${movieLibraryId}/records/${id(number)}/identify`;
+  const path63 = identifyPath(63);
+  assert.equal((await api(path63, 'GET', userToken)).code, 1403);
+  const fields = await api(path63);
+  assert.equal(fields.code, 200);
+  assert.deepEqual(fields.data, { name: '远山', nameEn: 'Distant Hills', year: 2024 });
+  assert.equal((await api(path63 + '/search', 'POST', adminToken, { name: '', year: null })).code, 1400);
+  assert.deepEqual((await api(path63 + '/search', 'POST', adminToken, { name: '远山', year: null })).data.items, []);
+  const searchedCandidates = await api(path63 + '/search', 'POST', adminToken, { name: '手动搜索', year: 2024 });
+  assert.equal(searchedCandidates.code, 200);
+  const { searchId, items: candidates } = searchedCandidates.data;
+  const searchKey = `media-recognition:manual:${movieLibraryId}:${id(63)}:${searchId}`;
+  redisKeys.push(searchKey);
+  assert.deepEqual(candidates.map(candidate => [candidate.name, candidate.year, candidate.providerIds.Tmdb, candidate.posterUrl]), [
+    ['旧版候选', 1986, '111', null], ['正确候选', 2024, '222', 'https://image.tmdb.org/t/p/original/poster-222.jpg'],
+  ]);
+  assert.ok(candidates.every(candidate => !('raw' in candidate)));
+  const confirmBody = { searchId, candidateIndex: 1 };
+  assert.equal((await api(path63 + '/confirm', 'POST', adminToken, { ...confirmBody, candidateIndex: 2 })).code, 1400);
+  assert.equal((await api(identifyPath(67) + '/confirm', 'POST', adminToken, confirmBody)).code, 1409);
+  const libraryLockKey = 'media-recognition:lock:' + movieLibraryId;
+  await redis.set(libraryLockKey, 'background-check', 60);
+  assert.equal((await api(path63 + '/confirm', 'POST', adminToken, confirmBody)).code, 1409);
+  assert.ok(!applies.includes(id(63)));
+  await redis.delete(libraryLockKey);
+  const manual = await api(path63 + '/confirm', 'POST', adminToken, confirmBody);
+  assert.equal(manual.code, 200);
+  assert.equal(manual.data.status, 'processing');
+  assert.equal((await repository.findOneBy({ jellyfinItemId: id(63) })).status, 'processing');
+  assert.ok(!applies.includes(id(63)));
+  assert.equal((await api(path63 + '/confirm', 'POST', adminToken, confirmBody)).code, 1409);
+  redisKeys.push(completionJobsKey, completionDueKey, manualDueKey, completionHistoryKey);
+  let automaticRequests = 0;
+  const queue = new MediaRecognitionCompletionService(redis, app.get(DatabaseService), { connect: async () => {
+    automaticRequests++;
+    return { torrents: async () => [] };
+  } }, app.get(JellyfinService), recognition);
+  const automaticHash = '9'.repeat(40);
+  await redis.evaluate(scheduleMediaCompletion, [completionJobsKey, completionDueKey], [
+    automaticHash, JSON.stringify({ id: randomUUID(), torrentHash: automaticHash, receivedAt: Date.now(), attempts: 0 }), '0',
+  ]);
+  assert.equal(await redis.evaluate("return redis.call('HLEN', KEYS[1])", [completionJobsKey]), 2);
+  let entered;
+  let release;
+  const applying = new Promise(resolve => { entered = resolve; });
+  const heldApply = new Promise(resolve => { release = resolve; });
+  waitForApply = number => {
+    assert.equal(number, id(63));
+    entered();
+    return heldApply;
+  };
+  const manualWorkerStartedAt = Date.now();
+  const worker = queue.runOnce();
+  try {
+    assert.equal(await worker, true);
+    await applying;
+    assert.equal(automaticRequests, 0);
+    assert.equal((await repository.findOneBy({ jellyfinItemId: id(63) })).status, 'confirming');
+    assert.deepEqual((await queue.recent()).items, []);
+    assert.equal(await queue.runOnce(), true);
+    assert.equal(automaticRequests, 1);
+  } finally {
+    release();
+    await worker;
+    waitForApply = undefined;
+  }
+  const manuallyRecognized = await repository.findOneBy({ jellyfinItemId: id(63) });
+  assert.equal(manuallyRecognized.status, 'confirming');
+  assert.ok(manuallyRecognized.lastAttemptAt.getTime() >= manualWorkerStartedAt);
+  assert.equal(manuallyRecognized.recognizedAt, null);
+  assert.equal(manuallyRecognized.matchMethod, 'manual');
+  assert.equal(manuallyRecognized.selectedCandidate.providerIds.Tmdb, '222');
+  assert.equal(manuallyRecognized.parsedName, '手动搜索');
+  assert.equal(manuallyRecognized.lastTaskId, cachedRetry.id);
+  assert.equal((await api(path63 + '/confirm', 'POST', adminToken, confirmBody)).code, 1409);
+  assert.equal(applies.filter(itemId => itemId === id(63)).length, 1);
+
+  const path67 = identifyPath(67);
+  const anotherSearch = (await api(path67 + '/search', 'POST', adminToken, { name: '手动搜索', year: 2024 })).data;
+  const anotherKey = `media-recognition:manual:${movieLibraryId}:${id(67)}:${anotherSearch.searchId}`;
+  redisKeys.push(anotherKey);
+  await redis.delete(anotherKey);
+  assert.equal((await api(path67 + '/confirm', 'POST', adminToken, { searchId: anotherSearch.searchId, candidateIndex: 0 })).code, 1409);
+  const freshSearch = (await api(path67 + '/search', 'POST', adminToken, { name: '手动搜索', year: 2024 })).data;
+  redisKeys.push(`media-recognition:manual:${movieLibraryId}:${id(67)}:${freshSearch.searchId}`);
+  failingSubmit = id(67);
+  const failedConfirmation = await api(path67 + '/confirm', 'POST', adminToken, { searchId: freshSearch.searchId, candidateIndex: 0 });
+  assert.equal(failedConfirmation.code, 200);
+  assert.equal(failedConfirmation.data.status, 'processing');
+  await queue.runOnce();
+  const stillRetry = await waitForRecord(67, row => row.status === 'retry');
+  assert.equal(stillRetry.status, 'retry');
+  assert.match(stillRetry.message, /403/);
+
+  const lostSearch = (await api(path67 + '/search', 'POST', adminToken, { name: '手动搜索', year: 2024 })).data;
+  assert.equal((await api(path67 + '/confirm', 'POST', adminToken, { searchId: lostSearch.searchId, candidateIndex: 0 })).data.status, 'processing');
+  await redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [completionJobsKey], [manualRecognitionMember(movieLibraryId, id(67))]);
+  assert.equal((await api(path, 'POST')).code, 200);
+  await done();
+  const recoveredManual = await repository.findOneBy({ jellyfinItemId: id(67) });
+  assert.equal(recoveredManual.status, 'retry');
+  assert.match(recoveredManual.message, /手动.*重新/);
+  assert.equal(applies.filter(itemId => itemId === id(67)).length, 1);
+  await queue.runOnce();
+
+  const submittedRecently = new Date(Date.now() - 10 * 60_000);
+  const submittedBeforeDeadline = new Date(Date.now() - 25 * 60_000);
+  const expectedCandidate = { name: '正确候选', year: 2024, providerIds: { Tmdb: '222', Imdb: 'tt222' } };
+  const cases = [
+    [10, submittedBeforeDeadline, { TMDB: '222', Imdb: 'tt222' }],
+    [11, submittedRecently, { Tmdb: 'different' }],
+    [12, submittedBeforeDeadline, { Tmdb: '222', Imdb: 'ttOther' }],
+    [13, submittedBeforeDeadline, { Tvdb: '777' }],
+    [14, submittedRecently, { Tmdb: '222' }],
+  ];
+  for (const [number, lastAttemptAt, providerIds] of cases) {
+    confirmationProviderIds.set(id(number), providerIds);
+    await repository.update({ jellyfinItemId: id(number) }, {
+      status: 'confirming', lastAttemptAt, selectedCandidate: expectedCandidate, recognizedAt: null,
+    });
+  }
+  const countsBeforeConfirmation = [parses.length, searches.length, applies.length];
+  await api(path, 'POST');
+  const confirmedCheck = await done();
+  assert.deepEqual([confirmedCheck.recognized, confirmedCheck.retry], [2, 2]);
+  assert.deepEqual([parses.length, searches.length, applies.length], countsBeforeConfirmation);
+  for (const [number, status] of [[10, 'recognized'], [11, 'confirming'], [12, 'retry'], [13, 'retry'], [14, 'recognized']]) {
+    const row = await repository.findOneBy({ jellyfinItemId: id(number) });
+    assert.equal(row.status, status);
+    if (status === 'recognized') {
+      assert.ok(row.recognizedAt.getTime() > row.lastAttemptAt.getTime());
+      assert.equal(row.lastTaskId, confirmedCheck.id);
+    } else {
+      assert.equal(row.recognizedAt, null);
+      if (status === 'retry') assert.match(row.message, /未匹配/);
+    }
+  }
+  assert.ok(confirmationLookups.some(ids => [10, 11, 12, 13, 14].every(number => ids.includes(id(number)))));
+
+  await repository.update({ jellyfinItemId: seriesItem.Id }, { lastAttemptAt: submittedBeforeDeadline });
+  failConfirmationRead = true;
+  try {
+    const seriesLibrary = (await api('libraries')).data.items.find(entry => entry.id === seriesLibraryId);
+    const unavailable = await recognition.checkCompleted(seriesLibrary, client, { ...completedJob, id: randomUUID() },
+      [{ id: seriesItem.Id, addedAt: seriesItem.DateCreated, path: seriesItem.Path }]);
+    assert.equal(unavailable.status, 'completed');
+    assert.equal(unavailable.retry, 1);
+    const row = await repository.findOneBy({ jellyfinItemId: seriesItem.Id });
+    assert.equal(row.status, 'retry');
+    assert.match(row.message, /暂无法读取/);
+  } finally {
+    failConfirmationRead = false;
+  }
+
+  confirmationProviderIds.set(id(11), { Tmdb: '222' });
+  const nextCompletion = await recognition.checkCompleted(library, client, { ...completedJob, id: randomUUID() },
+    [{ id: id(58), addedAt: older.DateCreated, path: older.Path }]);
+  assert.equal(nextCompletion.recognized, 1);
+  assert.equal((await repository.findOneBy({ jellyfinItemId: id(11) })).status, 'recognized');
+
+  // An older submission can finish after timeout. Reuse it before either automatic or manual submission.
+  confirmationProviderIds.set(id(13), { Tmdb: '222', Imdb: 'tt222' });
+  await repository.update({ jellyfinItemId: id(13) }, { lastAttemptAt: new Date(Date.now() - dayMs) });
+  await api(path, 'POST');
+  assert.equal((await done()).recognized, 1);
+  assert.equal((await repository.findOneBy({ jellyfinItemId: id(13) })).status, 'recognized');
+
+  confirmationProviderIds.set(id(12), { Tmdb: '222', Imdb: 'tt222' });
+  const path12 = identifyPath(12);
+  const manualRetry = (await api(path12 + '/search', 'POST', adminToken, { name: '手动搜索', year: 2024 })).data;
+  assert.equal((await api(path12 + '/confirm', 'POST', adminToken, { searchId: manualRetry.searchId, candidateIndex: 1 })).code, 200);
+  assert.equal(await queue.runOnce(), true);
+  assert.equal((await repository.findOneBy({ jellyfinItemId: id(12) })).status, 'recognized');
+  assert.deepEqual([parses.length, applies.length], [countsBeforeConfirmation[0], countsBeforeConfirmation[2]]);
+
+  const laterSeasonFixtures = [
+    [101, '碰撞搜查线.Crash.S02.2026', { nameZh: '碰撞搜查线', nameEn: 'Crash', seasonNumber: '01' }, 'title'],
+    [102, 'Crash.S02.2024', { nameZh: null, nameEn: 'Crash' }, null],
+    [103, '冒险之旅.Adventure.S02.2026', { nameZh: '冒险之旅', nameEn: 'Adventure' }, 'title'],
+    [104, '你好，星期六2026.H!6.S05.2022', { nameZh: '你好，星期六', nameEn: 'Hello Saturday' }, 'title'],
+    [105, 'First Season S01', { nameZh: null, nameEn: 'First Season', seasonNumber: '05' }, 'exact'],
+    [106, 'Initial.D.Fifth.Stage.2012.1080p.BluRay.DTS.x265-10bit-HDS',
+      { nameZh: '头文字D', nameEn: 'Initial D', seasonNumber: '05' }, 'title'],
+    [107, 'Conflicting Season S01-S02', { nameZh: null, nameEn: 'Conflicting Season', seasonNumber: '02' }, 'exact'],
+    [108, 'Unknown Season Show', { nameZh: null, nameEn: 'Unknown Season Show' }, 'exact'],
+  ];
+  for (const [number, source, names] of laterSeasonFixtures) {
+    bilingualTitles.set(source, names);
+    series.unshift({ Id: id(number), DateCreated: '2026-12-13T00:00:00.0000000Z', Path: '/shows/' + source });
+  }
+  await api(seriesPath, 'POST');
+  assert.equal((await done(seriesPath)).status, 'completed');
+  for (const [number, , , method] of laterSeasonFixtures) {
+    const row = await repository.findOneBy({ jellyfinItemId: id(number) });
+    assert.equal(row.status, method ? 'confirming' : 'retry');
+    const queries = searches.filter(([itemId]) => itemId === id(number));
+    assert.ok(queries.length);
+    assert.ok(queries.every(([, , , hasYear]) => hasYear === (method === 'exact')));
+    if (method) assert.equal(row.matchMethod, method);
+    else {
+      assert.match(row.message, /多部同名/);
+      assert.ok(!applies.includes(id(number)));
+    }
+  }
+  assert.equal((await repository.findOneBy({ jellyfinItemId: id(103) })).parsedName, 'Adventure');
+  const fifthStage = await repository.findOneBy({ jellyfinItemId: id(106) });
+  assert.equal(fifthStage.parsedYear, 2012);
+  assert.equal(fifthStage.selectedCandidate.year, 1998);
+  assert.equal(parses.filter(source => source === laterSeasonFixtures[5][1]).length, 1);
+});
+
+test('clearRemoved physically deletes only removed records in the target library and respects the library lock', async () => {
+  const libA = 'a'.repeat(32);
+  const libB = 'b'.repeat(32);
+  const rows = [
+    { jellyfinItemId: '1'.repeat(32), jellyfinLibraryId: libA, status: 'removed', createdAt: new Date('2026-12-10T00:00:00Z') },
+    { jellyfinItemId: '2'.repeat(32), jellyfinLibraryId: libA, status: 'removed', createdAt: new Date('2026-12-11T00:00:00Z') },
+    { jellyfinItemId: '3'.repeat(32), jellyfinLibraryId: libA, status: 'recognized', createdAt: new Date('2026-12-12T00:00:00Z') },
+    { jellyfinItemId: '4'.repeat(32), jellyfinLibraryId: libB, status: 'removed', createdAt: new Date('2026-12-13T00:00:00Z') },
+  ];
+  const locks = new Map();
+
+  const repository = {
+    createQueryBuilder: () => {
+      const filters = {};
+      const builder = {
+        where: (_sql, params) => { Object.assign(filters, params); return builder; },
+        andWhere: (_sql, params) => { Object.assign(filters, params); return builder; },
+        orderBy: () => builder,
+        addOrderBy: () => builder,
+        skip: () => builder,
+        take: () => builder,
+        getManyAndCount: async () => {
+          const matched = rows.filter(row => row.jellyfinLibraryId === filters.jellyfinLibraryId
+            && (!filters.status || row.status === filters.status));
+          return [matched, matched.length];
+        },
+      };
+      return builder;
+    },
+    countBy: async criteria => rows.filter(row => row.jellyfinLibraryId === criteria.jellyfinLibraryId && row.status === criteria.status).length,
+    delete: async criteria => {
+      let affected = 0;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        if (rows[i].jellyfinLibraryId === criteria.jellyfinLibraryId && rows[i].status === criteria.status) {
+          rows.splice(i, 1);
+          affected++;
+        }
+      }
+      return { affected };
+    },
+  };
+
+  const redis = {
+    evaluate: async (script, [key], args) => {
+      if (script.includes("'NX'")) {
+        if (locks.has(key)) return null;
+        locks.set(key, args[0]);
+        return 'OK';
+      }
+      if (script.includes("'DEL'")) {
+        if (locks.get(key) === args[0]) { locks.delete(key); return 1; }
+        return 0;
+      }
+      return 0;
+    },
+  };
+
+  const service = new MediaRecognitionService(
+    {},
+    { getRepository: async () => repository },
+    redis,
+    {},
+    {},
+  );
+  const controller = new MediaRecognitionController(service, {});
+
+  assert.throws(() => controller.clearRemoved('not-a-guid'), /无效/);
+
+  const beforeAll = await service.records(libA, 0, 20);
+  assert.equal(beforeAll.total, 3);
+  assert.equal(beforeAll.removedTotal, 2);
+  const beforeRemoved = await service.records(libA, 0, 20, 'removed');
+  assert.equal(beforeRemoved.total, 2);
+  assert.equal(beforeRemoved.removedTotal, 2);
+
+  // 库级识别锁被占用时拒绝清理（1409 冲突）。
+  locks.set('media-recognition:lock:' + libA, 'active-check-task');
+  await assert.rejects(() => controller.clearRemoved(libA), /正在处理识别/);
+  locks.delete('media-recognition:lock:' + libA);
+
+  // 仅物理删除目标库的 removed 记录，不影响同库已识别记录及其他库。
+  assert.deepEqual(await controller.clearRemoved(libA), { deleted: 2 });
+  assert.equal(locks.has('media-recognition:lock:' + libA), false);
+  assert.deepEqual(rows.map(row => [row.jellyfinLibraryId, row.status]), [
+    [libA, 'recognized'],
+    [libB, 'removed'],
+  ]);
+
+  const afterAll = await service.records(libA, 0, 20);
+  assert.equal(afterAll.total, 1);
+  assert.equal(afterAll.removedTotal, 0);
+
+  // 再次清理保持幂等，返回 deleted: 0。
+  assert.deepEqual(await controller.clearRemoved(libA), { deleted: 0 });
+});
+
+test('records search validates keyword, escapes LIKE wildcards, filters across fields, and preserves library removedTotal', async () => {
+  const libA = 'c'.repeat(32);
+  const captured = [];
+  const rows = [
+    {
+      jellyfinItemId: '1'.repeat(32), jellyfinLibraryId: libA, status: 'recognized',
+      sourceName: 'North.Shore.S01.2026', parsedName: '北海岸', selectedCandidate: { name: '北海岸', year: 2026, providerIds: {} },
+    },
+    {
+      jellyfinItemId: '2'.repeat(32), jellyfinLibraryId: libA, status: 'removed',
+      sourceName: '100%_Match\\Demo', parsedName: null, selectedCandidate: null,
+    },
+    {
+      jellyfinItemId: '3'.repeat(32), jellyfinLibraryId: libA, status: 'removed',
+      sourceName: 'Other.Show.S01.2025', parsedName: '其他剧', selectedCandidate: null,
+    },
+  ];
+
+  const repository = {
+    createQueryBuilder: () => {
+      const filters = {};
+      const builder = {
+        where: (_sql, params) => { Object.assign(filters, params); return builder; },
+        andWhere: (sql, params) => {
+          Object.assign(filters, params);
+          if (params?.pattern !== undefined) captured.push({ sql, pattern: params.pattern });
+          return builder;
+        },
+        orderBy: () => builder,
+        addOrderBy: () => builder,
+        skip: () => builder,
+        take: () => builder,
+        getManyAndCount: async () => {
+          let matched = rows.filter(row => row.jellyfinLibraryId === filters.jellyfinLibraryId
+            && (!filters.status || row.status === filters.status));
+          if (filters.pattern) {
+            const raw = filters.pattern.slice(1, -1).replace(/\\([%_\\])/gu, '$1');
+            matched = matched.filter(row =>
+              (row.sourceName ?? '').toLowerCase().includes(raw)
+              || (row.parsedName ?? '').toLowerCase().includes(raw)
+              || JSON.stringify(row.selectedCandidate ?? '').toLowerCase().includes(raw));
+          }
+          return [matched, matched.length];
+        },
+      };
+      return builder;
+    },
+    countBy: async criteria => rows.filter(row => row.jellyfinLibraryId === criteria.jellyfinLibraryId && row.status === criteria.status).length,
+  };
+
+  const service = new MediaRecognitionService({}, { getRepository: async () => repository }, {}, {}, {});
+  const controller = new MediaRecognitionController(service, {});
+
+  assert.throws(() => controller.records(libA, 0, 20, undefined, 'a'.repeat(201)), /200/);
+  assert.throws(() => controller.records(libA, 0, 20, undefined, 123), /无效/);
+
+  const wild = await controller.records(libA, 0, 20, 'removed', '  100%_Match\\  ');
+  assert.equal(wild.total, 1);
+  // 即使按关键词筛出 1 条 removed，removedTotal 仍反映当前库全部已移除记录总数（2 条）。
+  assert.equal(wild.removedTotal, 2);
+  assert.equal(captured.at(-1).pattern, '%100\\%\\_match\\\\%');
+  assert.match(captured.at(-1).sql, /ESCAPE/);
+
+  const zhHit = await controller.records(libA, 0, 20, undefined, '北海岸');
+  assert.equal(zhHit.total, 1);
+  assert.equal(zhHit.items[0].jellyfinItemId, '1'.repeat(32));
+  assert.equal(zhHit.removedTotal, 2);
+});

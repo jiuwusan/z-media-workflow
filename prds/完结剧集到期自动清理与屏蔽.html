@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>完结剧集到期自动清理与屏蔽需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --tint: #f0f9ff;
+      --subtle: #f8fafc;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fb;
+      font: 15px/1.72 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    .document { max-width: 1000px; margin: 28px auto; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+    header { padding: 34px 44px 28px; background: var(--tint); border-top: 5px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .88rem; }
+    h1 { margin: .45rem 0 .5rem; font-size: clamp(1.75rem, 3.6vw, 2.3rem); line-height: 1.25; letter-spacing: -.02em; }
+    nav { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; padding: 14px 44px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    nav a { color: var(--accent-dark); text-decoration: none; font-weight: 500; }
+    nav a:hover { text-decoration: underline; }
+    main { padding: 0 44px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.28rem; margin: 0 0 .65rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
+    h3 { font-size: 1.04rem; margin: 1.25rem 0 .45rem; }
+    p, ul, ol { margin: .5rem 0 .85rem; }
+    ul, ol { padding-inline-start: 1.45rem; }
+    li + li { margin-top: .32rem; }
+    code { padding: 1px 5px; border-radius: 5px; background: var(--tint); color: var(--accent-dark); font-size: .9em; }
+    .note { margin: 1rem 0; padding: .7rem .95rem; background: var(--tint); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; }
+    .table-wrap { overflow-x: auto; margin: .8rem 0 1.1rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .6rem .75rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--subtle); color: var(--muted); font-weight: 600; }
+    tbody th { font-weight: 600; white-space: nowrap; }
+    .mock { margin: 1rem 0 1.25rem; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #f4f7fb; font-size: .85rem; }
+    .mock-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #fff; border-bottom: 1px solid var(--line); }
+    .mock-body { padding: 14px; display: grid; gap: 12px; }
+    .mock-panel { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 10px; }
+    .mock-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .pill-blue { background: #e0f2fe; color: #0369a1; }
+    .pill-green { background: #ecfdf5; color: #047857; }
+    .pill-amber { background: #fffbeb; color: #b45309; }
+    .pill-red { background: #fef2f2; color: #b91c1c; }
+    .pill-gray { background: #f1f5f9; color: #475569; }
+    .btn { display: inline-block; padding: 3px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; font-size: 12px; white-space: nowrap; }
+    .btn-primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+    .btn-danger { border-color: #fecaca; color: #b91c1c; background: #fff; }
+    .ops { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+    .mock figcaption { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); background: #fff; }
+    @media (max-width: 640px) {
+      .document { margin: 0; border-radius: 0; border: 0; }
+      header, nav, main { padding-inline: 18px; }
+      tbody th { white-space: normal; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-16</p>
+      <h1>完结剧集到期自动清理与剧季屏蔽</h1>
+      <p>面向「RSS 下载」模块补充两项生命周期管理能力：一是剧集完结后按配置保留天数（默认 60 天）自动删除 qBittorrent 任务及本地文件、搜索并删除 Jellyfin 对应媒体（彻底移除 0 集空壳）并保留完结防重下标记，同时支持单剧「永久保留」；二是支持在下载记录列表中一键「屏蔽」剧季，删除其关联分集/全集任务、本地文件、下载记录与 Jellyfin 对应媒体，并按「名称（中/英文满足其一）+ 季号交集 + 年份」禁止再次入库，支持按需取消屏蔽。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#scope">范围与权限</a>
+      <a href="#rules">业务规则与安全核对</a>
+      <a href="#data-model">数据模型与迁移</a>
+      <a href="#api">接口设计</a>
+      <a href="#design">页面设计</a>
+      <a href="#steps">交付步骤</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="scope">
+        <h2>范围与权限</h2>
+        <p>两项能力均作为「RSS 下载」模块的扩展能力落地在 <code>/admin/rss-download</code>，不新增独立菜单项或额外页签。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">角色</th><th scope="col">自动清理配置（开关与天数）</th><th scope="col">永久保留切换 / 剧季屏蔽与取消屏蔽</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">管理员</th><td>允许（在「RSS 下载 → 配置」维护）</td><td>允许（在「RSS 下载 → 下载记录」行内维护）</td></tr>
+              <tr><th scope="row">普通用户</th><td>无权限（接口返回 <code>1403</code>）</td><td>无权限（接口返回 <code>1403</code>）</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="rules">
+        <h2>业务规则与安全核对</h2>
+
+        <h3>1. 完结剧集到期自动清理</h3>
+        <ol>
+          <li><strong>独立总开关、保留天数与每日检查时刻</strong>：在 <code>RssDownloadSettings</code> 中新增 <code>retentionCleanupEnabled</code>（默认 <code>false</code>）、<code>retentionDays</code>（默认 <code>60</code>，允许 <code>1–3650</code> 的整数）与 <code>retentionCheckTime</code>（默认 <code>03:00</code>，北京时间 <code>HH:mm</code> 格式）。总开关关闭时，后台不执行任何到期自动删除操作；开启后每天在配置的时刻执行一次巡检。</li>
+          <li><strong>完结计时起点</strong>：沿用现有 <code>rss_media.isEnded = true</code> 与 <code>rss_media.endedAt</code>（最早全集下载记录的创建时间）。预计清理时间为 <code>endedAt + retentionDays × 24h</code>。</li>
+          <li><strong>不依赖 qBittorrent 种子状态</strong>：到达预计清理时间（<code>endedAt + retentionDays × 24h</code>）后，不再核对全集在数据库或 qBittorrent 中是否处于完成/做种态，也不因 qBittorrent 任务已被手动移除而跳过；qBittorrent 中若仍存在关联任务且通过归属与路径隔离核对则顺带删除任务及文件，不存在则直接跳过，随后统一执行 Jellyfin 媒体搜索与删除。</li>
+          <li><strong>例外跳过</strong>：<code>status !== 'active'</code>（即 <code>keep_forever</code> 永久保留、<code>blocked</code> 已屏蔽或 <code>cleaned</code> 已删除）的剧季均跳过到期自动清理。</li>
+          <li><strong>清理后防重下</strong>：所有关联任务删除确认后，将 <code>rss_media.status</code> 更新为 <code>'cleaned'</code>、<code>statusUpdatedAt = now</code>，保留 <code>rss_media</code> 记录及 <code>isEnded = true</code>，确保后续 RSS 扫描匹配到同剧历史文章时继续跳过，不会重新下载。</li>
+        </ol>
+
+        <h3>2. 剧季屏蔽与禁止再入库</h3>
+        <ol>
+          <li><strong>一键屏蔽与关联清理</strong>：管理员在「下载记录」表格中对已有剧季点击「屏蔽」（需二次确认），不受自动清理总开关限制：
+            <ul>
+              <li>在 <code>rssDownloadQueueLock</code> 内检查该剧季关联的全部 <code>rss_downloads</code> 记录（含<strong>分集</strong>与<strong>全集</strong>）。</li>
+              <li>若存在 <code>status = 'submitting'</code> 且尚未回传 <code>torrentHash</code> 的记录，先按临时标签 <code>temporaryRssTag(row)</code> 回查 qBittorrent；若找到唯一任务则纳入清理核对，若仍未确认落地则返回 <code>1409</code>（提示「该剧季有任务正在提交中，请稍后重试」），防止屏蔽后上游回调再次拉起任务。</li>
+              <li>立即将 <code>rss_media</code> 标记为 <code>status = 'blocked'</code>、<code>statusUpdatedAt = now</code>，第一时间阻断后续新文章入库。</li>
+              <li>对所有待处理/无哈希/上游已不存在的下载记录：清理 Redis 队列与替换缓存，并删除对应 <code>rss_downloads</code> 记录。</li>
+              <li>对在 qBittorrent 中存在的关联任务：逐一执行防误删安全核对（见第 3 节），通过核对的任务调用 <code>qb.deleteTorrentWithFiles(hash)</code> 删除任务及本地文件，确认移除后删除对应 <code>rss_downloads</code> 记录并清理缓存。</li>
+              <li>全部关联记录清理完毕后（包括原记录已无种子或 qBittorrent 任务已被手动移除的场景），重置 <code>isEnded = false</code>、<code>endedAt = null</code>，并统一执行 <strong>Jellyfin 媒体搜索与删除</strong>（见第 3 节，彻底清除 0 集空壳并同步标记 <code>media_recognition_records</code> 为 <code>removed</code>；失败或未唯一命中时自动降级刷新媒体库）。</li>
+              <li>若个别任务因安全核对未通过（如路径与其他无关种子重叠）或 qBittorrent 暂不可用而未能删除，<strong>不执行误删</strong>，保留该条 <code>rss_downloads</code> 记录并将具体原因写入 <code>rss_media.cleanupNote</code>；管理员核查后可再次点击「重试清理」（复用同一屏蔽清理接口，保持幂等）。</li>
+            </ul>
+          </li>
+          <li><strong>禁止再入库判定规则</strong>：对新候选媒体分析结果 <code>analysis</code>，只要数据库中存在任意 <code>status = 'blocked'</code> 的 <code>rss_media</code> 同时满足以下三项条件，即判定为<strong>已屏蔽、禁止再入库</strong>：
+            <ul>
+              <li><strong>名称（满足其一）</strong>：英文名非空且忽略大小写与首尾空白相等（<code>blocked.name.toLowerCase() === analysis.name.toLowerCase()</code>），<strong>或</strong>中文名非空且去除首尾空白相等（<code>blocked.nameZh === analysis.nameZh</code>）；即使同一作品出现不同中文译名，只要英文名一致同样命中。</li>
+              <li><strong>季号相交</strong>：<code>seasonsOverlap(blocked.seasonNumber, analysis.seasonNumber)</code>（兼容单季与多季合集，例如屏蔽 <code>01,02</code> 后 <code>01</code>、<code>02</code>、<code>01,02</code> 均被拦截）。</li>
+              <li><strong>年份兼容</strong>：当重叠季号包含 <code>01</code>（或 <code>00</code>）且双方均有发行年份时必须相等（<code>blocked.releaseYear === analysis.releaseYear</code>）；<strong>任一方年份为空（<code>null</code>）</strong>或<strong>重叠季号全部大于 <code>01</code></strong>（如 <code>S02</code>、<code>S08</code>，不同压制组可能分别标注首播年与本季播出年）时忽略年份差异直接视为命中。</li>
+            </ul>
+          </li>
+          <li><strong>覆盖的全部入库入口</strong>：
+            <ul>
+              <li><strong>RSS 自动扫描与判定预览（<code>planRssDownloads</code>）</strong>：在 <code>resolveRssMedia</code> 之前优先校验已屏蔽规则，命中则返回 <code>status: 'blocked'</code>、<code>reason: '媒体已屏蔽，禁止再入库'</code>，不新建媒体、不入队。</li>
+              <li><strong>qBittorrent 手动任务回调导入（<code>importManual</code>）</strong>：入库事务内校验已屏蔽规则，命中时拒绝写入 <code>rss_media</code> / <code>rss_downloads</code>，在待导入列表标记「媒体已屏蔽，禁止入库」。</li>
+              <li><strong>下载队列执行兜底（<code>RssDownloadQueueService</code>）</strong>：领取队列任务时若发现所属 <code>media.status === 'blocked'</code>，直接标记 <code>skipped</code> 并退出，不再向 qBittorrent 提交。</li>
+            </ul>
+          </li>
+          <li><strong>取消屏蔽</strong>：管理员可对已屏蔽剧季点击「取消屏蔽」，将 <code>status</code> 恢复为 <code>'active'</code>、<code>statusUpdatedAt = null</code>、<code>cleanupNote = null</code>（若因残留记录仍存在全集则按现有记录重算 <code>isEnded</code> / <code>endedAt</code>，否则保持未完结）。取消屏蔽后，后续新出现的 RSS 分集/全集及手动导入可重新入库。</li>
+        </ol>
+
+        <h3>3. 共用防误删核对与 Jellyfin 媒体删除</h3>
+        <ol>
+          <li><strong>并发互斥与每日定时调度</strong>：到期自动清理（<code>RssMediaRetentionService</code>，每天按配置的北京时间 <code>retentionCheckTime</code> 默认 <code>03:00</code> 触发一次）与屏蔽操作均复用现有 MariaDB 咨询锁 <code>rssDownloadQueueLock</code>，与下载队列、整季替换、回调同步串行执行。保存配置后立即重新排程。</li>
+          <li><strong>归属与路径隔离核对</strong>：待删除的每个 qBittorrent 任务均须满足：
+            <ul>
+              <li><code>torrentHash</code> 在 <code>rss_downloads</code> 中唯一归属本条记录；</li>
+              <li>通过 <code>ownsRssTorrent(record, task)</code> 确认任务确由本系统管理；</li>
+              <li>通过 <code>hasOwnContentPath(task.contentPath, task.savePath)</code> 确认任务拥有独立内容路径；</li>
+              <li>任务内容路径及选中文件路径不与 qBittorrent 中任何<strong>非本次待删剧季</strong>的其他任务（排除本批同剧季待删哈希）的保存/内容/临时目录重叠（复用 <code>storageOverlaps</code>）。</li>
+            </ul>
+          </li>
+          <li><strong>Jellyfin 精准删除与降级刷新</strong>：因 qBittorrent 与 Jellyfin 共享同一套 Docker 映射目录，仅靠 <code>refreshLibrary</code> 会因目录残留 <code>tvshow.nfo</code>、海报图或空文件夹而留下 0 集空壳剧集。清理与屏蔽在确认 qBittorrent 任务与视频文件全部移除后，结合新版逗号分隔 <code>season_number</code> 统一执行以下 Jellyfin 删除逻辑：
+            <ul>
+              <li><strong>关键词搜索与全库路径兜底</strong>：优先调用 Jellyfin 搜索接口 <code>GET /Items?Recursive=true&amp;IncludeItemTypes=Series&amp;SearchTerm=...&amp;Fields=Path</code>，依次尝试 <code>rss_media.nameZh</code>、去掉冒号副标题与尾部季号/年份/「特别篇」后的基础中文名（如 <code>飞常日志2</code> → <code>飞常日志</code>、<code>花儿与少年2026</code> → <code>花儿与少年</code>）及 <code>rss_media.name</code>，命中即止。因 Jellyfin <code>SearchTerm</code> 仅检索刮削后的 <code>Name</code> / <code>OriginalTitle</code>、不检索磁盘路径，若搜索结果按下方规则未匹配且无歧义冲突，则自动分页读取剧集媒体库的全部 <code>Series</code> 列表（<code>listSeries</code>），复用同一套路径核对规则兜底匹配（解决简繁体、TMDB 译名与外语原名差异）。</li>
+              <li><strong>基础安全前置校验与两层年份策略</strong>：候选 <code>Series.Path</code> 必须严格位于某剧集媒体库根目录之下（<code>hasOwnContentPath</code>，不硬编码具体文件夹名，严禁删除库根目录），并匹配作品名称（路径包含 <code>nameZh</code>、基础中文名，或归一化空格/<code>.</code>/<code>_</code>/<code>-</code>/<code>:</code>/<code>：</code> 后忽略大小写带词边界包含 <code>name</code>）：
+                <ul>
+                  <li><strong>第一层（严格年份优先）</strong>：当 <code>rss_media.releaseYear</code> 非空时，优先筛出路径包含带数字边界 4 位发行年份的候选，并依次按下方分支 A / 分支 B 执行匹配；命中即止，绝不触发放宽。</li>
+                  <li><strong>第二层（后续季仅分支 A 放宽年份）</strong>：仅当目标季号<strong>全部大于 <code>01</code></strong>（如 <code>["02"]</code>、<code>["02", "03"]</code>，不含 <code>01</code>）且第一层 0 命中时，允许在路径明确带季号（分支 A）的候选中放宽年份校验，按「名称 + 季号集合完全一致」匹配；若命中多条记录，须确保提取出的独立年份不超过 1 个，出现跨年代多组不同年份（如同时命中 <code>2008</code> 与 <code>2024</code>）则跳过删除并降级刷新。分支 B（路径不带季号）及含 <code>01</code> 的记录始终不放宽年份；含 <code>01</code> 且缺少发行年份时直接跳过自动删除。</li>
+                </ul>
+              </li>
+              <li><strong>季号核对（兼容单季、多季合集与合目录子季）</strong>：从路径提取全部季号标记与区间为升序两位串数组（如 <code>S01</code> → <code>["01"]</code>，<code>S01-S02</code> / <code>Season 1-2</code> / <code>全2季</code> → <code>["01", "02"]</code>）：
+                <ul>
+                  <li><strong>路径含季号（常见 PT 独立目录，允许多条精确命中一并删除）</strong>：要求路径提取出的季号集合与 <code>rss_media.seasonNumber</code> 解析出的目标季集合<strong>完全一致</strong>（例如删单季 <code>01</code> 时绝不误删 <code>S01-S02</code> 目录；删多季 <code>01,02</code> 时精准命中 <code>S01-S02</code>）。同一剧季在分集/全集目录或多压制组存在多条精确命中时，对全部精确命中的 <code>Series</code> 依次调用 <code>DELETE /Items/{seriesId}</code> 删除。</li>
+                  <li><strong>路径不含季号（合目录子季兜底，须唯一命中）</strong>：若上述路径含季号未命中，且满足「名称 + 年份」且路径未标注其他季号的 <code>Series</code> 恰好<strong>唯一命中 1 条</strong>，则查询该 <code>Series</code> 下的全部子 <code>Season</code>：若全部子季均属于目标季集合（或已无子季），直接调用 <code>DELETE /Items/{seriesId}</code>；若还存在非目标季（如保留 S02、仅删 S01），仅对属于目标季且拥有独立季目录（<code>hasOwnContentPath(season.path, series.path)</code>）的 <code>Season</code> 调用 <code>DELETE /Items/{seasonId}</code>，随后 <code>refreshLibrary(library.id)</code>。</li>
+                </ul>
+              </li>
+              <li><strong>执行删除与识别记录联动</strong>：<code>DELETE /Items/{itemId}</code> 超时设为 <code>60s</code>（前端 <code>/api</code> 代理超时 <code>120s</code>），返回 <code>204</code> 或 <code>404</code> 均视为已删除；若发生请求超时，则立刻做 <strong>1 次单次回查</strong>（<code>GET /Items?Ids={itemId}</code>，不做轮询），确认条目已消失即按成功处理。删除 <code>Series</code> 成功后，同步将 <code>media_recognition_records</code> 中对应 <code>jellyfin_item_id</code> 的状态更新为 <code>removed</code>，避免「媒体识别」页残存无效记录。对已屏蔽且无残留下载任务的剧季点击「重试清理」时，若 Jellyfin 已无匹配条目则直接清空旧 <code>cleanupNote</code>。</li>
+              <li><strong>容错降级</strong>：Jellyfin 未配置时不报错；若年份缺失、搜索未唯一命中（0 条或多条）、路径不满足防误删要求或删除失败，<strong>不回滚</strong>已完成的 qBittorrent 删除，自动降级为 <code>refreshLibrary(library.id)</code> 并在 <code>cleanupNote</code> 记录具体原因。</li>
+            </ul>
+          </li>
+        </ol>
+
+        <p class="note"><strong>幂等与容错：</strong>若清理过程中应用重启或 qBittorrent 临时断连，已删除的任务在下一轮轮询或手动「重试清理」中因上游已不存在会被识别为已移除，其余任务继续完成核对与删除。</p>
+      </section>
+
+      <section id="data-model">
+        <h2>数据模型与迁移</h2>
+        <p>保留现有客观完结字段 <code>is_ended</code> 与 <code>ended_at</code>（专职记录是否已有全集与完结起点），在现有 <code>rss_media</code> 表通过一次显式 TypeORM 迁移新增 3 列管理生命周期状态（保持 <code>synchronize: false</code>），无需新增额外数据表：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">列名 / 属性</th><th scope="col">类型</th><th scope="col">说明</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>status</code></th><td><code>VARCHAR(16) NOT NULL DEFAULT 'active'</code></td><td>生命周期状态：<code>active</code>（正常）、<code>keep_forever</code>（永久保留）、<code>cleaned</code>（已到期删除）、<code>blocked</code>（已屏蔽）。四态严格互斥，避免非法组合。</td></tr>
+              <tr><th scope="row"><code>status_updated_at</code> / <code>statusUpdatedAt</code></th><td><code>DATETIME(3) NULL</code></td><td>进入 <code>keep_forever</code> / <code>cleaned</code> / <code>blocked</code> 时的时间戳，恢复为 <code>active</code> 时置空；<code>cleaned</code> 时即清理日期，<code>blocked</code> 时即屏蔽日期。</td></tr>
+              <tr><th scope="row"><code>cleanup_note</code> / <code>cleanupNote</code></th><td><code>VARCHAR(255) NULL</code></td><td>到期清理或屏蔽清理的跳过/失败原因或 Jellyfin 刷新提示；正常时为空。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>全局设置复用 <code>system_configs</code> 中现有的 <code>rss_download</code> JSON 配置，新增 <code>retentionCleanupEnabled</code>（默认 <code>false</code>）、<code>retentionDays</code>（默认 <code>60</code>）与 <code>retentionCheckTime</code>（默认 <code>03:00</code>），旧配置缺省时自动按默认值回退。</p>
+      </section>
+
+      <section id="api">
+        <h2>接口设计</h2>
+        <p>全部接口沿用 HTTP <code>200</code> 与统一响应体 <code>{ code, message, data? }</code>，受保护的写请求沿用 <code>AdminGuard</code> 与 <code>X-Media-Workflow-Request: 1</code> 校验。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">接口</th><th scope="col">说明</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>GET /api/rss/download/preferences</code><br><code>PUT /api/rss/download/preferences</code></th>
+                <td>读写新增字段 <code>retentionCleanupEnabled</code>（布尔，默认 <code>false</code>）、<code>retentionDays</code>（<code>1–3650</code> 整数，默认 <code>60</code>）与 <code>retentionCheckTime</code>（<code>HH:mm</code>，默认 <code>03:00</code>）。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/rss/download/media</code></th>
+                <td>每条媒体返回 <code>id</code>、<code>name</code>、<code>nameZh</code>、<code>displayName</code>、<code>releaseYear</code>、<code>seasonNumber</code>、<code>createdAt</code>、<code>isEnded</code>、<code>endedAt</code>、<code>status</code>、<code>statusUpdatedAt</code>、<code>cleanupNote</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>PATCH /api/rss/download/media/:mediaId/retention</code></th>
+                <td>提交 <code>{ keepForever: boolean }</code> 在 <code>active</code> 与 <code>keep_forever</code> 之间切换永久保留状态。媒体不存在返回 <code>1404</code>；当前处于 <code>blocked</code> 或 <code>cleaned</code> 返回 <code>1409</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/rss/download/media/:mediaId/block</code></th>
+                <td>屏蔽指定剧季并清理其关联分集/全集（qBittorrent 任务、本地文件、Redis 队列、<code>rss_downloads</code> 记录）及搜索删除 Jellyfin 对应媒体；已屏蔽且有残留记录时可重复调用重试清理。媒体不存在返回 <code>1404</code>；队列繁忙或存在待落地提交任务返回 <code>1409</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>DELETE /api/rss/download/media/:mediaId/block</code></th>
+                <td>取消屏蔽指定剧季，允许后续新出现的 RSS 分集/全集再次入库。媒体不存在返回 <code>1404</code>；当前未屏蔽返回 <code>1409</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计</h2>
+        <h3>1. 媒体列表（「RSS 下载 → 下载记录」）</h3>
+        <p>不新增页签，在现有表格「媒体 / 年份 / 季号 / 创建时间 / 操作」中新增<strong>「保留状态」</strong>列，按以下优先级展示：</p>
+        <ul>
+          <li><code>status = 'blocked'</code>：红色胶囊「已屏蔽」（若 <code>cleanupNote</code> 非空，附带悬停提示说明残留任务原因或刷新提示）；</li>
+          <li><code>status = 'cleaned'</code>：灰色胶囊「已删除 · YYYY-MM-DD」（取 <code>statusUpdatedAt</code>，悬停查看完整时间与提示）；</li>
+          <li><code>status = 'keep_forever'</code>：科技蓝胶囊「永久保留」；</li>
+          <li><code>status = 'active'</code> 且 <code>isEnded = true</code>、<code>endedAt</code> 非空：自动清理开启时显示「待删除 · 预计 YYYY-MM-DD」，未开启时显示「已完结（未开启清理）」；若有 <code>cleanupNote</code> 则以琥珀色提示并在悬停展示原因；</li>
+          <li><code>status = 'active'</code> 且未完结：绿色胶囊「追更中」。</li>
+        </ul>
+        <p>行内操作列按状态展示简洁按钮，移动端自动换行：</p>
+        <ul>
+          <li><strong>正常未清理剧季</strong>：「下载记录」「永久保留 / 取消保留」「屏蔽」（带二次确认 Popconfirm，明确提示将删除关联分集/全集任务与本地文件并禁止再入库）；</li>
+          <li><strong>已到期清理剧季</strong>：「下载记录」「屏蔽」；</li>
+          <li><strong>已屏蔽剧季</strong>：「取消屏蔽」（若存在未清理残留记录，同步显示「下载记录」「重试清理」）。</li>
+        </ul>
+        <p>同时在「判定预览」弹窗中，将 <code>blocked</code> 状态标签统一为「已屏蔽」，正文理由清晰区分「命中屏蔽词：xxx」与「媒体已屏蔽，禁止再入库」。</p>
+
+        <figure class="mock">
+          <div class="mock-top"><strong>RSS 下载 · 下载记录</strong><span class="pill pill-blue">完结保留 60 天 · 已开启</span></div>
+          <div class="mock-body">
+            <div class="mock-panel">
+              <table>
+                <thead><tr><th>媒体</th><th>年份</th><th>季号</th><th>创建时间</th><th>保留状态</th><th style="text-align:right">操作</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><strong>绝佳的解决师</strong></td><td>2024</td><td>S01</td><td>2026-12-15 10:20</td>
+                    <td><span class="pill pill-blue">永久保留</span></td>
+                    <td><span class="ops"><span class="btn">下载记录</span><span class="btn">取消保留</span><span class="btn btn-danger">屏蔽</span></span></td>
+                  </tr>
+                  <tr>
+                    <td><strong>继续营业中</strong></td><td>2026</td><td>S01</td><td>2026-12-14 21:00</td>
+                    <td><span class="pill pill-green">追更中</span></td>
+                    <td><span class="ops"><span class="btn">下载记录</span><span class="btn">永久保留</span><span class="btn btn-danger">屏蔽</span></span></td>
+                  </tr>
+                  <tr>
+                    <td><strong>花落花开</strong></td><td>1995</td><td>S01</td><td>2026-11-10 09:30</td>
+                    <td><span class="pill pill-amber">预计 2027-01-09 清理</span></td>
+                    <td><span class="ops"><span class="btn">下载记录</span><span class="btn">永久保留</span><span class="btn btn-danger">屏蔽</span></span></td>
+                  </tr>
+                  <tr>
+                    <td><strong>过把瘾</strong></td><td>1994</td><td>S01</td><td>2026-09-01 12:00</td>
+                    <td><span class="pill pill-gray">已清理 · 2026-11-01</span></td>
+                    <td><span class="ops"><span class="btn">下载记录</span><span class="btn btn-danger">屏蔽</span></span></td>
+                  </tr>
+                  <tr>
+                    <td><strong>某已弃追剧</strong></td><td>2026</td><td>S01</td><td>2026-12-01 18:00</td>
+                    <td><span class="pill pill-red">已屏蔽</span></td>
+                    <td><span class="ops"><span class="btn">取消屏蔽</span></span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <figcaption>不新增页签，在「下载记录」表格内统一管理追更、预计清理、永久保留、已清理与已屏蔽状态。</figcaption>
+        </figure>
+
+        <h3>2. 配置页（「RSS 下载 → 配置」）</h3>
+        <p>在现有配置表单中新增「完结后自动清理」开关、「完结保留天数（天）」（默认 <code>60</code>，最小 <code>1</code>、最大 <code>3650</code>）与「每日清理时间」（默认 <code>03:00</code>，北京时间 <code>HH:mm</code>），随「保存配置」统一提交。</p>
+
+        <figure class="mock">
+          <div class="mock-top"><strong>RSS 下载 · 配置</strong><span class="btn btn-primary">保存配置</span></div>
+          <div class="mock-body">
+            <div class="mock-panel">
+              <div class="mock-row">
+                <div><strong>完结后自动清理</strong><div style="color:#475569">完结且全集下载完成后，超过保留天数自动删除 qBittorrent 任务及文件并刷新 Jellyfin。</div></div>
+                <span class="pill pill-blue">已开启</span>
+              </div>
+              <div class="mock-row">
+                <span>完结保留天数（天）</span>
+                <span class="btn">60</span>
+              </div>
+              <div class="mock-row">
+                <span>每日清理时间（北京时间）</span>
+                <span class="btn">03:00</span>
+              </div>
+            </div>
+          </div>
+          <figcaption>自动清理拥有独立总开关，默认关闭；开启并保存后每天在指定时刻检查一次到期完结剧集。屏蔽操作为人工即时触发，不受该总开关限制。</figcaption>
+        </figure>
+      </section>
+
+      <section id="steps">
+        <h2>交付步骤</h2>
+        <ol>
+          <li><strong>步骤 1：数据库迁移、配置扩展、屏蔽拦截规则与管理接口</strong>
+            <ul>
+              <li>交付内容：新增显式迁移 <code>*_add_rss_media_status.ts</code>（为 <code>rss_media</code> 新增 <code>status</code>、<code>status_updated_at</code>、<code>cleanup_note</code> 3 列）；扩展 <code>RssMedia</code> 实体与 <code>RssDownloadSettings</code>；实现 <code>matchesBlockedRssMedia</code> 并接入 <code>planRssDownloads</code>、<code>RssDownloadSyncService.importManual</code> 与 <code>RssDownloadQueueService</code> 兜底；扩展 <code>GET /media</code> 并新增 <code>PATCH /media/:mediaId/retention</code> 与 <code>DELETE /media/:mediaId/block</code> 接口及单测。</li>
+              <li>验收条件：在隔离库验证迁移 <code>up</code> / <code>down</code> 可逆；单测通过，覆盖参数校验、永久保留切换、屏蔽规则（中/英文名满足其一 + 季号 + 年份含缺省场景）拦截与解除屏蔽。</li>
+            </ul>
+          </li>
+          <li><strong>步骤 2：共用媒体清理能力、一键屏蔽清理接口与完结到期自动清理服务</strong>
+            <ul>
+              <li>交付内容：实现 <code>RssMediaRetentionService</code>（含共用防误删安全核对、删除 qBittorrent 任务与文件、Jellyfin 定向刷新、每日定时巡检与重排程以及 <code>blockMedia</code> 一键屏蔽清理与幂等重试），接入 <code>POST /media/:mediaId/block</code> 并注册至模块，补充全场景单元测试。</li>
+              <li>验收条件：单测覆盖正常到期清理、开关关闭/永久保留/未满期/全集未完成跳过、屏蔽删除分集与全集（含待入队与下载中任务）、同剧季多任务不互相阻塞且跨剧季路径重叠拦截、任务已手动移除与 Jellyfin 刷新失败容错。</li>
+            </ul>
+          </li>
+          <li><strong>步骤 3：前端界面改造与全量验收</strong>
+            <ul>
+              <li>交付内容：「配置」页新增自动清理开关与保留天数；「下载记录」表格新增「保留状态」列与行内「永久保留 / 取消保留 / 屏蔽 / 取消屏蔽 / 重试清理」操作；调整「判定预览」屏蔽标签文案；执行 <code>pnpm lint</code>、<code>pnpm build</code>、后端全量测试及浏览器验收。</li>
+              <li>验收条件：桌面端与窄屏表格无溢出和样式粘连，各状态胶囊与二次确认交互清晰，前后端构建与测试全部通过。</li>
+            </ul>
+          </li>
+        </ol>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">开关默认关闭</th><td>新部署或旧配置升级后 <code>retentionCleanupEnabled = false</code>、<code>retentionDays = 60</code>，后台不执行到期自动删除。</td></tr>
+              <tr><th scope="row">正常到期自动清理</th><td>开关开启，<code>status = 'active'</code>、<code>isEnded = true</code>、<code>endedAt</code> 满保留天数即可触发（不核对 qBittorrent 种子状态）：qBittorrent 中有归属且路径安全的任务则删除任务及文件、没有则跳过，随后搜索并删除 Jellyfin 对应媒体，更新 <code>status = 'cleaned'</code> 与 <code>statusUpdatedAt</code>，保留 <code>isEnded = true</code> 防重下。</td></tr>
+              <tr><th scope="row">永久保留与冲突拦截</th><td>设为「永久保留」（<code>status = 'keep_forever'</code>）后到期不清理；取消后恢复 <code>active</code> 重新纳入到期巡检。<code>cleaned</code> 或 <code>blocked</code> 剧季调用永久保留切换返回 <code>1409</code>。</td></tr>
+              <tr><th scope="row">一键屏蔽并删分集/全集与 Jellyfin</th><td>点击「屏蔽」确认后，立即标记 <code>status = 'blocked'</code>，丢弃队列中待添加任务，删除经安全核对的 qBittorrent 分集/全集任务及本地文件，删除对应 <code>rss_downloads</code> 记录，并搜索删除 Jellyfin 对应媒体（无 qB 种子时同样执行）。</td></tr>
+              <tr><th scope="row">屏蔽后禁止再入库</th><td>新 RSS 标题或手动导入任务命中已屏蔽剧季（中/英文名满足其一 + 季号相交 + 年份兼容）：重叠季号含 <code>01</code> 时要求年份一致或任一方为空，重叠季号全部大于 <code>01</code> 时忽略年份差异；即使中文译名不同、未标年份或后续季跨压制组标年不同，也一律被拦截，不得新建媒体或重新入队。</td></tr>
+              <tr><th scope="row">取消屏蔽</th><td>点击「取消屏蔽」后 <code>status</code> 恢复为 <code>'active'</code>，后续新出现的 RSS 分集/全集及手动导入可重新入库。</td></tr>
+              <tr><th scope="row">Jellyfin 搜索删除与降级</th><td>清理/屏蔽后按中文 → 基础中文 → 英文搜索 Jellyfin，搜索未命中时兜底分页读取剧集库全部 <code>Series</code> 路径，结合 <code>season_number</code> 列表核对路径：严格年份优先，单季 <code>01</code> 精确匹配 <code>S01</code>（绝不误删 <code>S01-S02</code>），多季 <code>01,02</code> 精确匹配 <code>S01-S02</code>，合目录无季号时查子 <code>Season</code> 按季隔离删除；目标季号全部大于 <code>01</code> 且严格年份未命中时，仅在路径含季号分支放宽年份并校验跨年代年份唯一性；命中且路径合法时调用 <code>DELETE /Items/{itemId}</code> 彻底移除 0 集空壳并同步标记 <code>media_recognition_records</code> 为 <code>removed</code>；年份缺失、跨年代冲突、未匹配或删除失败时自动降级 <code>refreshLibrary</code> 并在 <code>cleanupNote</code> 记录提示。</td></tr>
+              <tr><th scope="row">迁移可逆</th><td>在隔离库验证新增迁移 <code>up</code> 添加 3 列、<code>down</code> 完整回退 3 列且不破坏已有数据。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

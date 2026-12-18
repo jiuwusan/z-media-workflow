@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录鉴权与用户管理需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17263a;
+      --muted: #52647a;
+      --line: #d9e2ec;
+      --accent: #124d74;
+      --tint: #eef5f9;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fa;
+      font: 16px/1.72 system-ui, "Microsoft YaHei", sans-serif;
+    }
+    .document { max-width: 980px; margin: 28px auto; background: var(--paper); }
+    header { padding: 34px 48px 30px; background: var(--tint); border-top: 6px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .9rem; }
+    h1 { margin: .48rem 0 .52rem; font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.23; }
+    nav { display: flex; flex-wrap: wrap; gap: .35rem 1.15rem; padding: 16px 48px; border-bottom: 1px solid var(--line); }
+    nav a { color: var(--accent); text-underline-offset: .22em; }
+    main { padding: 0 48px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.36rem; margin: 0 0 .6rem; }
+    p, ul, ol { margin: .55rem 0 .9rem; }
+    ul, ol { padding-inline-start: 1.55rem; }
+    li + li { margin-top: .34rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .94rem; }
+    caption { text-align: left; color: var(--muted); margin-bottom: .35rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .55rem .7rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--tint); }
+    tbody th { font-weight: 620; }
+    code { color: var(--accent); font-size: .93em; }
+    .rule { margin: 1rem 0; padding: .6rem .9rem; background: var(--tint); border-left: 3px solid var(--accent); }
+    @media (max-width: 620px) {
+      .document { margin: 0; }
+      header, nav, main { padding-inline: 18px; }
+      header { padding-block: 22px; }
+      th, td { padding: .4rem .5rem; }
+    }
+    @media print {
+      @page { margin: 14mm; }
+      body, .document { background: white; margin: 0; }
+      header, nav, main { padding-inline: 0; }
+      header { padding-block: 12px; }
+      nav { display: none; }
+      h2 { break-after: avoid; }
+      tr { break-inside: avoid; }
+      thead { display: table-header-group; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-08</p>
+      <h1>登录鉴权与用户管理</h1>
+      <p>首次运行创建管理员，之后由管理员在后台维护账号。前端沿用同源 <code>/api</code> 转发，账号密码登录、退出和接口鉴权由现有 NestJS 后端处理。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#bootstrap">首次运行</a>
+      <a href="#permissions">角色与权限</a>
+      <a href="#users">用户数据</a>
+      <a href="#management">后台管理</a>
+      <a href="#session">登录鉴权</a>
+      <a href="#acceptance">验收标准</a>
+      <a href="#implementation">开发步骤</a>
+    </nav>
+
+    <main>
+      <section id="bootstrap">
+        <h2>首次运行</h2>
+        <ol>
+          <li>系统尚未初始化时，访问应用进入创建首个管理员的引导。填写用户名和密码后提交，无需一次性令牌。</li>
+          <li>用户表为空时允许创建管理员。多个请求若都在用户表为空时通过检查，可分别创建同权管理员。用户名唯一约束仍适用。提交失败且用户表仍为空时可重试。</li>
+          <li>创建成功后进入登录页。用户表已有任意记录时关闭引导入口，禁用和软删除的记录也计入初始化判断。</li>
+        </ol>
+        <p>初始化入口对可访问站点的人开放，部署人员应在向使用者开放站点前创建首个管理员。</p>
+      </section>
+
+      <section id="permissions">
+        <h2>角色与权限</h2>
+        <p>系统仅设管理员和普通用户两种角色。首个账号是管理员，与后续管理员使用同一套权限。</p>
+        <div class="table-wrap">
+          <table>
+            <caption>已登录且账号可用时的权限</caption>
+            <thead><tr><th scope="col">操作</th><th scope="col">管理员</th><th scope="col">普通用户</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">访问系统、退出登录</th><td>允许</td><td>允许</td></tr>
+              <tr><th scope="row">进入用户管理后台、查看用户列表</th><td>允许</td><td>禁止</td></tr>
+              <tr><th scope="row">创建管理员或普通用户</th><td>允许</td><td>禁止</td></tr>
+              <tr><th scope="row">禁用、启用、软删除用户</th><td>允许管理其他账号，禁止禁用或删除自己的账号</td><td>禁止</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>页面按角色展示入口，NestJS 对管理接口单独校验权限。普通用户直接请求管理接口时，业务码为 <code>1403</code>。</p>
+      </section>
+
+      <section id="users">
+        <h2>用户数据</h2>
+        <p>账号记录保存在 <code>users</code> 表中。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">字段</th><th scope="col">规则</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">用户名</th><td>必填且唯一，用于登录。软删除后原记录仍占用该用户名。</td></tr>
+              <tr><th scope="row">密码哈希</th><td>新密码须为 8–128 个字符，至少包含一个英文字母和一个数字，符号可选。使用密码和独立随机盐计算哈希，用户接口和后台列表仅返回展示所需字段。</td></tr>
+              <tr><th scope="row">随机盐</th><td>每个账号创建时单独随机生成，随密码哈希保存，供后端验证密码。</td></tr>
+              <tr><th scope="row">角色</th><td>管理员或普通用户。</td></tr>
+              <tr><th scope="row">是否禁用</th><td>应用层使用布尔值，数据库列 <code>is_disabled</code> 使用 <code>tinyint</code>。<code>0</code> 表示未禁用且为默认值，<code>1</code> 表示禁用。</td></tr>
+              <tr><th scope="row">是否删除</th><td>应用层使用布尔值，数据库列 <code>is_deleted</code> 使用 <code>tinyint</code>。<code>0</code> 表示未删除且为默认值，<code>1</code> 表示软删除并保留记录。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="management">
+        <h2>后台管理</h2>
+        <ul>
+          <li><strong>查看用户。</strong> 列表展示用户名、角色和当前状态，供管理员选择对应操作。</li>
+          <li><strong>创建用户。</strong> 管理员填写用户名、初始密码并选择角色。用户名已存在时提示冲突，创建成功后更新列表。</li>
+          <li><strong>禁用和启用。</strong> 可用账号可禁用，已禁用且未删除的账号可启用。重新启用后，用户需重新登录。</li>
+          <li><strong>删除用户。</strong> 管理员确认后软删除账号。删除后保留数据库记录，账号立即失去访问权限。</li>
+        </ul>
+        <p class="rule"><strong>管理员保护。</strong> 用户列表隐藏当前管理员账号的状态操作。直接请求禁用或删除本人账号时，接口返回 <code>1403</code>。服务端在同一事务内确认操作人仍为可用管理员并更新目标账号，保证并发操作后仍至少有一名可用管理员。</p>
+      </section>
+
+      <section id="session">
+        <h2>登录、退出和接口鉴权</h2>
+        <ul>
+          <li>登录页接收用户名和密码。验证通过且账号可用时建立 Redis 会话，浏览器通过 HttpOnly、SameSite=Strict 的 Cookie 携带会话令牌，默认部署支持使用可达的主机 IP 通过 HTTP 登录。仅通过 HTTPS 访问时可启用 Secure 属性。</li>
+          <li>退出后注销当前会话并返回登录页。禁用或删除账号时，该账号已有会话立即失去访问权限。</li>
+          <li>系统业务接口仅通过 Redis 核对会话、账号状态和会话版本，常规鉴权不查询 MariaDB。未登录或会话失效时返回 <code>1401</code>，前端统一引导登录。已登录但权限不足时返回 <code>1403</code>。账号或密码错误时返回 <code>2401</code>，在登录页显示失败原因。Redis 会话服务不可用时返回 <code>1503</code>。</li>
+          <li>登录页、初始化状态检查和系统健康检查允许匿名访问。初始化提交只在系统尚未初始化时开放。</li>
+          <li>前端继续使用同源 <code>/api</code>，请求经现有 Next.js 转发到 NestJS，鉴权结果由 NestJS 决定。</li>
+          <li>后端生成的 API 响应统一为 HTTP <code>200</code>，通过 JSON 的 <code>code</code> 判断业务结果。成功返回 <code>code: 200</code> 和 <code>message: "成功"</code>，失败使用自定义业务码及失败原因。<code>data</code> 随接口返回内容提供。</li>
+        </ul>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">首次启动并创建管理员</th><td>出现初始化引导，可直接提交；创建成功后进入登录页。</td></tr>
+              <tr><th scope="row">初始化后重复提交</th><td>用户表已有记录时，首次初始化入口关闭。禁用或软删除账号后仍返回已初始化。</td></tr>
+              <tr><th scope="row">后台建号</th><td>管理员可分别创建管理员和普通用户；重复用户名提示冲突。</td></tr>
+              <tr><th scope="row">普通用户请求管理接口</th><td>后台入口仅对管理员展示，直接请求管理接口返回业务码 <code>1403</code>。</td></tr>
+              <tr><th scope="row">登录、退出和会话校验</th><td>正确凭据可登录，账号或密码错误返回 <code>2401</code> 并停留在登录页。未登录或退出后请求受保护接口返回 <code>1401</code> 并引导登录。</td></tr>
+              <tr><th scope="row">禁用、启用、软删除</th><td>禁用和软删除立即阻断登录与原会话。启用后可重新登录。软删除保留记录。</td></tr>
+              <tr><th scope="row">管理员账号保护</th><td>管理员不能禁用或删除自己的账号。直接请求返回 <code>1403</code>，账号和会话保持可用。并发操作后仍至少有一名可用管理员。</td></tr>
+              <tr><th scope="row">密码与转发</th><td>不同账号即使设置相同密码，也拥有独立随机盐和密码哈希。浏览器通过同源 <code>/api</code> 完成登录、退出与用户管理。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section id="implementation">
+        <h2>开发步骤与确认节点</h2>
+        <p>按下表顺序执行。每步完成后提交实际变更、验证结果和待确认事项，收到确认后进入下一步。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">步骤</th><th scope="col">交付内容</th><th scope="col">本步验收</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">1. 用户模型与迁移</th>
+                <td>在后端 <code>model</code> 层定义用户实体、角色和状态，增加 TypeORM 迁移及密码哈希、随机盐工具。</td>
+                <td>在临时 MariaDB 库验证迁移可执行及可回退，用户名唯一约束生效，相同密码为不同账号产生独立随机盐和哈希。</td>
+              </tr>
+              <tr>
+                <th scope="row">2. 首次初始化</th>
+                <td>实现初始化状态接口、首位管理员创建接口和前端引导页。以用户表是否已有记录判断初始化状态。</td>
+                <td>空库进入引导，提交失败且用户表仍为空时可重试，无需令牌即可创建管理员。已有用户记录后，引导入口关闭。</td>
+              </tr>
+              <tr>
+                <th scope="row">3. 登录、退出与接口鉴权</th>
+                <td>实现账号密码校验、会话、受保护接口和前端登录、退出流程。前端继续通过同源 <code>/api</code> 访问后端。</td>
+                <td>正确密码可登录，错误密码失败。未登录或退出后访问受保护接口返回业务码 <code>1401</code>，健康检查仍可匿名访问。</td>
+              </tr>
+              <tr>
+                <th scope="row">4. 管理后台和创建用户</th>
+                <td>实现用户列表、创建用户接口和对应后台页面。管理员可创建任一角色，管理接口校验管理员权限。</td>
+                <td>管理员能创建管理员和普通用户，重复用户名提示冲突。普通用户直接访问管理接口返回业务码 <code>1403</code>，列表不包含密码哈希或随机盐。</td>
+              </tr>
+              <tr>
+                <th scope="row">5. 用户状态管理与全流程联调</th>
+                <td>实现禁用、启用、软删除、会话失效及最后一名可用管理员保护，完成前后端联调。</td>
+                <td>禁用、删除立即阻断旧会话，启用后需重新登录。并发操作仍保留至少一名可用管理员。完整验证初始化、登录、建号、状态变更和退出流程。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

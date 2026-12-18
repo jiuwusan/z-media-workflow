@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>统一页面布局需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17263a;
+      --muted: #52647a;
+      --line: #d9e2ec;
+      --accent: #124d74;
+      --tint: #eef5f9;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fa;
+      font: 16px/1.72 system-ui, "Microsoft YaHei", sans-serif;
+    }
+    .document { max-width: 980px; margin: 28px auto; background: var(--paper); }
+    header { padding: 34px 48px 30px; background: var(--tint); border-top: 6px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .9rem; }
+    h1 { margin: .48rem 0 .52rem; font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.23; }
+    nav { display: flex; flex-wrap: wrap; gap: .35rem 1.15rem; padding: 16px 48px; border-bottom: 1px solid var(--line); }
+    nav a { color: var(--accent); text-underline-offset: .22em; }
+    main { padding: 0 48px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.36rem; margin: 0 0 .6rem; }
+    p, ul, ol { margin: .55rem 0 .9rem; }
+    ul, ol { padding-inline-start: 1.55rem; }
+    li + li { margin-top: .34rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .94rem; }
+    caption { text-align: left; color: var(--muted); margin-bottom: .35rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .55rem .7rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--tint); }
+    tbody th { font-weight: 620; }
+    code { color: var(--accent); font-size: .93em; }
+    .rule { margin: 1rem 0; padding: .6rem .9rem; background: var(--tint); border-left: 3px solid var(--accent); }
+    @media (max-width: 620px) {
+      .document { margin: 0; }
+      header, nav, main { padding-inline: 18px; }
+      header { padding-block: 22px; }
+      th, td { padding: .4rem .5rem; }
+    }
+    @media print {
+      @page { margin: 14mm; }
+      body, .document { background: white; margin: 0; }
+      header, nav, main { padding-inline: 0; }
+      header { padding-block: 12px; }
+      nav { display: none; }
+      h2 { break-after: avoid; }
+      tr { break-inside: avoid; }
+      thead { display: table-header-group; }
+    }
+    .preview { margin: .9rem 0 1.1rem; border: 1px solid #e1e1ed; border-radius: 12px; overflow: hidden; background: #f7f7fb; color: #24243a; font-size: .86rem; }
+    .preview-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 15px; background: #fff; border-bottom: 1px solid #e1e1ed; }
+    .preview-button { display: inline-block; margin-inline-start: .25rem; padding: 2px 7px; border: 1px solid #dedee8; border-radius: 7px; white-space: nowrap; }
+    .desktop-preview { display: grid; grid-template-columns: minmax(120px, 22%) minmax(0, 1fr); min-height: 218px; }
+    .preview-menu { list-style: none; margin: 0; padding: 10px; border-right: 1px solid #e1e1ed; background: #fff; }
+    .preview-menu li { margin: 0 0 3px; padding: 6px 8px; border-radius: 7px; }
+    .preview-menu .selected { background: #efedfb; color: #4940a0; font-weight: 650; }
+    .preview-main { padding: clamp(12px, 3vw, 22px); min-width: 0; }
+    .preview-title { display: block; margin-bottom: 10px; font-size: 1.25rem; }
+    .preview-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 115px), 1fr)); gap: 8px; }
+    .preview-cards div { display: grid; gap: 4px; padding: 10px; min-width: 0; border: 1px solid #e1e1ed; border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
+    .preview-cards span { color: #606178; }
+    .preview figcaption { padding: 7px 12px; border-top: 1px solid #e1e1ed; color: #606178; background: #fff; }
+    .phone-previews { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 300px)); gap: 12px; }
+    .phone { display: flex; flex-direction: column; margin: 0; }
+    .phone .preview-main, .phone .drawer-preview { flex: 1; }
+    .phone .preview-cards { grid-template-columns: 1fr; }
+    .drawer-preview { min-height: 206px; background: #d9d9e4; }
+    .drawer-panel { width: min(80%, 220px); background: #fff; box-shadow: 5px 0 16px #24243a19; }
+    .drawer-head, .drawer-user { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 9px; }
+    .drawer-user { flex-wrap: wrap; border-top: 1px solid #e1e1ed; }
+    .drawer-panel .preview-menu { border-right: 0; }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-09</p>
+      <h1>统一页面布局</h1>
+      <p>为已登录的系统页面提供公共导航。桌面使用左侧菜单和右侧内容，手机使用抽屉菜单。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#scope">范围与菜单</a>
+      <a href="#design">页面设计</a>
+      <a href="#interaction">交互规则</a>
+      <a href="#acceptance">验收标准</a>
+      <a href="#implementation">开发步骤</a>
+    </nav>
+
+    <main>
+      <section id="scope">
+        <h2>范围与菜单</h2>
+        <p>登录后的首页、媒体与订阅模块（RSS 管理、RSS 下载、媒体识别）和系统管理模块（系统配置、用户管理）共用一个布局。登录与首次初始化继续使用独立的居中表单。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">菜单</th><th scope="col">内容</th><th scope="col">可见角色</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">首页</th><td>登录后的默认页，展示 <code>/api/health/ready</code> 返回的 MariaDB 与 Redis 就绪状态。</td><td>管理员、普通用户</td></tr>
+              <tr><th scope="row">RSS 管理</th><td>浏览与维护 qBittorrent 根目录 RSS 订阅及文章列表。</td><td>管理员</td></tr>
+              <tr><th scope="row">RSS 下载</th><td>管理自动下载规则、下载记录、媒体参数与 qBittorrent 回调通知。</td><td>管理员</td></tr>
+              <tr><th scope="row">媒体识别</th><td>对接 Jellyfin 执行电影与剧集自动/手动识别并追踪识别记录。</td><td>管理员</td></tr>
+              <tr><th scope="row">系统配置</th><td>管理 Jellyfin、qBittorrent、DeepSeek 及飞书/钉钉 Webhook 通知配置。</td><td>管理员</td></tr>
+              <tr><th scope="row">用户管理</th><td>沿用现有列表、建号和账号状态操作。</td><td>管理员</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计</h2>
+        <h3>桌面布局</h3>
+        <p>顶部左侧显示品牌，右侧显示当前账号和退出登录。左栏显示导航并高亮当前页面，右侧承载各模块。切换菜单时顶部和左栏保留。</p>
+        <figure class="preview" aria-labelledby="desktop-caption">
+          <div class="preview-top"><strong>Z Media Workflow</strong><span>管理员账号 <span class="preview-button">退出登录</span></span></div>
+          <div class="desktop-preview">
+            <ul class="preview-menu" aria-label="桌面菜单示意">
+              <li class="selected">首页</li><li>RSS 管理</li><li>RSS 下载</li><li>媒体识别</li><li>系统配置</li><li>用户管理</li>
+            </ul>
+            <div class="preview-main">
+              <strong class="preview-title">服务状态</strong>
+              <div class="preview-cards">
+                <div><strong>MariaDB</strong><span>就绪</span></div>
+                <div><strong>Redis</strong><span>就绪</span></div>
+              </div>
+            </div>
+          </div>
+          <figcaption id="desktop-caption">桌面端示意。以管理员访问首页为例。</figcaption>
+        </figure>
+        <h3>手机布局</h3>
+        <p>顶部保留品牌和菜单按钮，内容区占用可用宽度。点击菜单按钮从左侧展开抽屉。账号和退出登录收纳在抽屉内，选择页面后关闭抽屉。</p>
+        <div class="phone-previews">
+          <figure class="preview phone" aria-labelledby="phone-closed-caption">
+            <div class="preview-top"><span class="preview-button">菜单</span><strong>Z Media Workflow</strong></div>
+            <div class="preview-main">
+              <strong class="preview-title">服务状态</strong>
+              <div class="preview-cards"><div><strong>MariaDB</strong><span>就绪</span></div><div><strong>Redis</strong><span>就绪</span></div></div>
+            </div>
+            <figcaption id="phone-closed-caption">抽屉关闭，内容使用全宽。</figcaption>
+          </figure>
+          <figure class="preview phone" aria-labelledby="phone-open-caption">
+            <div class="preview-top"><span class="preview-button">菜单</span><strong>Z Media Workflow</strong></div>
+            <div class="drawer-preview">
+              <div class="drawer-panel">
+                <div class="drawer-head"><strong>菜单</strong><span>关闭</span></div>
+                <ul class="preview-menu" aria-label="手机菜单示意">
+                  <li class="selected">首页</li><li>RSS 管理</li><li>RSS 下载</li><li>媒体识别</li><li>系统配置</li><li>用户管理</li>
+                </ul>
+                <div class="drawer-user"><span>管理员账号</span><span class="preview-button">退出登录</span></div>
+              </div>
+            </div>
+            <figcaption id="phone-open-caption">抽屉打开，当前页面高亮。</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="interaction">
+        <h2>交互规则</h2>
+        <ul>
+          <li>加载当前账号期间，先显示布局加载状态。确认角色后再显示相应菜单，普通用户看不到管理入口。</li>
+          <li>直接访问、刷新及使用浏览器前进或后退时，内容和选中菜单与当前路由一致。</li>
+          <li>未登录或会话失效时沿用现有登录跳转。普通用户直接访问管理页面时提示权限不足，管理接口仍由 NestJS 校验。</li>
+          <li>手机抽屉可通过关闭按钮或 Esc 关闭，关闭后焦点回到菜单按钮。用户选择菜单后，抽屉关闭并进入目标页面。</li>
+          <li>首页的服务状态区分加载中、就绪和依赖不可用，并可手动重新检查。</li>
+        </ul>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <ul>
+          <li>桌面端显示左栏和右侧内容，在首页与管理页面切换时顶部与左栏保持一致。</li>
+          <li>手机端默认隐藏左栏，抽屉可打开、关闭和选中菜单。内容区没有整页横向溢出。</li>
+          <li>管理员与普通用户的菜单符合权限表。直达、刷新和浏览器前进后退时，选中态与路由一致。</li>
+          <li>首页能展示 MariaDB、Redis 当前结果和失败提示。用户管理、系统配置、登录与退出流程回归通过。</li>
+        </ul>
+      </section>
+
+      <section id="implementation">
+        <h2>开发步骤与确认节点</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">步骤</th><th scope="col">交付与验收</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">1. 公共布局与菜单</th><td>接入桌面侧栏、手机抽屉和账号区，验证角色可见性、路由高亮和退出登录。</td></tr>
+              <tr><th scope="row">2. 页面接入与验收</th><td>将服务状态接入首页，并将现有管理页接入公共布局，对照本文完成桌面、手机、权限和业务回归。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="rule">页面设计确认后开始第 1 步，每步完成后提交验证结果并等待确认。</p>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

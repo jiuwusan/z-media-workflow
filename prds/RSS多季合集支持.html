@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RSS 多季合集支持需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --tint: #f0f9ff;
+      --subtle: #f8fafc;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fb;
+      font: 15px/1.72 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    .document { max-width: 980px; margin: 28px auto; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+    header { padding: 34px 44px 28px; background: var(--tint); border-top: 5px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .88rem; }
+    h1 { margin: .45rem 0 .5rem; font-size: clamp(1.75rem, 3.6vw, 2.3rem); line-height: 1.25; letter-spacing: -.02em; }
+    nav { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; padding: 14px 44px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    nav a { color: var(--accent-dark); text-decoration: none; font-weight: 500; }
+    nav a:hover { text-decoration: underline; }
+    main { padding: 0 44px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.28rem; margin: 0 0 .65rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
+    h3 { font-size: 1.04rem; margin: 1.25rem 0 .45rem; }
+    p, ul, ol { margin: .5rem 0 .85rem; }
+    ul, ol { padding-inline-start: 1.45rem; }
+    li + li { margin-top: .32rem; }
+    code { padding: 1px 5px; border-radius: 5px; background: var(--tint); color: var(--accent-dark); font-size: .9em; }
+    .note { margin: 1rem 0; padding: .7rem .95rem; background: var(--tint); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; }
+    .table-wrap { overflow-x: auto; margin: .8rem 0 1.1rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .6rem .75rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--subtle); color: var(--muted); font-weight: 600; }
+    tbody th { font-weight: 600; white-space: nowrap; }
+    .mock { margin: 1rem 0 1.25rem; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #f4f7fb; font-size: .85rem; }
+    .mock-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #fff; border-bottom: 1px solid var(--line); }
+    .mock-body { padding: 14px; display: grid; gap: 12px; }
+    .mock-panel { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+    .mock figcaption { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); background: #fff; }
+    @media (max-width: 640px) {
+      .document { margin: 0; border-radius: 0; border: 0; }
+      header, nav, main { padding-inline: 18px; }
+      tbody th { white-space: normal; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-16</p>
+      <h1>RSS 多季合集支持（逗号分隔季号）</h1>
+      <p>解决 PT / RSS 中常见的多季合集种子（例如 <code>S01-S02</code>、<code>全2季</code>，文件扁平存放或按季分文件夹存放）无法识别、无法选集、无法入库的问题。将 <code>rss_media.season_number</code> 统一升级为与 <code>episodes</code> 同构的逗号分隔规范字符串（如 <code>01</code>、<code>01,02</code>），保持「1 颗种子 = 1 条下载记录」的简洁模型。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#scope">背景与范围</a>
+      <a href="#rules">业务规则</a>
+      <a href="#data-model">数据模型与迁移</a>
+      <a href="#design">展示规范</a>
+      <a href="#steps">交付步骤</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="scope">
+        <h2>背景与范围</h2>
+        <p>部分剧集种子将多个完整季打包在同一颗种子内（例如 <code>贵妃生存法则 Gui Fei Sheng Cun Fa Ze S01-S02 2023 2160p WEB-DL AAC H265-HDSWEB</code>），目录内可能直接平铺 <code>S01E01...mp4</code>～<code>S02E24...mp4</code>，也可能按 <code>Season 01/</code>、<code>Season 02/</code>、<code>S01/</code>、<code>第1季/</code> 分文件夹存放。</p>
+        <p>本需求仅负责多季合集的<strong>存储、识别、选集、去重/屏蔽/手动导入匹配及前端季号/集号展示</strong>；Jellyfin 媒体条目删除属于独立需求，不在本需求范围内。</p>
+      </section>
+
+      <section id="rules">
+        <h2>业务规则</h2>
+
+        <h3>1. 规范季号格式（<code>normalizeSeasons</code>）</h3>
+        <ul>
+          <li>采用与 <code>normalizeEpisodes</code> 一致的格式：去重、按数字升序、至少两位补零、以半角逗号分隔（如 <code>"01"</code>、<code>"01,02"</code>、<code>"01,02,03"</code>、<code>"00,01"</code>、<code>"01,03"</code>）。</li>
+          <li>支持展开连续范围（如 <code>"01-02"</code>、<code>"S01-S02"</code> → <code>"01,02"</code>）与离散列表（如 <code>"1,3"</code> → <code>"01,03"</code>），单季数字范围 <code>0–999</code>，单条最多 50 个季。</li>
+        </ul>
+
+        <h3>2. 标题识别（AI 提示词与校验）</h3>
+        <ul>
+          <li><code>RssTitleAnalysis.seasonNumber</code> 改为 <code>string | null</code>（保持原有 13 个字段不变）。</li>
+          <li>单季仍输出规范两位串（如 <code>"01"</code>，<code>S00</code> 为 <code>"00"</code>）；多季完整包（如 <code>S01-S02</code>、<code>S01-S03</code>、<code>全2季</code>、<code>Season 1-2 Complete</code>）输出逗号分隔季号（如 <code>"01,02"</code>），且 <code>isSeasonPackCandidate = true</code>、<code>episodes = ""</code>、<code>parseStatus = "parsed"</code>。</li>
+          <li><strong>跨季非完整分集片段</strong>（如 <code>S01E09-S02E02</code>）或季号互相冲突的标题，仍填 <code>seasonNumber: null</code> 并标记 <code>needs_review</code>，避免错误选集。</li>
+          <li>本地快速识别（<code>identifyKnownTitle</code>）保持仅服务单季分集，遇到多季或整季候选自动交由 AI 解析。</li>
+        </ul>
+
+        <h3>3. 文件选集（扁平目录 + 按季子文件夹）</h3>
+        <ul>
+          <li><strong>季号来源优先级</strong>：优先读取视频文件名自身的 <code>SxxEyy</code> 标记；若文件名仅包含集号（如 <code>01.mp4</code>、<code>E02.mkv</code>、<code>第03集.mp4</code>），则向上逐级检查父文件夹名称中的季号标记（支持 <code>S01</code>、<code>Season 01</code>、<code>Season 1</code>、<code>第1季</code>、<code>第一季</code> 等）。</li>
+          <li><strong>单季媒体（如 <code>"01"</code>）</strong>：保持现有行为，只选第 1 季文件，<code>episodes</code> 记为 <code>"01,02,...,24"</code>。</li>
+          <li><strong>多季合集（如 <code>"01,02"</code>）</strong>：一律按整季全集（<code>type = 'season'</code>）处理，仅接受季号落入目标季集合内的正片视频文件，要求每一季至少选中 1 个唯一正片，按 <code>(季号, 集号)</code> 联合唯一校验；选中集号用分号 <code>;</code> 按季分段并与 <code>season_number</code> 一一对应，记为 <code>"01,02,...,24;01,02,...,24"</code>。</li>
+          <li>屏蔽词、预告/花絮过滤、跨集文件保护与手动导入（<code>manualTorrentSelection</code>）同样遵守上述规则。</li>
+        </ul>
+
+        <h3>4. 去重、完结跳过、屏蔽拦截与手动导入</h3>
+        <ul>
+          <li><strong>数据库查询范围</strong>：由原先按 <code>seasonNumber</code> 精确等值查询改为按<strong>名称 + 兼容年份</strong>查询同作品的全部 <code>rss_media</code> 记录（同一作品通常仅 1～数条），在内存中通过季号集合交集（<code>seasonsOverlap</code>）与精确相等（<code>seasonNumber === analysis.seasonNumber</code>）判定关系。</li>
+          <li><strong>屏蔽拦截（<code>matchesBlockedRssMedia</code>）</strong>：名称（中/英文满足其一）+ 年份兼容 + <strong>季号集合存在交集</strong>即拦截。例：屏蔽了 <code>01,02</code> 后，<code>01</code>、<code>02</code>、<code>01,02</code> 均禁止再入库；屏蔽了 <code>01</code> 后，包含第 1 季的 <code>01,02</code> 同样被拦截。</li>
+          <li><strong>已有完结覆盖</strong>：若同作品已有 <code>isEnded = true</code> 的媒体且其季号集合覆盖（或相交）当前候选季号，则当前候选暂缓（<code>deferred</code>），避免重复下载已包含的季。</li>
+          <li><strong>媒体复用与新建</strong>：当已有媒体与当前候选季号完全一致时复用原 <code>rss_media</code>；季号集合不同（如库里已有未完结的 <code>01</code>，新来 <code>01,02</code> 合集，或已有 <code>01</code> 新来 <code>02</code>）时独立入库，保持单颗种子唯一关联。</li>
+        </ul>
+      </section>
+
+      <section id="data-model">
+        <h2>数据模型与迁移</h2>
+        <p>通过一次显式 TypeORM 迁移修改 <code>rss_media.season_number</code> 列类型并迁移历史数据（不新增列，保持 <code>synchronize: false</code>）：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">变更项</th><th scope="col">详情</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">列类型升级</th><td><code>rss_media.season_number</code> 由 <code>SMALLINT UNSIGNED NOT NULL</code> 变更为 <code>VARCHAR(128) NOT NULL</code>。</td></tr>
+              <tr><th scope="row">存量数据规范化</th><td>已有纯数字季号按 <code>LPAD(season_number, 2, '0')</code> 补足两位（如 <code>1</code> → <code>'01'</code>，<code>12</code> → <code>'12'</code>），幂等可重跑。</td></tr>
+              <tr><th scope="row">索引保持</th><td>保持 <code>IX_rss_media_season_year</code>、<code>IX_rss_media_name_season_year</code>、<code>IX_rss_media_name_zh_season_year</code> 有效，满足按名称/年份快速检索。</td></tr>
+              <tr><th scope="row">回退（<code>down</code>）</th><td>取逗号分隔首季转为整数并还原 <code>SMALLINT UNSIGNED NOT NULL</code>，在隔离库验证升级与回退可逆。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>展示规范</h2>
+        <p>前端沿用现有「RSS 下载 → 下载记录」表格与右侧抽屉布局，不新增交互入口，仅优化季号与多季集号格式化展示：</p>
+        <ul>
+          <li><strong>季号格式化（<code>formatSeasons</code>）</strong>：连续季合并为区间，不连续季用逗号分隔——<code>"01"</code> → <code>S01</code>，<code>"01,02"</code> → <code>S01-S02</code>，<code>"01,02,03"</code> → <code>S01-S03</code>，<code>"01,03"</code> → <code>S01,S03</code>。</li>
+          <li><strong>集号格式化（<code>downloadEpisodes</code>）</strong>：单季维持 <code>S01E01-E24</code>；多季按分号 <code>;</code> 与 <code>season_number</code> 一一配对，复用连续区间合并逻辑展示为 <code>S01E01-E24、S02E01-E24</code>；整季尚未确认文件时展示 <code>S01-S02 整季候选</code>。</li>
+        </ul>
+        <figure class="mock">
+          <div class="mock-top"><strong>RSS 下载 · 下载记录（多季合集展示示例）</strong></div>
+          <div class="mock-body">
+            <div class="mock-panel">
+              <table>
+                <thead><tr><th>媒体</th><th>年份</th><th>季号</th><th>保留状态</th><th>抽屉内已选集号</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td><strong>贵妃生存法则</strong></td><td>2023</td><td>S01-S02</td><td>已完结</td><td><code>S01E01-E24、S02E01-E24</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>绝佳的解决师</strong></td><td>2024</td><td>S01</td><td>追更中</td><td><code>S01E01-E08</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <figcaption>单季与多季合集在表格和抽屉中统一按紧凑区间展示，不折行、不撞集号。</figcaption>
+        </figure>
+      </section>
+
+      <section id="steps">
+        <h2>交付步骤</h2>
+        <ol>
+          <li><strong>步骤 1：数据库迁移、季号工具函数与识别/选集升级</strong>
+            <ul>
+              <li>交付内容：新增迁移 <code>*_change_rss_media_season_number_to_list.ts</code> 并在隔离库验证 <code>up</code>/<code>down</code>；实现 <code>normalizeSeasons</code> / <code>parseSeasonList</code> / <code>seasonsOverlap</code>；更新 <code>RssMedia</code>、<code>RssTitleAnalysis</code>、AI 提示词与解析校验、<code>fileEpisodes</code> / <code>planTorrentFiles</code> / <code>manualTorrentSelection</code>（支持多季与按季子文件夹）。</li>
+              <li>验收条件：隔离库迁移可逆；单测覆盖 <code>贵妃生存法则 ... S01-S02 ...</code> 扁平 48 集与 <code>Season 01/</code> 子文件夹选集。</li>
+            </ul>
+          </li>
+          <li><strong>步骤 2：匹配/屏蔽/手动导入交集逻辑、前端展示与全量验收</strong>
+            <ul>
+              <li>交付内容：升级 <code>RssDownloadMatchService</code>、<code>planRssDownloads</code>、<code>matchesBlockedRssMedia</code>、<code>RssDownloadSyncService</code>、<code>RssMediaCatalogService</code> 与前端 <code>formatSeasons</code> / <code>downloadEpisodes</code> 展示；执行开发库迁移、<code>lint</code>、<code>build</code> 与全量测试。</li>
+              <li>验收条件：多季屏蔽/完结交集拦截、单季兼容、前端 <code>S01-S02</code> 与 <code>S01E01-E24、S02E01-E24</code> 展示均通过验证。</li>
+            </ul>
+          </li>
+        </ol>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">存量数据兼容</th><td>迁移后已有单季媒体自动转为两位串（如 <code>"01"</code>），界面仍显示 <code>S01</code>，原有下载记录与分集逻辑零回归。</td></tr>
+              <tr><th scope="row">多季合集识别与选集</th><td><code>贵妃生存法则 ... S01-S02 2023 ...</code> 可解析为 <code>seasonNumber: "01,02"</code>、<code>isSeasonPackCandidate: true</code>；扁平 48 集文件及按 <code>Season 01/</code>、<code>S02/</code> 分文件夹存放的文件均可完整选中且集号不冲突。</td></tr>
+              <tr><th scope="row">季号交集拦截</th><td>已完结或已屏蔽 <code>"01,02"</code> 时，新来的 <code>"01"</code>、<code>"02"</code> 或 <code>"01,02"</code> 均按交集规则跳过或拦截。</td></tr>
+              <tr><th scope="row">迁移可逆</th><td>隔离库验证 <code>up</code> 转换字段与数据、<code>down</code> 完整回退为 <code>SMALLINT UNSIGNED</code>。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

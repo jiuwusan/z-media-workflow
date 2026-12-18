@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>系统配置需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17263a;
+      --muted: #52647a;
+      --line: #d9e2ec;
+      --accent: #124d74;
+      --tint: #eef5f9;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fa;
+      font: 16px/1.72 system-ui, "Microsoft YaHei", sans-serif;
+    }
+    .document { max-width: 980px; margin: 28px auto; background: var(--paper); }
+    header { padding: 34px 48px 30px; background: var(--tint); border-top: 6px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .9rem; }
+    h1 { margin: .48rem 0 .52rem; font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.23; }
+    nav { display: flex; flex-wrap: wrap; gap: .35rem 1.15rem; padding: 16px 48px; border-bottom: 1px solid var(--line); }
+    nav a { color: var(--accent); text-underline-offset: .22em; }
+    main { padding: 0 48px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.36rem; margin: 0 0 .6rem; }
+    p, ul, ol { margin: .55rem 0 .9rem; }
+    ul, ol { padding-inline-start: 1.55rem; }
+    li + li { margin-top: .34rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .94rem; }
+    caption { text-align: left; color: var(--muted); margin-bottom: .35rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .55rem .7rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--tint); }
+    tbody th { font-weight: 620; }
+    code { color: var(--accent); font-size: .93em; }
+    .rule { margin: 1rem 0; padding: .6rem .9rem; background: var(--tint); border-left: 3px solid var(--accent); }
+    .screen {
+      margin: 0 0 1.1rem;
+      padding: clamp(12px, 3vw, 24px);
+      border: 1px solid #e2e2ed;
+      border-radius: 14px;
+      background: #f7f7fb;
+      color: #24243a;
+      font-size: .88rem;
+    }
+    .screen figcaption { margin-top: 12px; color: #606178; font-size: .83rem; }
+    .screen h3 { margin: .3rem 0 1rem; font-size: 1.45rem; }
+    .screen p { margin: .35rem 0; }
+    .screen-back { color: #5750b7; }
+    .service-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .service-card, .dialog {
+      min-width: 0;
+      padding: 14px;
+      border: 1px solid #e2e2ed;
+      border-radius: 12px;
+      background: #fff;
+    }
+    .service-card { display: flex; flex-direction: column; }
+    .service-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+    .service-head h4 { margin: 0; font-size: 1rem; }
+    .status { width: fit-content; padding: 0 8px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
+    .status-ok { color: #19633f; background: #e9f6ef; }
+    .status-off { color: #56586e; background: #ededf3; }
+    .status-failed { color: #9d3239; background: #fceced; }
+    .service-card dl { margin: .7rem 0 .45rem; }
+    .service-card dt, .last-check, .field-hint { color: #606178; }
+    .service-card dd { margin: 0 0 .35rem; overflow-wrap: anywhere; }
+    .screen code { color: #484299; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 10px; }
+    .action {
+      padding: 3px 8px;
+      border: 1px solid #dedee8;
+      border-radius: 6px;
+      color: #24243a;
+      font-size: .82rem;
+      font-weight: 600;
+    }
+    .action-primary { border-color: #5750b7; background: #5750b7; color: #fff; }
+    .dialog { width: min(100%, 430px); margin-inline: auto; padding: 18px; }
+    .dialog h3 { margin: 0 0 .8rem; }
+    .field { margin-top: .7rem; }
+    .field-name { display: block; font-weight: 600; }
+    .field-value { display: block; padding: 5px 9px; border: 1px solid #dedee8; border-radius: 6px; overflow-wrap: anywhere; }
+    .field-select { width: 100%; background: #fff; color: inherit; font: inherit; }
+    .field-hint { font-size: .8rem; }
+    .dialog .actions { justify-content: flex-end; }
+    @media (max-width: 620px) {
+      .document { margin: 0; }
+      header, nav, main { padding-inline: 18px; }
+      header { padding-block: 22px; }
+      th, td { padding: .4rem .5rem; }
+      .service-grid { grid-template-columns: 1fr; }
+    }
+    @media print {
+      @page { margin: 14mm; }
+      body, .document { background: white; margin: 0; }
+      header, nav, main { padding-inline: 0; }
+      header { padding-block: 12px; }
+      nav { display: none; }
+      h2 { break-after: avoid; }
+      tr { break-inside: avoid; }
+      thead { display: table-header-group; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-17</p>
+      <h1>系统配置</h1>
+      <p>管理员可维护 Jellyfin、qBittorrent、DeepSeek 以及飞书、钉钉 Webhook 的全局连接配置，在同一页面查看服务状态或发送测试通知，并由统一的消息通知聚合服务对外发送通知。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#configuration">配置项</a>
+      <a href="#notification-service">消息通知聚合服务</a>
+      <a href="#design">页面设计</a>
+      <a href="#status">访问状态与测试</a>
+      <a href="#acceptance">验收标准</a>
+      <a href="#implementation">开发步骤</a>
+    </nav>
+
+    <main>
+      <section id="configuration">
+        <h2>配置项和权限</h2>
+        <p>登录后的管理员从系统首页进入「系统配置」。各项外部服务与通知渠道分别保存全局配置、独立编辑和保存。页面及接口均校验管理员权限。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">服务 / 渠道</th><th scope="col">配置项</th><th scope="col">约定</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Jellyfin</th><td>服务地址、API Key</td><td>服务地址保留实例的路径前缀。例如已有实例的地址包含 <code>/jellyfin</code>。</td></tr>
+              <tr><th scope="row">qBittorrent</th><td>WebUI 服务地址、API Key</td><td>使用 qBittorrent 5.2.0 或以上版本的原生 API Key 鉴权。本地实例 5.2.3 已验证支持。</td></tr>
+              <tr><th scope="row">DeepSeek</th><td>API 地址、API Key、默认模型</td><td>API 地址预填 <code>https://api.deepseek.com</code> 并允许编辑。默认模型使用下拉选择，选项来自当前服务返回的模型列表。</td></tr>
+              <tr><th scope="row">飞书（Webhook）</th><td>Webhook 地址、签名密钥（可选）</td><td>存储于 <code>integration.feishu</code>。支持完整 HTTP/HTTPS Webhook 地址；允许留空清空以停用该渠道。填写签名密钥后发送时自动附带飞书 HMAC-SHA256 <code>timestamp</code> 与 <code>sign</code>。</td></tr>
+              <tr><th scope="row">钉钉（Webhook）</th><td>Webhook 地址、加签密钥（可选）</td><td>存储于 <code>integration.dingtalk</code>。支持带 <code>?access_token=...</code> 查询参数的 HTTP/HTTPS Webhook 地址；允许留空清空以停用该渠道。填写加签密钥后发送时自动拼接钉钉 HMAC-SHA256 <code>timestamp</code> 与 <code>sign</code>。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>配置保存在 MariaDB 通用配置表 <code>system_configs</code>。每组配置按 <code>name</code> 保存 JSON <code>value</code>，例如 <code>integration.jellyfin</code>、<code>integration.feishu</code>、<code>integration.dingtalk</code>。后端集中读取配置，优先查 Redis，缓存缺失、过期或不可用时查 MariaDB。缓存有效期为 5 分钟，保存后使对应缓存失效。</p>
+        <p>API Key 与 Webhook 签名密钥在 MariaDB 和 Redis 中以明文保存，管理员配置接口返回原值。卡片显示凭据是否已设置，编辑弹窗默认遮住中间六位，八位以内全部遮住。管理员点击眼睛即可在页面内查看或隐藏原值。查看原值不计为修改，编辑时留空表示保留现有密钥（飞书/钉钉支持勾选或操作清空签名密钥；清空 Webhook 地址即停用对应渠道）。Jellyfin、qBittorrent、DeepSeek 服务地址的协议、主机或端口变更时，需要重新填写 API Key；飞书、钉钉的 Webhook 地址发生来源变更且未清空时，如存在旧密钥则要求确认重新填写或显式清空密钥。</p>
+      </section>
+
+      <section id="notification-service">
+        <h2>消息通知聚合服务</h2>
+        <p>后端提供统一聚合入口 <code>MessageNotificationService</code>，供本系统各业务模块注入调用，屏蔽不同通知渠道的协议与签名差异。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">配置状态</th><th scope="col">聚合发送行为</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">飞书与钉钉均已配置</th><td>并发向两个渠道分别发送，单渠道失败不影响另一渠道投递。</td></tr>
+              <tr><th scope="row">仅配置其中一个渠道</th><td>仅向已配置的渠道发送，跳过未配置渠道。</td></tr>
+              <tr><th scope="row">均未配置</th><td>直接跳过，不发起任何外部 HTTP 请求。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>统一入参</strong>：<code>notify({ title?, content, format?: 'text' | 'markdown' })</code>，默认 <code>text</code>。飞书纯文本使用 <code>text</code>（带标题时拼接标题首行），Markdown 使用 <code>interactive</code> 卡片（含 <code>header</code> 标题与 <code>markdown</code> 正文）；钉钉分别使用 <code>text</code> 与 <code>markdown</code> 消息体。</li>
+          <li><strong>安全与结果校验</strong>：请求禁止自动重定向（<code>redirect: 'error'</code>），超时 10 秒。飞书校验 HTTP 2xx 且返回 JSON 中 <code>code === 0</code>（或 <code>StatusCode === 0</code>）；钉钉校验 HTTP 2xx 且返回 JSON 中 <code>errcode === 0</code>。日志严禁输出 Webhook token 与签名密钥。</li>
+          <li><strong>容错约定</strong>：业务调用 <code>notify()</code> 始终返回各渠道结果明细 <code>{ attempted, succeeded, results }</code>，单渠道或全部渠道异常均记录告警日志而不抛出异常阻断主流程；管理员通过 <code>POST /api/system-config/:service/test</code> 手动发送测试消息时，由 <code>sendTest(channel)</code> 直接返回单渠道成功或失败原因。</li>
+        </ul>
+      </section>
+
+      <section id="design">
+        <h2>页面设计</h2>
+        <p>首页为管理员展示「系统配置」入口。配置页沿用本系统的浅色样式，顶部保留「返回首页」。桌面端横排三张服务卡片，手机端改为单列。</p>
+        <figure class="screen" aria-labelledby="design-overview">
+          <span class="screen-back">返回首页</span>
+          <h3>系统配置</h3>
+          <div class="service-grid">
+            <article class="service-card">
+              <div class="service-head"><h4>Jellyfin</h4><span class="status status-ok">就绪</span></div>
+              <dl>
+                <dt>服务地址</dt><dd><code>http://jellyfin.local:8096/jellyfin</code></dd>
+                <dt>API Key</dt><dd>已设置</dd>
+              </dl>
+              <p class="last-check">最近检查 14:20</p>
+              <div class="actions"><span class="action">编辑</span><span class="action">重新检测</span></div>
+            </article>
+            <article class="service-card">
+              <div class="service-head"><h4>qBittorrent</h4><span class="status status-failed">无法访问</span></div>
+              <dl>
+                <dt>服务地址</dt><dd><code>http://qbittorrent.local:8080</code></dd>
+                <dt>API Key</dt><dd>已设置</dd>
+              </dl>
+              <p class="last-check">最近检查 14:20</p>
+              <p>原因：API Key 未通过验证。</p>
+              <div class="actions"><span class="action">编辑</span><span class="action">重新检测</span></div>
+            </article>
+            <article class="service-card">
+              <div class="service-head"><h4>DeepSeek</h4><span class="status status-off">未配置</span></div>
+              <dl>
+                <dt>API 地址</dt><dd><code>https://api.deepseek.com</code></dd>
+                <dt>API Key</dt><dd>未设置</dd>
+                <dt>默认模型</dt><dd>-</dd>
+              </dl>
+              <div class="actions"><span class="action action-primary">配置</span></div>
+            </article>
+            <article class="service-card">
+              <div class="service-head"><h4>飞书</h4><span class="status status-ok">已配置</span></div>
+              <dl>
+                <dt>Webhook 地址</dt><dd><code>https://open.feishu.cn/open-apis/bot/v2/hook/••••••</code></dd>
+                <dt>签名密钥</dt><dd>已设置</dd>
+              </dl>
+              <p class="last-check">测试成功 14:22</p>
+              <div class="actions"><span class="action">编辑</span><span class="action">发送测试消息</span></div>
+            </article>
+            <article class="service-card">
+              <div class="service-head"><h4>钉钉</h4><span class="status status-off">未配置</span></div>
+              <dl>
+                <dt>Webhook 地址</dt><dd><code>-</code></dd>
+                <dt>加签密钥</dt><dd>未设置</dd>
+              </dl>
+              <div class="actions"><span class="action action-primary">配置</span></div>
+            </article>
+          </div>
+          <figcaption id="design-overview">系统配置页示意。三项基础服务自动检测状态，飞书与钉钉 Webhook 仅在手动点击「发送测试消息」时外发。</figcaption>
+        </figure>
+
+        <figure class="screen" aria-labelledby="design-webhook-edit">
+          <div class="dialog">
+            <h3>编辑 飞书</h3>
+            <div class="field">
+              <span class="field-name">Webhook 地址</span>
+              <span class="field-value">https://open.feishu.cn/open-apis/bot/v2/hook/…</span>
+              <p class="field-hint">留空保存可清空并停用飞书通知。</p>
+            </div>
+            <div class="field">
+              <span class="field-name">签名密钥（可选）</span>
+              <span class="field-value field-hint">示例前缀••••••示例后缀</span>
+              <p class="field-hint">留空保留当前密钥；勾选「清空密钥」可移除签名校验。</p>
+            </div>
+            <div class="actions"><span class="action">取消</span><span class="action action-primary">保存</span></div>
+          </div>
+          <figcaption id="design-webhook-edit">飞书 / 钉钉 Webhook 编辑弹窗示意。</figcaption>
+        </figure>
+
+        <figure class="screen" aria-labelledby="design-edit">
+          <div class="dialog">
+            <h3>编辑 DeepSeek</h3>
+            <div class="field"><span class="field-name">API 地址</span><span class="field-value">https://api.deepseek.com</span></div>
+            <div class="field">
+              <span class="field-name">API Key</span>
+              <span class="field-value field-hint">示例前缀••••••示例后缀</span>
+              <p class="field-hint">点击眼睛查看原值，留空保留当前密钥。</p>
+            </div>
+            <div class="field">
+              <label class="field-name" for="design-deepseek-model">默认模型</label>
+              <select class="field-value field-select" id="design-deepseek-model" aria-describedby="design-model-hint">
+                <option value="deepseek-flash">deepseek-flash</option>
+                <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+              </select>
+              <p class="field-hint" id="design-model-hint">示例选项。实际选项以服务返回的模型列表为准。</p>
+            </div>
+            <div class="actions"><span class="action">取消</span><span class="action action-primary">保存</span></div>
+          </div>
+          <figcaption id="design-edit">DeepSeek 编辑弹窗示意。Jellyfin 和 qBittorrent 的弹窗包含服务地址与 API Key。</figcaption>
+        </figure>
+        <p>未配置时显示「配置」。保存后回到对应卡片并显示「检测中」，收到结果后更新状态和检查时间。校验或保存失败时保留弹窗和已输入内容。已保存但尚未取得模型列表时，DeepSeek 可在首次检测成功后再选择默认模型。</p>
+      </section>
+
+      <section id="status">
+        <h2>访问状态与测试</h2>
+        <p>Jellyfin、qBittorrent 和 DeepSeek 在进入页面、保存配置或点击「重新检测」时发起只读探测并更新状态与检查时间。飞书与钉钉 Webhook 没有只读探活接口，页面打开时不自动请求，卡片仅展示「已配置 / 未配置」，并由管理员按需点击「发送测试消息」验证连通性。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">状态</th><th scope="col">判定</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">未配置</th><td>基础服务缺少服务地址或 API Key；Webhook 渠道未配置 Webhook 地址。</td></tr>
+              <tr><th scope="row">已配置</th><td>飞书 / 钉钉已保存有效 Webhook 地址，等待业务调用或手动测试。</td></tr>
+              <tr><th scope="row">检测中 / 发送中</th><td>已发起只读探测或测试消息请求，正在等待响应。</td></tr>
+              <tr><th scope="row">就绪 / 测试成功</th><td>基础服务完成只读 API 探测且响应合规；Webhook 手动发送测试消息成功且上游业务码为 0。</td></tr>
+              <tr><th scope="row">无法访问 / 发送失败</th><td>连接失败、请求超时、鉴权或签名校验失败、上游业务码非 0 或响应格式不符。页面展示简短原因。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Jellyfin 读取系统信息，qBittorrent 读取应用版本，DeepSeek 读取模型列表。DeepSeek 可以正常访问且已选模型不在最新列表时，页面另行提示重新选择。基础服务检查不会启动下载、刷新媒体库或发起模型推理。</p>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <ul>
+          <li>管理员能分别保存五项配置（三项基础服务 + 飞书、钉钉 Webhook），刷新页面后值保持。普通用户无入口，直接请求管理接口被拒绝。</li>
+          <li>管理员获取配置时收到原密钥，编辑弹窗默认展示脱敏值，点击眼睛在页面内切换显示。仅查看或修改普通字段时保留原密钥，输入新密钥可替换；飞书/钉钉支持清空 Webhook 地址以停用，也支持清空可选签名密钥。</li>
+          <li>真实基础服务地址与密钥可用时显示「就绪」，异常时显示「无法访问」及原因。打开系统配置页时不会自动向飞书或钉钉发群消息；点击「发送测试消息」后正确发送并反馈成功或失败原因。</li>
+          <li><code>MessageNotificationService.notify()</code> 聚合规则验证：飞书与钉钉均配置时并发都发送且单渠道失败互不影响；仅配置其一时只发该渠道；均未配置时不发起请求；带签名密钥时正确附带飞书/钉钉 HMAC-SHA256 签名并校验上游返回码。</li>
+          <li>DeepSeek 的默认模型使用下拉框，选项与接口返回的列表一致。所选模型可保存，已选模型从列表移除时提示重新选择。</li>
+        </ul>
+      </section>
+
+      <section id="implementation">
+        <h2>开发步骤与确认节点</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">步骤</th><th scope="col">交付内容</th><th scope="col">本步验收</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">1. 配置模型和接口</th><td>新增通用配置表迁移、Redis 缓存和配置读写，接入管理员鉴权。</td><td>隔离库验证迁移可执行和回退、缓存命中和回源、保存后刷新、密钥保留与替换，以及仅管理员可读取配置。</td></tr>
+              <tr><th scope="row">2. 服务探测与模型列表</th><td>接入三项只读探测和 DeepSeek 模型列表，返回统一的状态与失败原因。</td><td>验证正常连接、鉴权失败、连接失败、超时和异常响应。</td></tr>
+              <tr><th scope="row">3. 配置页面与整体验收</th><td>实现系统配置入口、三组表单、访问状态及重新检测，联调前后端。</td><td>浏览器验证配置持久化、状态更新、默认模型选择和权限，逐项对照本文验收。</td></tr>
+              <tr><th scope="row">4. 飞书与钉钉 Webhook 及聚合通知</th><td>新增初始化迁移，扩展系统配置支持飞书/钉钉 Webhook 与可选签名密钥的保存/清空/测试发送，实现 <code>MessageNotificationService</code> 聚合发送服务及前端配置卡片。</td><td>隔离库验证迁移升降级，单测覆盖双发/单发/零发、签名算法、容错与鉴权，浏览器验收系统配置页五张卡片及 Webhook 弹窗交互。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="rule">每步完成后提交验证结果，收到用户确认后进入下一步。</p>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

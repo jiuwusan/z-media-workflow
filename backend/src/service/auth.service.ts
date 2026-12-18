@@ -1,97 +1,75 @@
-import { HttpException, HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import { createHash, randomBytes } from 'node:crypto';
-import { ConfigService } from '@nestjs/config';
-import type { Environment } from '../config/environment';
-import { AdministratorRepository } from '../persistence/administrator.repository';
-import { RedisConnection } from '../persistence/redis.connection';
+import { createHash } from 'node:crypto';
+import { HttpException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ApiCode } from '../model/api-response.model';
+import { User } from '../model/user.entity';
+import type { AuthUser } from '../util/auth-request';
 import { verifyPassword } from '../util/password';
+import { DatabaseService } from './database.service';
+import { RedisService } from './redis.service';
+import { SessionService } from './session.service';
 
-export const SESSION_MAX_AGE = 8 * 60 * 60;
-const COUNT_LOGIN = `
-  local attempts = redis.call('INCR', KEYS[1])
-  if attempts == 1 then redis.call('EXPIRE', KEYS[1], 60) end
-  return attempts
-`;
+const dummyCredentials = { passwordHash: '0'.repeat(64), passwordSalt: '0'.repeat(32) };
 
-async function waitForRedis<T>(command: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('Redis operation timed out')), 2000);
-  });
-
-  try {
-    return await Promise.race([command, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
+/** 生成 Redis 键所需的摘要，避免在 Redis 中存储浏览器会话令牌。 */
+function digest(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
 }
 
 @Injectable()
 export class AuthService {
-  private readonly prefix: string;
-
+  /** 注入账号查询、限流和会话管理依赖。 */
   constructor(
-    private readonly administrators: AdministratorRepository,
-    private readonly redis: RedisConnection,
-    config: ConfigService<Environment, true>,
-  ) {
-    this.prefix = `z-media-workflow:${config.get('MYSQL_DATABASE', { infer: true })}:auth:`;
-  }
+    private readonly database: DatabaseService,
+    private readonly redis: RedisService,
+    private readonly sessions: SessionService,
+  ) {}
 
-  async login(username: string, password: string, clientAddress: string, previousToken?: string): Promise<string> {
-    try {
-      const client = this.client();
-      const attemptsKey = this.prefix + 'login-attempts:' + createHash('sha256').update(clientAddress).digest('hex');
-      const attempts = await waitForRedis(client.eval(COUNT_LOGIN, { keys: [attemptsKey] }));
-      if (Number(attempts) > 10) {
-        throw new HttpException('登录尝试过于频繁，请稍后重试', HttpStatus.TOO_MANY_REQUESTS);
-      }
+  /** 校验账号密码，创建新的限时会话并撤销当前浏览器提交的旧会话。 */
+  async login(username: string, password: string, previousToken?: string) {
+    const users = await this.database.getRepository(User);
+    const user = await users.findOne({
+      where: { username },
+      select: {
+        id: true, username: true, role: true, isDisabled: true, isDeleted: true,
+        passwordHash: true, passwordSalt: true, sessionVersion: true,
+      },
+    });
+    // 查到账号后按账号 ID 限流，避免通过修改用户名大小写绕过。
+    const account = user ? `id:${user.id}` : `name:${digest(username.toLowerCase())}`;
+    const rateKey = `auth:login:${account}`;
+    await this.recordAttempt(rateKey);
 
-      const administrator = await this.administrators.findForLogin(username);
-      if (!administrator || administrator.username !== username ||
-          !await verifyPassword(password, administrator.passwordHash)) {
-        throw new UnauthorizedException('用户名或密码错误');
-      }
-
-      const token = randomBytes(32).toString('hex');
-      await this.revoke(previousToken);
-      await waitForRedis(this.client().set(this.sessionKey(token), '1', { EX: SESSION_MAX_AGE }));
-      return token;
-    } catch (error) {
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new ServiceUnavailableException('暂时无法登录，请稍后重试');
-    }
-  }
-
-  async isAuthenticated(token: string | undefined): Promise<boolean> {
-    if (!token) {
-      return false;
+    // 不存在的账号也执行密码派生，使两种失败的处理流程一致。
+    const valid = await verifyPassword(password, user ?? dummyCredentials);
+    if (!user || !valid || user.isDisabled || user.isDeleted) {
+      throw new UnauthorizedException({ code: ApiCode.InvalidCredentials, message: '账号或密码错误' });
     }
 
-    try {
-      return await waitForRedis(this.client().get(this.sessionKey(token))) === '1';
-    } catch {
-      throw new ServiceUnavailableException('暂时无法验证会话，请稍后重试');
-    }
-  }
-
-  async revoke(token: string | undefined): Promise<void> {
-    if (token) {
-      try {
-        await waitForRedis(this.client().del(this.sessionKey(token)));
-      } catch {
-        throw new ServiceUnavailableException('暂时无法结束会话，请稍后重试');
+    return this.database.transaction(async manager => {
+      // 密码验证后重新锁定并核对账号版本，避免与禁用、启用或删除并发时签发旧会话。
+      const current = await manager.getRepository(User).findOne({
+        where: { id: user.id, sessionVersion: user.sessionVersion, isDisabled: false, isDeleted: false },
+        select: { id: true, username: true, role: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!current) {
+        throw new UnauthorizedException({ code: ApiCode.InvalidCredentials, message: '账号或密码错误' });
       }
+      const identity: AuthUser = { id: current.id, username: current.username, role: current.role };
+      const token = await this.sessions.issue(identity, user.sessionVersion, rateKey, previousToken);
+      return { user: identity, token };
+    });
+  }
+
+  /** 撤销指定浏览器会话，使该令牌无法继续访问受保护接口。 */
+  async logout(token: string): Promise<void> {
+    await this.sessions.revokeToken(token);
+  }
+
+  /** 限制账号在 15 分钟内的登录尝试次数。 */
+  private async recordAttempt(key: string): Promise<void> {
+    if (await this.redis.incrementWithExpiry(key, 900) > 10) {
+      throw new HttpException('尝试次数过多，请稍后再试', HttpStatus.TOO_MANY_REQUESTS);
     }
-  }
-
-  private client() {
-    return this.redis.client.withCommandOptions({ abortSignal: AbortSignal.timeout(2000) });
-  }
-
-  private sessionKey(token: string): string {
-    return this.prefix + 'session:' + createHash('sha256').update(token).digest('hex');
   }
 }

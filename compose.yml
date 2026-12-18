@@ -1,0 +1,17 @@
+name: z-media-workflow
+
+services:
+  app:
+    image: jiuwusan/z-media-workflow:${IMAGE_TAG:-latest}
+    pull_policy: always
+    restart: always
+    env_file:
+      - compose.env
+    ports:
+      - "3000:3000"
+    networks:
+      - wk
+
+networks:
+  wk:
+    external: true

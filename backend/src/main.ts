@@ -1,26 +1,15 @@
-import { Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
-import { EnvironmentError, type Environment } from './config/environment';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { AppModule } from './app.module';
+import { ApiHttpAdapter } from './middleware/api-http.adapter';
 
-async function bootstrap(): Promise<void> {
-  const { AppModule } = await import('./app.module.js');
-  const app = await NestFactory.create(AppModule, { abortOnError: false });
-
-  try {
-    const config = app.get(ConfigService<Environment, true>);
-    app.enableShutdownHooks();
-    await app.listen(config.get('PORT', { infer: true }), config.get('HOST', { infer: true }));
-  } catch (error) {
-    await app.close();
-    throw error;
-  }
+async function bootstrap() {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, new ApiHttpAdapter());
+  app.useBodyParser('json', { limit: '512kb' });
+  app.setGlobalPrefix('api');
+  app.enableShutdownHooks();
+  await app.listen(3001, '127.0.0.1');
 }
 
-void bootstrap().catch((error: unknown) => {
-  const message = error instanceof EnvironmentError
-    ? error.message
-    : '服务启动失败，请检查环境配置、监听端口和数据库服务';
-  new Logger('Bootstrap').error(message);
-  process.exitCode = 1;
-});
+void bootstrap();

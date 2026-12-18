@@ -1,66 +1,52 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { isIP } from 'node:net';
-import type { Environment } from '../config/environment';
-import { AuthService, SESSION_MAX_AGE } from '../service/auth.service';
-import { readCredentials, requireJson } from './http-request';
-import { readSessionToken, sessionCookie } from '../util/session-cookie';
-import { SessionGuard } from './session.guard';
+import { BadRequestException, Body, Controller, Get, Header, Headers, Post, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { Public } from '../middleware/public-route';
+import { AuthService } from '../service/auth.service';
+import { readSessionToken, sessionCookie, sessionCookieOptions, sessionSeconds } from '../util/auth-request';
+import type { AuthRequest } from '../util/auth-request';
+import { requireJson } from '../util/http';
 
-interface CookieResponse {
-  setHeader(name: string, value: string): void;
-}
+type LoginCredentials = { username?: unknown; password?: unknown };
 
 @Controller('auth')
 export class AuthController {
-  constructor(
-    private readonly auth: AuthService,
-    private readonly config: ConfigService<Environment, true>,
-  ) {}
+  /** 注入处理登录校验和会话管理的服务。 */
+  constructor(private readonly auth: AuthService) {}
 
+  /** 接收账号密码并在校验成功后写入 HttpOnly 会话 Cookie。 */
+  @Public(true)
   @Post('login')
-  @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   async login(
     @Headers('content-type') contentType: string | undefined,
-    @Headers('cookie') cookie: string | undefined,
-    @Headers('x-forwarded-for') forwardedFor: string | undefined,
-    @Req() request: { socket: { remoteAddress?: string } },
-    @Body() body: unknown,
-    @Res({ passthrough: true }) response: CookieResponse,
+    @Body() body: LoginCredentials | undefined,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
   ) {
     requireJson(contentType);
-    const { username, password } = readCredentials(body);
-    const forwardedAddress = this.config.get('LOGIN_TRUST_PROXY', { infer: true })
-      ? forwardedFor?.split(',').at(-1)?.trim()
-      : undefined;
-    const address = forwardedAddress && isIP(forwardedAddress) ? forwardedAddress : request.socket.remoteAddress;
-    const token = await this.auth.login(username, password, address ?? '', readSessionToken(cookie));
-    this.setSession(response, token, SESSION_MAX_AGE);
-    return { authenticated: true };
+    const username = typeof body?.username === 'string' ? body.username.trim() : '';
+    const password = body?.password;
+    if (!username || username.length > 64 || typeof password !== 'string' || !password || password.length > 128) {
+      throw new BadRequestException('请输入有效的账号和密码');
+    }
+
+    const { user, token } = await this.auth.login(username, password, readSessionToken(request));
+    response.cookie(sessionCookie, token, { ...sessionCookieOptions(), maxAge: sessionSeconds * 1000 });
+    return user;
   }
 
-  @Get('session')
-  @UseGuards(SessionGuard)
+  /** 返回通过全局 Guard 校验后的当前账号。 */
+  @Get('me')
   @Header('Cache-Control', 'no-store')
-  session() {
-    return { authenticated: true };
+  me(@Req() request: AuthRequest) {
+    return request.authUser;
   }
 
+  /** 删除当前服务端会话并清除浏览器 Cookie。 */
   @Post('logout')
-  @HttpCode(204)
   @Header('Cache-Control', 'no-store')
-  async logout(
-    @Headers('content-type') contentType: string | undefined,
-    @Headers('cookie') cookie: string | undefined,
-    @Res({ passthrough: true }) response: CookieResponse,
-  ) {
-    requireJson(contentType);
-    await this.auth.revoke(readSessionToken(cookie));
-    this.setSession(response, '', 0);
-  }
-
-  private setSession(response: CookieResponse, token: string, maxAge: number): void {
-    response.setHeader('Set-Cookie', sessionCookie(token, maxAge, this.config.get('SESSION_COOKIE_SECURE', { infer: true })));
+  async logout(@Req() request: AuthRequest, @Res({ passthrough: true }) response: Response) {
+    await this.auth.logout(request.sessionToken);
+    response.clearCookie(sessionCookie, sessionCookieOptions());
   }
 }

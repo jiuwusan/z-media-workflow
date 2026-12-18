@@ -1,0 +1,435 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { parseRssDownloadPreferences, filterRssCandidate, matchesBlockedRssMedia, planRssDownloads } = require('../src/util/rss-download-match.ts');
+const { RssDownloadMatchService } = require('../src/service/rss-download-match.service.ts');
+const { RssDownloadPreferencesService } = require('../src/service/rss-download-preferences.service.ts');
+const { readRssItems } = require('../src/util/rss-items.ts');
+
+const preferences = {
+  enabled: true, scanIntervalMinutes: 15, queueAddIntervalSeconds: 0,
+  episodeCategory: 'episodes', seasonCategory: 'seasons',
+  selected: { resolution: ['1080p', '2160p'], videoCodec: ['hevc'] }, blockedWords: ' sample \n\nSample\na,b\nsample ',
+};
+const option = (category, value, priority = 100) => ({ category, value, priority, displayName: value, aliases: [], enabled: true });
+const options = [option('resolution', '1080p', 5), option('resolution', '2160p', 10),
+  option('videoCodec', 'hevc'), option('blockedWord', 'sample')];
+const analysis = {
+  name: 'North Shore', nameZh: null, seasonNumber: '02', releaseYear: 2026, episodes: '04,05,06',
+  parseStatus: 'parsed', parseError: null, resolution: '1080p', videoCodec: 'H265', audioCodec: 'AAC',
+  releaseGroup: null, dynamicRanges: [], isSeasonPackCandidate: false,
+};
+const categories = ['episodes', 'seasons'];
+
+function entry(id, uid, specs = {}, title = id) {
+  return {
+    feed: { uid, name: 'Feed ' + uid }, article: { id, title, torrentURL: 'https://example.invalid/' + id },
+    analysis: { ...analysis, ...specs },
+  };
+}
+
+test('preferences validate the enable switch and preserve case-sensitive, newline-separated words', () => {
+  const result = parseRssDownloadPreferences(preferences);
+  assert.equal(result.settings.enabled, true);
+  assert.equal(result.settings.queueAddIntervalSeconds, 0);
+  assert.equal(Object.hasOwn(parseRssDownloadPreferences({ ...preferences, feedUids: ['a'] }).settings, 'feedUids'), false);
+  assert.deepEqual(result.blockedWords, ['sample', 'Sample', 'a,b']);
+  const priorities = [{ category: 'resolution', value: '1080p', priority: 3 }];
+  assert.deepEqual(parseRssDownloadPreferences({ ...preferences, priorities }).priorities, priorities);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, priorities: [...priorities, ...priorities] }), /重复/);
+  const unconfigured = parseRssDownloadPreferences({ ...preferences, selected: {}, episodeCategory: null, seasonCategory: null });
+  assert.equal(unconfigured.settings.enabled, true);
+  assert.equal(unconfigured.settings.episodeCategory, null);
+  assert.equal(parseRssDownloadPreferences({ ...preferences, enabled: false, selected: {} }).settings.enabled, false);
+});
+
+test('preferences enable scanning without requiring a dictionary, categories or an upstream request', async () => {
+  let saved = { enabled: false, feedUids: ['deleted'], revision: 'legacy' };
+  const dictionary = { find: async () => [], save: async () => {} };
+  const manager = { getRepository: entity => entity.name === 'SystemConfig'
+    ? { findOne: async () => ({ value: saved }) } : dictionary };
+  const service = new RssDownloadPreferencesService(
+    { update: async (_key, mutate) => { saved = await mutate(saved, manager); } },
+    { transaction: async work => work(manager) },
+    { readDownloadSnapshot: async () => assert.fail('saving should not query qBittorrent') },
+  );
+  assert.equal(Object.hasOwn(await service.read(), 'feedUids'), false);
+  const initial = { ...preferences, selected: {}, blockedWords: '', episodeCategory: null, seasonCategory: null };
+  assert.equal((await service.save(initial)).enabled, true);
+  assert.equal(Object.hasOwn(saved, 'feedUids'), false);
+  const initialRevision = saved.revision;
+  await service.save({ ...initial, episodeCategory: 'unavailable' });
+  assert.notEqual(saved.revision, initialRevision);
+});
+
+test('filters OR within a category, AND across categories, and applies literal case-sensitive exclusions', () => {
+  const settings = parseRssDownloadPreferences(preferences).settings;
+  assert.equal(filterRssCandidate(entry('A', 'a', {}, 'Movie Sample'), options, settings, categories).status, 'matched');
+  assert.equal(filterRssCandidate(entry('A', 'a', {}, 'Movie sample'), options, settings, categories).status, 'blocked');
+  assert.equal(filterRssCandidate(entry('A', 'a', {resolution: '2160p'}), options, settings, categories).status, 'matched');
+  assert.equal(filterRssCandidate(entry('A', 'a', {videoCodec: 'AV1'}), options, settings, categories).status, 'filtered');
+  assert.equal(filterRssCandidate(entry('A', 'a', {videoCodec: null}), options, settings, categories).status, 'filtered');
+  assert.equal(filterRssCandidate(entry('A', 'a'), [], settings, categories).status, 'filtered');
+  assert.equal(filterRssCandidate(entry('A', 'a'), options, settings, ['seasons']).status, 'category_unavailable');
+});
+
+test('ranks across feeds and only records unoccupied episodes with a null qBittorrent hash', () => {
+  const settings = parseRssDownloadPreferences(preferences).settings;
+  const a = filterRssCandidate(entry('A', 'a'), options, settings, categories);
+  const b = filterRssCandidate(entry('B', 'b', {resolution:'2160p',episodes:'05,06,07'}), options, settings, categories);
+  const high = planRssDownloads([b, a], [], []);
+  assert.deepEqual(high.pending.map(row => [row.rssName,row.title,row.episodes,row.torrentHash,row.status]), [
+    ['Feed a','A','04,05,06',null,'pending'], ['Feed b','B','07',null,'pending'],
+  ]);
+  assert.equal(high.pendingMedia.length, 1);
+  assert.ok(high.pending.every(row => row.mediaId === high.pendingMedia[0].id && row.type === 'episode'));
+  assert.ok(high.pending.every(row => ['name','nameZh','releaseYear','seasonNumber','isEnded'].every(key=>!Object.hasOwn(row,key))));
+  const repeated = planRssDownloads([b, a], high.pendingMedia, high.pending);
+  assert.equal(repeated.pending.length, 0);
+  assert.deepEqual(repeated.decisions.map(item => item.status), ['duplicate', 'duplicate']);
+});
+
+test('a retained season record blocks later candidates regardless of download outcome', () => {
+  const settings = parseRssDownloadPreferences(preferences).settings;
+  const episode = filterRssCandidate(entry('E', 'a'), options, settings, categories);
+  const season = filterRssCandidate(entry('S', 'b', {isSeasonPackCandidate:true,episodes:''}), options, settings, categories);
+  const first = planRssDownloads([episode, season], [], []);
+  assert.deepEqual(first.pending.map(row => row.type), ['season']);
+  assert.equal(first.pendingMedia[0].isEnded, true);
+  const failed = {...first.pending[0],status:'failed'};
+  const later = planRssDownloads([episode], first.pendingMedia, [failed]);
+  assert.equal(later.pending.length, 0);
+  const deleted = planRssDownloads([episode], [{...first.pendingMedia[0],isEnded:false}], []);
+  assert.equal(deleted.pending[0].type, 'episode');
+});
+
+function matchHarness(delivery = { deliver: async () => new Set() }) {
+  const { settings } = parseRssDownloadPreferences(preferences);
+  const dictionary = options.map(option => ({ ...option }));
+  const rows = [];
+  const mediaRows = [];
+  const cursor = new Map();
+  const calls = [];
+  const queries = [];
+  const items = [
+    { uid: 'a', name: 'Feed a', articles: [entry('A', 'a').article] },
+    { uid: 'b', name: 'Feed b', articles: [entry('B', 'b').article] },
+  ];
+  const failures = { database: false, analysis: false };
+  const media = { findBy: async scopes => mediaRows.filter(row => scopes.some(scope =>
+    (scope.seasonNumber === undefined || row.seasonNumber === scope.seasonNumber)
+      && (scope.name ? row.name?.toLowerCase() === scope.name.toLowerCase() : row.nameZh === scope.nameZh)
+      && (scope.releaseYear === undefined || (typeof scope.releaseYear === 'number'
+        ? row.releaseYear === scope.releaseYear : row.releaseYear === null)))),
+    insert: async entries => { mediaRows.push(...entries); },
+    update: async ({id},changes) => { Object.assign(mediaRows.find(row=>row.id===id),changes); },
+  };
+  const downloads = { find: async ({where}) => {
+    queries.push(where);
+    if (where.torrentURL) return rows.filter(row=>where.torrentURL.value.includes(row.torrentURL));
+    return rows.filter(row=>where.mediaId.value.includes(row.mediaId) && row.type === where.type);
+  }, insert: async entries => {
+    if (failures.database) throw new Error('database insert failed');
+    rows.push(...entries);
+  } };
+  const getRepository = entity => entity.name === 'SystemConfig' ? { findOne: async () => ({ value: settings }) }
+    : entity.name === 'RssMedia' ? media : downloads;
+  let reads = 0;
+  const service = new RssDownloadMatchService(
+    { snapshot: async () => ({ settings: { ...settings }, options: dictionary.map(option => ({ ...option })) }) },
+    { readDownloadSnapshot: async () => { reads++; return { clientKey: 'qbt-home', items, categories }; } },
+    { inspect: async (title, remember) => {
+      calls.push([title, remember]);
+      if (failures.analysis && title === 'C') throw new Error('upstream');
+      if (title === 'S') return { ...analysis, isSeasonPackCandidate:true, episodes:'' };
+      if (title === 'NEW') return { ...analysis, episodes:'08' };
+      return title === 'B' ? { ...analysis, resolution: '2160p', episodes: '05,06,07' } : analysis;
+    } },
+    { getRepository, transaction: async work => {
+      const before = [...mediaRows];
+      try {return await work({getRepository});}
+      catch (error) {mediaRows.splice(0,mediaRows.length,...before);throw error;}
+    } },
+    { get: async key => cursor.get(key) ?? null, set: async (key, value) => { cursor.set(key, value); } },
+    { getMany: async () => new Map() },
+    delivery,
+  );
+  return { service, rows, mediaRows, queries, cursor, calls, failures, items, settings, dictionary, get reads() { return reads; } };
+}
+
+test('an empty dictionary still scans unblocked titles and short-circuits keyword-blocked titles before AI recognition', async () => {
+  const h = matchHarness({ deliver: async urls => {
+    assert.deepEqual(urls, []);
+    return new Set();
+  } });
+  h.dictionary.splice(0, h.dictionary.length, option('blockedWord', 'sample'));
+  h.settings.episodeCategory = null;
+  h.settings.seasonCategory = null;
+  h.items[0].articles.push(entry('C', 'a', {}, 'C sample').article, { id: 'D', title: 'D' });
+
+  assert.deepEqual(await h.service.scan(() => false), { processed: 4, failed: 0, queued: 0 });
+  // 命中关键词屏蔽的 'C sample' 直接跳过识别与后续全部步骤，但同样推进游标计入已处理。
+  assert.deepEqual(h.calls, [['A', true], ['D', true], ['B', true]]);
+  await h.service.scan(() => false);
+  assert.equal(h.calls.length, 3);
+  assert.deepEqual(h.rows, []);
+});
+
+test('a new preference revision only re-matches the articles retained in the current snapshot', async () => {
+  const h = matchHarness();
+  h.items[0].articles.push({ ...entry('NEW', 'a').article });
+  h.dictionary.forEach(option => { option.enabled = false; });
+  assert.equal((await h.service.scan(() => false)).queued, 0);
+  assert.deepEqual(h.calls.map(([title]) => title), ['A', 'NEW', 'B']);
+
+  h.items[0].articles.shift();
+  h.dictionary.find(option => option.value === '1080p').enabled = true;
+  h.settings.revision = 'parameters-updated';
+  h.calls.length = 0;
+  assert.equal((await h.service.scan(() => false)).queued, 1);
+  assert.deepEqual(h.calls.map(([title]) => title), ['NEW', 'B']);
+  assert.deepEqual(h.rows.map(row => row.torrentURL), ['https://example.invalid/NEW']);
+
+  h.settings.revision = 'parameters-saved-again';
+  assert.equal((await h.service.scan(() => false)).queued, 0);
+  assert.equal(h.rows.length, 1);
+});
+
+test('queue delivery runs after commit and a lost response retains the affected cursor', async () => {
+  const deliveries = [];
+  let fail = true;
+  const h = matchHarness({
+    enabled: true,
+    deliver: async urls => {
+      assert.equal(h.rows.length, 2);
+      deliveries.push(urls);
+      return fail ? new Set(['https://example.invalid/A']) : new Set();
+    },
+  });
+  h.failures.database = true;
+  await assert.rejects(() => h.service.scan(() => false), /database insert failed/);
+  assert.equal(deliveries.length, 0);
+  h.failures.database = false;
+  assert.equal((await h.service.scan(() => false)).queued, 2);
+  assert.equal(h.cursor.size, 1);
+  fail = false;
+  assert.equal((await h.service.scan(() => false)).queued, 0);
+  assert.deepEqual(deliveries, [
+    ['https://example.invalid/A', 'https://example.invalid/B'], ['https://example.invalid/A'],
+  ]);
+  assert.equal(h.cursor.size, 2);
+});
+
+test('preview reads episode records only for matched media and checks candidate URLs separately', async () => {
+  const h = matchHarness();
+  h.mediaRows.push(
+    {id:'relevant',name:'North Shore',nameZh:null,seasonNumber:2,releaseYear:2026,isEnded:false},
+    {id:'unrelated',name:'North Shore',nameZh:null,seasonNumber:3,releaseYear:2026,isEnded:false},
+  );
+  h.rows.push(
+    {id:'matched-record',mediaId:'relevant',type:'episode',episodes:'05,06',torrentURL:'https://example.invalid/old'},
+    {id:'unrelated-record',mediaId:'unrelated',type:'episode',episodes:'04,07',torrentURL:'https://example.invalid/other'},
+  );
+  const preview = await h.service.preview();
+  assert.deepEqual(h.queries.map(where=>[where.torrentURL?.value, where.mediaId?.value]),[
+    [['https://example.invalid/A','https://example.invalid/B'],undefined],
+    [undefined,['relevant']],
+  ]);
+  assert.deepEqual(preview.items.map(row=>row.episodes),['04','07']);
+});
+
+test('removing a season lets deferred episodes match without requeuing the processed season article', async () => {
+  const h = matchHarness();
+  h.items.splice(0,h.items.length,{uid:'a',name:'Feed a',articles:[entry('E','a').article,entry('S','a').article]});
+  assert.equal((await h.service.scan(() => false)).queued,1);
+  assert.equal(h.rows[0].type,'season');
+  assert.equal(h.mediaRows[0].createdAt.getTime(), h.rows[0].createdAt.getTime());
+  assert.equal(h.mediaRows[0].endedAt.getTime(), h.rows[0].createdAt.getTime());
+  h.rows[0].status = 'failed';
+  assert.equal((await h.service.scan(() => false)).queued,0);
+  h.rows.pop();
+  h.mediaRows[0].isEnded = false;
+  h.calls.length = 0;
+  assert.equal((await h.service.scan(() => false)).queued,1);
+  assert.equal(h.rows[0].type,'episode');
+  assert.deepEqual(h.calls,[['E',true]]);
+});
+
+test('preview calculates outcomes with saved preferences even when auto-download is off and remains read-only', async () => {
+  const h = matchHarness();
+  h.settings.enabled = false;
+  assert.equal((await h.service.scan(() => false)).queued, 0);
+  assert.equal(h.reads, 0);
+  const preview = await h.service.preview();
+  assert.deepEqual(preview.items.map(row => [row.displayName,row.episodes,row.fileStatus]), [
+    ['North Shore','04,05,06','pending_verification'], ['North Shore','07','pending_verification'],
+  ]);
+  assert.deepEqual(h.calls, [['A', false], ['B', false]]);
+  assert.deepEqual(h.rows, []);
+  assert.equal(h.cursor.size, 0);
+  assert.equal(Object.hasOwn(preview.items[0], 'torrentURL'), false);
+});
+
+test('preview and scanning include current and newly added root feeds even without a UID', async () => {
+  const h = matchHarness();
+  h.settings.feedUids = ['a'];
+  assert.deepEqual((await h.service.preview()).items.map(row => row.feedName), ['Feed a', 'Feed b']);
+  assert.equal((await h.service.scan(() => false)).queued, 2);
+  h.items.push(...readRssItems({
+    'New feed': { url: 'https://example.invalid/new-feed', articles: [entry('NEW', 'new').article] },
+    Folder: { Nested: { url: 'https://example.invalid/nested-feed', articles: [entry('NESTED', 'nested').article] } },
+  }));
+  const preview = (await h.service.preview()).items;
+  assert.deepEqual(preview.map(row => row.feedName), ['Feed a', 'Feed b', 'New feed']);
+  const added = preview.at(-1);
+  assert.ok(added?.feedUid);
+  assert.equal(added.episodes, '08');
+  assert.equal((await h.service.scan(() => false)).queued, 1);
+  assert.equal(h.rows.at(-1).rssName, 'New feed');
+  assert.equal(h.cursor.size, 3);
+  assert.equal((await h.service.scan(() => false)).queued, 0);
+});
+
+test('only advances download cursors after commit, then retries failed or newly arrived articles', async () => {
+  const h = matchHarness();
+  h.failures.database = true;
+  await assert.rejects(() => h.service.scan(() => false), /database insert failed/);
+  assert.equal(h.cursor.size, 0);
+  assert.equal(h.rows.length, 0);
+  h.failures.database = false;
+  assert.equal((await h.service.scan(() => false)).queued, 2);
+  assert.equal(h.cursor.size, 2);
+  assert.ok([...h.cursor.keys()].every(key => key.startsWith('rss-download:match-cursor:')));
+  h.calls.length = 0;
+  assert.equal((await h.service.scan(() => false)).processed, 0);
+  assert.deepEqual(h.calls, []);
+  h.items[0].articles.push(entry('C', 'a').article);
+  h.failures.analysis = true;
+  assert.equal((await h.service.scan(() => false)).failed, 1);
+  assert.equal(h.rows.length, 2);
+  h.failures.analysis = false;
+  assert.equal((await h.service.scan(() => false)).processed, 1);
+  assert.equal(h.rows.length, 2);
+  assert.deepEqual(h.calls, [['C',true], ['C',true]]);
+});
+
+test('retention and extra-video filter settings validate bounds and default cleanly on legacy configurations', async () => {
+  assert.equal(parseRssDownloadPreferences(preferences).settings.excludeExtraVideos, true);
+  assert.equal(parseRssDownloadPreferences({ ...preferences, excludeExtraVideos: false }).settings.excludeExtraVideos, false);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, excludeExtraVideos: 'no' }), /过滤非正片视频开关/);
+  assert.equal(parseRssDownloadPreferences(preferences).settings.retentionCleanupEnabled, false);
+  assert.equal(parseRssDownloadPreferences(preferences).settings.retentionDays, 60);
+  const custom = parseRssDownloadPreferences({ ...preferences, retentionCleanupEnabled: true, retentionDays: 90 }).settings;
+  assert.equal(custom.retentionCleanupEnabled, true);
+  assert.equal(custom.retentionDays, 90);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, retentionCleanupEnabled: 'yes' }), /开关/);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, retentionDays: 0 }), /完结保留天数/);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, retentionDays: 3651 }), /完结保留天数/);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, retentionDays: 12.5 }), /完结保留天数/);
+
+  let saved = { enabled: false };
+  const manager = { getRepository: entity => entity.name === 'SystemConfig'
+    ? { findOne: async () => ({ value: saved }) } : { find: async () => [], save: async () => {} } };
+  const service = new RssDownloadPreferencesService(
+    { update: async (_key, mutate) => { saved = await mutate(saved, manager); } },
+    { transaction: async work => work(manager) },
+    { readDownloadSnapshot: async () => assert.fail('saving should not query qBittorrent') },
+  );
+  const initial = await service.read();
+  assert.equal(initial.excludeExtraVideos, true);
+  assert.equal(initial.retentionCleanupEnabled, false);
+  assert.equal(initial.retentionDays, 60);
+  const updated = await service.save({ ...preferences, selected: {}, blockedWords: '', excludeExtraVideos: false, retentionCleanupEnabled: true, retentionDays: 45 });
+  assert.equal(updated.excludeExtraVideos, false);
+  assert.equal(updated.retentionCleanupEnabled, true);
+  assert.equal(updated.retentionDays, 45);
+});
+
+test('blocked media prevents re-ingestion by matching either English or Chinese name with season and compatible year (later seasons ignore year)', () => {
+  const settings = parseRssDownloadPreferences(preferences).settings;
+  const blockedS1 = {
+    id: 'blocked-s1', name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01',
+    isEnded: false, createdAt: null, endedAt: null, status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null,
+  };
+  const blockedS2 = {
+    id: 'blocked-s2', name: 'Good Partner', nameZh: '好搭档2', releaseYear: 2026, seasonNumber: '02',
+    isEnded: false, createdAt: null, endedAt: null, status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null,
+  };
+  // S01 仍严格核对双方非空年份
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'north shore', nameZh: '另一译名', releaseYear: 2026, seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'Other Name', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: null, releaseYear: null, seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, releaseYear: null }, { name: 'North Shore', nameZh: null, releaseYear: 2026, seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: '北海岸', releaseYear: 2025, seasonNumber: '01' }), false);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '02' }), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, status: 'active' }, { name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01' }), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2026, seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2025, seasonNumber: '01' }), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2025, seasonNumber: '01,02' }), false);
+
+  // 重叠季号全部 > 01 时忽略年份差异（如屏蔽 好搭档2 2026 S02 后同步拦截 Good Partner 2024 S02）
+  assert.equal(matchesBlockedRssMedia(blockedS2, { name: 'Good Partner', nameZh: '好搭档', releaseYear: 2024, seasonNumber: '02' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS2, { name: 'Good Partner', nameZh: '好搭档', releaseYear: 2024, seasonNumber: '01,02' }), true);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2024, seasonNumber: '02' }), true);
+
+  const altZh = filterRssCandidate(entry('ALT', 'a', { name: 'north shore', nameZh: '北岸风云', releaseYear: 2026, seasonNumber: '01' }), options, settings, categories);
+  const noYear = filterRssCandidate(entry('NOYR', 'a', { name: null, nameZh: '北海岸', releaseYear: null, seasonNumber: '01' }), options, settings, categories);
+  const diffYearS1 = filterRssCandidate(entry('DIFF-S1', 'a', { name: 'North Shore', nameZh: '北海岸', releaseYear: 2024, seasonNumber: '01' }), options, settings, categories);
+  const diffYearS2 = filterRssCandidate(entry('DIFF-S2', 'a', { name: 'Good Partner', nameZh: '好搭档', releaseYear: 2024, seasonNumber: '02' }), options, settings, categories);
+  const plan = planRssDownloads([altZh, noYear, diffYearS1, diffYearS2], [blockedS1, blockedS2], []);
+  assert.deepEqual(plan.decisions.map(item => [item.article.id, item.status, item.reason]), [
+    ['ALT', 'blocked', '媒体已屏蔽，禁止再入库'],
+    ['NOYR', 'blocked', '媒体已屏蔽，禁止再入库'],
+    ['DIFF-S1', 'matched', plan.decisions[2].reason],
+    ['DIFF-S2', 'blocked', '媒体已屏蔽，禁止再入库'],
+  ]);
+  assert.equal(plan.pending.length, 1);
+  assert.equal(plan.pendingMedia[0].releaseYear, 2024);
+  assert.equal(plan.pendingMedia[0].seasonNumber, '01');
+  assert.equal(plan.pendingMedia[0].status, 'active');
+});
+
+test('match service loads cross-year blocked records when scanning later-season candidates', async () => {
+  const h = matchHarness();
+  // 默认 analysis 为 North Shore S02 2026；库中存在不同年份（2024）的同剧 S02 已屏蔽记录
+  h.mediaRows.push({
+    id: 'blocked-cross-year', name: 'North Shore', nameZh: '北海岸', releaseYear: 2024, seasonNumber: '02',
+    isEnded: false, status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null,
+  });
+  const preview = await h.service.preview();
+  assert.deepEqual(preview.items.map(item => [item.status, item.reason]), [
+    ['blocked', '媒体已屏蔽，禁止再入库'],
+    ['blocked', '媒体已屏蔽，禁止再入库'],
+  ]);
+  assert.equal((await h.service.scan(() => false)).queued, 0);
+  assert.equal(h.rows.length, 0);
+});
+
+test('multi-season pack plans as ended season record and defers overlapping single-season episodes', () => {
+  const settings = parseRssDownloadPreferences(preferences).settings;
+  const multi = filterRssCandidate(entry('MULTI', 'a', {
+    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '01,02', episodes: '', isSeasonPackCandidate: true,
+  }), options, settings, categories);
+  const first = planRssDownloads([multi], [], []);
+  assert.equal(first.pending.length, 1);
+  assert.equal(first.pending[0].type, 'season');
+  assert.equal(first.pendingMedia[0].seasonNumber, '01,02');
+  assert.equal(first.pendingMedia[0].isEnded, true);
+
+  const s1Ep = filterRssCandidate(entry('S1E01', 'a', {
+    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '01', episodes: '01', isSeasonPackCandidate: false,
+  }), options, settings, categories);
+  const s2Pack = filterRssCandidate(entry('S2ALL', 'b', {
+    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '02', episodes: '', isSeasonPackCandidate: true,
+  }), options, settings, categories);
+  const s3Ep = filterRssCandidate(entry('S3E01', 'a', {
+    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '03', episodes: '01', isSeasonPackCandidate: false,
+  }), options, settings, categories);
+  const second = planRssDownloads([s1Ep, s2Pack, s3Ep], first.pendingMedia, first.pending);
+  assert.deepEqual(second.decisions.map(item => [item.article.id, item.status]), [
+    ['S1E01', 'deferred'],
+    ['S2ALL', 'deferred'],
+    ['S3E01', 'matched'],
+  ]);
+  assert.equal(second.pending.length, 1);
+  assert.equal(second.pendingMedia[0].seasonNumber, '03');
+});

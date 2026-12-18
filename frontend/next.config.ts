@@ -1,16 +1,18 @@
 import { resolve } from 'node:path';
 import type { NextConfig } from 'next';
 
-const backendUrl = process.env.BACKEND_URL ?? 'http://127.0.0.1:3000';
-
 const config: NextConfig = {
-  output: process.env.BUILD_STANDALONE === '1' ? 'standalone' : undefined,
+  output: 'standalone',
   outputFileTracingRoot: resolve(process.cwd(), '..'),
+  experimental: {
+    // 放宽同源 /api 代理超时，避免批量删除 Jellyfin 大目录或 AI 识别耗时超过默认 30 秒时前端误报 500。
+    proxyTimeout: 120_000,
+  },
   async rewrites() {
     return [
       {
         source: '/api/:path*',
-        destination: `${backendUrl.replace(/\/$/, '')}/:path*`,
+        destination: 'http://127.0.0.1:3001/api/:path*',
       },
     ];
   },

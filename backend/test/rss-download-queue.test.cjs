@@ -1,0 +1,883 @@
+const assert = require('node:assert/strict');
+const { createServer } = require('node:http');
+const { test } = require('node:test');
+const { QBittorrentDownloadClient } = require('../src/service/qbittorrent-download.service.ts');
+const { RssDownloadQueueService } = require('../src/service/rss-download-queue.service.ts');
+const { RssDownloadSyncService } = require('../src/service/rss-download-sync.service.ts');
+const { episodeSaveDirectoryName, planEpisodeDirectoryRename, planTorrentFiles, hasExpectedFilePriorities } = require('../src/util/rss-download-files.ts');
+const { manualTorrentSelection } = require('../src/util/rss-torrent-sync.ts');
+
+function file(index, name, priority = 1) { return { index, name, priority }; }
+const recordId = 'ae7b923a-1a22-4d47-aa76-cad645773f4a';
+
+test('the overlapping B torrent keeps only episode 07 and excludes non-video and built-in extra/sample files when enabled', () => {
+  const files = [file(8,'root/Show.S01E05.mkv'),file(15,'root/Show.S01E06.mkv'),file(21,'root/Show.S01E07.mkv'),
+    file(22,'root/Show.S01E07.ass'),file(25,'root/Show.S01E07.Sample.mp4')];
+  const result = planTorrentFiles(files,{seasonNumber:1,episodes:'07',type:'episode'}, true);
+  assert.deepEqual(result,{enabled:[21],disabled:[8,15,22,25],episodes:'07'});
+  assert.equal(hasExpectedFilePriorities(files,result.enabled),false);
+  assert.equal(hasExpectedFilePriorities(files.map(entry=>({...entry,priority:entry.index===21?1:0})),result.enabled),true);
+});
+
+test('ambiguous mappings cannot start and physical files shared by wanted and unwanted episodes stay excluded', () => {
+  assert.throws(()=>planTorrentFiles([file(0,'Show.S01E06-E07.mkv')],{seasonNumber:1,episodes:'07',type:'episode'}),/唯一/);
+  assert.throws(()=>planTorrentFiles([file(9,'Show.S01E07.mkv'),file(13,'Show.EP07.mp4')],{seasonNumber:1,episodes:'07',type:'episode'}),/唯一/);
+  assert.throws(()=>planTorrentFiles([file(14,'Show.2160p.2026.mkv')],{seasonNumber:1,episodes:'07',type:'episode'}),/唯一/);
+  assert.throws(()=>planTorrentFiles([file(1,'Show.S02E07.mkv')],{seasonNumber:1,episodes:'07',type:'episode'}),/唯一/);
+});
+
+test('excludeExtraVideos switch controls built-in trailer/sample/extra filtering while always excluding non-video files', () => {
+  const withSample = [file(4,'Show.S01E01.mkv'),file(5,'Show.S01E02.mkv'),file(8,'Show.S01E02.sample.mkv'),file(9,'Show.S01E02.srt')];
+  assert.deepEqual(planTorrentFiles(withSample,{seasonNumber:1,episodes:'',type:'season'}, true),
+    {enabled:[4,5],disabled:[8,9],episodes:'01,02'});
+  // 关闭非正片过滤后，sample 视频参与选集并与正片 S01E02 冲突，但非视频 .srt 仍被排除。
+  assert.throws(()=>planTorrentFiles(withSample,{seasonNumber:1,episodes:'',type:'season'}, false), /唯一/);
+
+  const extraNamedShow = [file(1,'Extra.S01E01.mkv'),file(2,'Extra.S01E01.ass'),file(3,'Sample.S01E02.mkv')];
+  assert.throws(()=>planTorrentFiles(extraNamedShow,{seasonNumber:1,episodes:'',type:'season'}, true), /唯一/);
+  assert.deepEqual(planTorrentFiles(extraNamedShow,{seasonNumber:1,episodes:'',type:'season'}, false),
+    {enabled:[1,3],disabled:[2],episodes:'01,02'});
+  assert.equal(manualTorrentSelection(extraNamedShow, '01', true), undefined);
+  assert.deepEqual(manualTorrentSelection(extraNamedShow, '01', false), { torrentFiles: [1, 3], episodes: '01,02' });
+});
+
+test('selects the overlap when a torrent lists different episodes from its title', () => {
+  const files = [file(4,'Show.S01E04.mkv'),file(6,'Show.S01E06.mkv'),file(7,'Show.S01E07.mkv')];
+  for (const type of ['episode','season']) {
+    assert.deepEqual(planTorrentFiles(files,{seasonNumber:1,episodes:'05,06,07',type}),
+      {enabled:[6,7],disabled:[4],episodes:'06,07'});
+  }
+});
+
+async function queueHarness(t) {
+  const settings = { enabled:true, episodeCategory:'episodes', seasonCategory:'seasons', queueAddIntervalSeconds:10 };
+  const torrent = {hash:'a'.repeat(40),tags:'',state:'stoppedDL',category:'episodes',progress:0};
+  const files = [file(8,'North.Shore.S01E05.mkv'),file(15,'North.Shore.S01E06.mkv'),file(21,'North.Shore.S01E07.mkv')];
+  const requests = [];
+  const remote = { metadata: true, dropAddReply: false, ignorePriority: false, rejectAdd: false, asyncReply: false, directHash: false, failDeleteTag: false,
+    episodesAtStart: undefined, failSelectionWrite: false, rejectRenameStatus: null, deferRenameApply: false, pendingRename: null };
+  const checks = [];
+  const readTags = () => torrent.tags.split(',').map(tag => tag.trim()).filter(Boolean);
+  const mock = createServer(async (req,res) => {
+    const url = new URL(req.url,'http://127.0.0.1');
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    const json = value => res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(value));
+    switch (url.pathname) {
+      case '/qbt/api/v2/app/version': return res.end('v5.2.3');
+      case '/qbt/api/v2/torrents/categories': return json({ episodes: {name:'episodes'}, seasons: {name:'seasons'} });
+      case '/qbt/api/v2/torrents/info':
+        if (url.searchParams.has('hashes')) checks.push('info');
+        return json(torrent.tags && (readTags().includes(url.searchParams.get('tag')) || url.searchParams.get('hashes') === torrent.hash) ? [torrent] : []);
+      case '/qbt/api/v2/torrents/tags': return json(readTags());
+      case '/qbt/api/v2/torrents/add': {
+        const request = new Request('http://127.0.0.1', {method:'POST',headers:{'Content-Type':req.headers['content-type']},body:raw});
+        const fields = Object.fromEntries(await request.formData());
+        requests.push({ action:'add', ...fields });
+        if (remote.rejectAdd) return res.end('Fails.');
+        torrent.tags = fields.tags;
+        if (remote.dropAddReply) { res.destroy(); return; }
+        if (remote.asyncReply) return res.writeHead(202,{'Content-Type':'application/json'}).end(JSON.stringify({
+          added_torrent_ids: [], failure_count: 0, pending_count: 1, success_count: 0,
+        }));
+        if (remote.directHash) return json({added_torrent_ids:[torrent.hash],failure_count:0,pending_count:0,success_count:1});
+        return res.end('Ok.');
+      }
+      case '/qbt/api/v2/torrents/addTags': {
+        const fields = new URLSearchParams(raw.toString());
+        assert.equal(fields.get('hashes'),torrent.hash);
+        assert.equal(row.torrentHash,torrent.hash);
+        const tag = fields.get('tags');
+        requests.push({action:'addTags',tag});
+        torrent.tags = [...new Set([...readTags(),tag])].join(',');
+        return res.end();
+      }
+      case '/qbt/api/v2/torrents/deleteTags': {
+        if (remote.failDeleteTag) return res.writeHead(503).end();
+        const tag = new URLSearchParams(raw.toString()).get('tags');
+        requests.push({action:'deleteTags',tag});
+        torrent.tags = readTags().filter(existing=>existing!==tag).join(',');
+        return res.end();
+      }
+      case '/qbt/api/v2/torrents/files': checks.push('files'); return json(remote.metadata ? files : []);
+      case '/qbt/api/v2/torrents/renameFolder': {
+        const fields = new URLSearchParams(raw.toString());
+        const oldPath = fields.get('oldPath');
+        const newPath = fields.get('newPath');
+        requests.push({ action: 'renameFolder', hash: fields.get('hash'), oldPath, newPath });
+        if (remote.rejectRenameStatus) return res.writeHead(remote.rejectRenameStatus).end();
+        const apply = () => {
+          for (const entry of files) {
+            if (entry.name.startsWith(oldPath + '/')) entry.name = newPath + entry.name.slice(oldPath.length);
+          }
+          if (torrent.content_path && torrent.content_path.endsWith('/' + oldPath)) {
+            torrent.content_path = torrent.content_path.slice(0, -oldPath.length) + newPath;
+          }
+        };
+        if (remote.deferRenameApply) remote.pendingRename = apply;
+        else apply();
+        return res.end();
+      }
+      case '/qbt/api/v2/torrents/renameFile': {
+        const fields = new URLSearchParams(raw.toString());
+        const oldPath = fields.get('oldPath');
+        const newPath = fields.get('newPath');
+        requests.push({ action: 'renameFile', hash: fields.get('hash'), oldPath, newPath });
+        if (remote.rejectRenameStatus) return res.writeHead(remote.rejectRenameStatus).end();
+        const apply = () => {
+          for (const entry of files) {
+            if (entry.name === oldPath) entry.name = newPath;
+          }
+          const dir = newPath.includes('/') ? newPath.slice(0, newPath.indexOf('/')) : '';
+          if (dir && torrent.save_path && torrent.content_path) {
+            torrent.content_path = torrent.save_path.replace(/\/+$/u, '') + '/' + dir;
+          }
+        };
+        if (remote.deferRenameApply) remote.pendingRename = apply;
+        else apply();
+        return res.end();
+      }
+      case '/qbt/api/v2/torrents/stop':
+        requests.push({ action:'stop' });
+        torrent.state = 'stoppedDL';
+        return res.end();
+      case '/qbt/api/v2/torrents/filePrio': {
+        const fields = new URLSearchParams(raw.toString());
+        requests.push({ action:'filePrio', ...Object.fromEntries(fields) });
+        const ids = fields.get('id').split('|').map(Number);
+        if (!remote.ignorePriority) for (const entry of files) if (ids.includes(entry.index)) entry.priority = Number(fields.get('priority'));
+        if (remote.stateAfterSelection && fields.get('priority') === '1') torrent.state = remote.stateAfterSelection;
+        return res.end();
+      }
+      case '/qbt/api/v2/torrents/start':
+        remote.episodesAtStart = row.episodes;
+        requests.push({ action:'start' });
+        torrent.state = 'downloading';
+        torrent.progress = 0.3;
+        return res.end();
+      default: return res.writeHead(404).end();
+    }
+  });
+  await new Promise(resolve => mock.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => { mock.closeAllConnections(); mock.close(resolve); }));
+  const qb = new QBittorrentDownloadClient('http://127.0.0.1:' + mock.address().port + '/qbt','mock-key');
+  const row = { id:recordId,mediaId:'media',media:{id:'media',name:'North Shore',nameZh:null,seasonNumber:1,releaseYear:null,mixedDir:null},
+    type:'episode',episodes:'07',rssName:'Feed',source:'rss',
+    torrentURL:'https://example.invalid/b.torrent',torrentHash:null,torrentFiles:null,status:'pending',message:null };
+  const rows = [row];
+  const mediaUpdates = [];
+  const jobs = new Map();
+  const redisClock = { last: null, now: 0 };
+  let nextId;
+  const queueStore = {
+    async claim() {
+      const job = [...jobs.values()].find(entry => (!nextId || entry.id === nextId) && entry.due <= redisClock.now);
+      return job ?? null;
+    },
+    async fileCheckWindow(id) {
+      const job = jobs.get(id);
+      job.hashBoundAt ??= redisClock.now;
+      const firstCheckAt = job.hashBoundAt + 5000;
+      return { firstCheckAt, waitMs: firstCheckAt - redisClock.now, remainingMs: job.hashBoundAt + 300000 - redisClock.now };
+    },
+    async renew() { return true; },
+    async reserveAddition(lease, interval) {
+      const now = Date.now();
+      if (redisClock.last !== null && redisClock.last + interval > now) return redisClock.last + interval;
+      redisClock.last = now;
+      lease.attempts++;
+      return 0;
+    },
+    async finish({id}) { jobs.delete(id); return true; },
+    async reschedule(lease, next) {
+      Object.assign(lease, { ...next, due: next.delayMs === '+inf' ? Infinity : redisClock.now + next.delayMs,
+        probes: lease.probes + Number(next.probe ?? false) });
+      return true;
+    },
+    async view(id) { return jobs.get(id); },
+  };
+  const repository = {
+    find: async () => rows,
+    findOne: async ({where}) => structuredClone(rows.find(record=>record.id===where.id) ?? null),
+    findOneBy: async ({id}) => rows.find(record=>record.id===id) ?? null,
+    existsBy: async ({torrentHash}) => rows.some(record => record.torrentHash === torrentHash),
+    update: async (criteria, changes) => {
+      if (remote.failSelectionWrite && Object.hasOwn(changes,'episodes')) return {affected:0};
+      const record = rows.find(entry => entry.id === criteria.id && (!criteria.status || entry.status === criteria.status));
+      if (!record) return {affected:0};
+      Object.assign(record,structuredClone(changes));
+      return {affected:1};
+    },
+  };
+  const mediaRepository = {
+    findOneBy: async ({ id }) => rows.find(record => record.media?.id === id)?.media ?? null,
+    update: async (criteria, changes) => {
+      const target = rows.find(record => record.media?.id === criteria.id)?.media;
+      if (!target) return { affected: 0 };
+      if (Object.hasOwn(criteria, 'mixedDir') && target.mixedDir != null) return { affected: 0 };
+      Object.assign(target, structuredClone(changes));
+      mediaUpdates.push({ id: target.id, ...changes });
+      return { affected: 1 };
+    },
+  };
+  const restart = () => new RssDownloadQueueService(
+    {withAdvisoryLock: async (_key,work)=>work(),getRepository:async entity => entity?.name === 'RssMedia' ? mediaRepository : repository},
+    {get:async()=>settings},
+    {snapshot:async()=>({settings,options:[]})},
+    {connect:async()=>qb},
+    {getMany:async()=>new Map()},
+    {queue:queueStore},
+  );
+  const queue = restart();
+  function ready(target) {
+    let job = jobs.get(target.id);
+    if (!job) {
+      job = { id:target.id, attempts:0, probes:0 };
+      jobs.set(target.id, job);
+    }
+    job.delayMs = 0;
+    job.due = redisClock.now;
+  }
+  ready(row);
+  return { queue, restart, row, rows, mediaUpdates, torrent, files, remote, requests, checks, settings, qb, redisClock, jobs,
+    next: async (target=row) => {
+      ready(target);
+      redisClock.now += 5000;
+      nextId = target.id;
+      try { return await queue.runOnce(); }
+      finally { nextId = undefined; }
+    },
+    advance: ms => { redisClock.now += ms; },
+    callback: () => {
+      row.torrentHash = torrent.hash;
+      ready(row);
+      const job = jobs.get(row.id);
+      job.hashBoundAt ??= redisClock.now;
+      job.due = job.hashBoundAt + 5000;
+    },
+  };
+}
+
+test('an ambiguous add waits for its callback, then verifies files before starting', async t => {
+  const h = await queueHarness(t);
+  h.remote.dropAddReply = true;
+  await h.queue.runOnce();
+  assert.equal(h.row.status,'submitting');
+  assert.equal(h.jobs.get(h.row.id).delayMs, '+inf');
+  assert.equal(h.requests[0].stopped,'true');
+  assert.equal(h.requests[0].tags,'rss-' + h.row.id);
+  assert.equal(h.requests[0].urls,'https://example.invalid/b.torrent');
+  assert.equal(await h.restart().runOnce(), false);
+  h.remote.metadata = false;
+  h.callback();
+  h.advance(5000);
+  await h.restart().runOnce();
+  assert.deepEqual(h.requests.map(request=>request.action),['add']);
+  h.remote.metadata = true;
+  await h.next();
+  assert.deepEqual(h.row.torrentFiles,[21]);
+  assert.deepEqual(h.requests.slice(1).map(request=>request.action),['renameFile','renameFile','renameFile','filePrio','filePrio','addTags','deleteTags','start']);
+  await h.next();
+  assert.equal(h.row.status,'downloading');
+  const [listed] = (await h.queue.list()).items;
+  assert.equal(listed.downloadProgress,0.3);
+  assert.equal(listed.type,'episode');
+  assert.equal(listed.seasonNumber,1);
+  assert.equal(listed.torrentHash,h.torrent.hash);
+  assert.equal(h.requests.filter(request=>request.action==='add').length,1);
+});
+
+test('direct hash waits five seconds, then transient torrent states keep waiting without stopping', async t => {
+  const h = await queueHarness(t);
+  h.remote.directHash = true;
+  await h.queue.runOnce();
+  assert.equal(h.row.torrentHash, h.torrent.hash);
+  assert.equal(h.jobs.get(h.row.id).delayMs, 5000);
+  h.advance(4999);
+  assert.equal(await h.restart().runOnce(), false);
+  assert.deepEqual(h.checks, []);
+  h.torrent.state = 'moving';
+  h.advance(1);
+  await h.restart().runOnce();
+  assert.deepEqual(h.checks, ['info']);
+  assert.equal(h.row.status, 'submitting');
+  h.torrent.state = 'checkingResumeData';
+  h.advance(4999);
+  assert.equal(await h.queue.runOnce(), false);
+  h.advance(1);
+  await h.queue.runOnce();
+  assert.deepEqual(h.requests.map(r => r.action), ['add']);
+  h.torrent.state = 'stoppedDL';
+  h.advance(5000);
+  await h.queue.runOnce();
+  assert.deepEqual(h.row.torrentFiles, [21]);
+  assert.ok(h.requests.some(r => r.action === 'start'));
+});
+
+test('file readiness expires five minutes after the hash was bound', async t => {
+  const h = await queueHarness(t);
+  h.remote.directHash = true;
+  h.remote.metadata = false;
+  await h.queue.runOnce();
+  h.advance(5000);
+  await h.queue.runOnce();
+  assert.match(h.jobs.get(h.row.id).message, /文件清单/);
+  h.advance(294999);
+  await h.restart().runOnce();
+  assert.equal(h.row.status, 'submitting');
+  assert.equal(h.jobs.get(h.row.id).delayMs, 1);
+  h.advance(1);
+  await h.restart().runOnce();
+  assert.equal(h.row.status, 'needs_review');
+  assert.match(h.row.message, /超时.*文件清单/);
+  assert.deepEqual(h.requests.map(r => r.action), ['add']);
+});
+
+test('a task moving after file selection keeps the original readiness deadline', async t => {
+  const h = await queueHarness(t);
+  h.remote.directHash = true;
+  h.remote.stateAfterSelection = 'moving';
+  await h.queue.runOnce();
+  h.advance(295000);
+  await h.queue.runOnce();
+  assert.deepEqual(h.row.torrentFiles, [21]);
+  assert.equal(h.jobs.get(h.row.id).delayMs, 5000);
+  h.advance(5000);
+  await h.queue.runOnce();
+  assert.equal(h.row.status, 'needs_review');
+  assert.match(h.row.message, /超时.*moving/);
+  assert.equal(h.requests.some(r => r.action === 'stop' || r.action === 'start'), false);
+});
+
+test('a torrent already downloading before file selection still triggers the stop safeguard', async t => {
+  const h = await queueHarness(t);
+  h.remote.directHash = true;
+  await h.queue.runOnce();
+  h.torrent.state = 'downloading';
+  h.advance(5000);
+  await h.queue.runOnce();
+  assert.equal(h.row.status, 'needs_review');
+  assert.equal(h.torrent.state, 'stoppedDL');
+  assert.deepEqual(h.requests.map(r => r.action), ['add', 'stop']);
+});
+
+test('HTTP 202 waits for a hash and resumes if temporary tag cleanup fails', async t => {
+  const h = await queueHarness(t);
+  h.remote.asyncReply = true;
+  h.remote.failDeleteTag = true;
+  await h.queue.runOnce();
+  const temporary = h.requests[0].tags;
+  assert.match(temporary,/^rss-[a-f0-9-]{36}$/u);
+  assert.equal(h.row.torrentHash,null);
+  h.torrent.tags += ',manual';
+  h.callback();
+  await h.next();
+  assert.equal(h.row.torrentHash,h.torrent.hash);
+  assert.equal(h.torrent.tags,temporary + ',manual,Feed');
+  assert.equal(h.requests.some(request=>request.action==='start'),false);
+  h.remote.failDeleteTag = false;
+  await h.next();
+  await h.next();
+  assert.equal(h.row.status,'downloading');
+  assert.equal(h.torrent.tags,'manual,Feed');
+  assert.equal(h.requests.filter(request=>request.action==='addTags').length,1);
+  assert.equal(h.requests.filter(request=>request.action==='add').length,1);
+});
+
+test('an outstanding record resumes by its UUID tag without resubmitting', async t => {
+  const h = await queueHarness(t);
+  const tag = 'rss-' + h.row.id;
+  h.row.status = 'submitting';
+  h.torrent.tags = tag;
+  h.callback();
+  await h.next();
+  assert.equal(h.row.torrentHash,h.torrent.hash);
+  assert.ok(h.requests.some(request=>request.action==='deleteTags' && request.tag===tag));
+  assert.equal(h.requests.some(request=>request.action==='add'),false);
+  assert.equal(h.row.message,null);
+  assert.equal(h.torrent.tags,'Feed');
+});
+
+test('a subscription name containing the qBittorrent tag delimiter does not submit a torrent', async t => {
+  const h = await queueHarness(t);
+  h.row.rssName = 'Feed,Second';
+  await h.queue.runOnce();
+  assert.equal(h.row.status,'failed');
+  assert.match(h.row.message,/单个 qBittorrent 标签/);
+  assert.deepEqual(h.requests,[]);
+});
+
+test('queue applies the Redis add interval across tasks and never starts on a bad priority readback', async t => {
+  const h = await queueHarness(t);
+  h.remote.ignorePriority = true;
+  await h.queue.runOnce();
+  h.callback();
+  await h.next();
+  assert.equal(h.row.status,'submitting');
+  assert.match(h.jobs.get(h.row.id).message,/优先级/);
+  assert.equal(h.requests.some(request=>request.action==='start'),false);
+  const other = {...h.row,id:'c04ac693-5218-405e-9088-48368bc3657b', status:'pending', torrentHash:null, torrentFiles:null};
+  h.rows.push(other);
+  await h.next(other);
+  assert.equal(h.requests.filter(request=>request.action==='add').length,1);
+  h.redisClock.last = Date.now() - 11000;
+  await h.next(other);
+  assert.equal(h.requests.filter(request=>request.action==='add').length,2);
+});
+
+test('an explicit rejection retries the original record and observes the configured interval', async t => {
+  const h = await queueHarness(t);
+  h.remote.rejectAdd = true;
+  await h.queue.runOnce();
+  assert.equal(h.row.status,'pending');
+  await h.next();
+  assert.equal(h.requests.filter(request=>request.action==='add').length,1);
+  h.redisClock.last = Date.now() - 11000;
+  h.remote.rejectAdd = false;
+  await h.next();
+  assert.equal(h.requests.filter(request=>request.action==='add').length,2);
+  assert.equal(h.requests[0].tags,h.requests[1].tags);
+  assert.equal(h.jobs.get(h.row.id).attempts,2);
+});
+
+test('writes only the verified overlap before starting and keeps the planned episodes on a failed write', async t => {
+  for (const fail of [false,true]) {
+    const h = await queueHarness(t);
+    h.row.episodes = '05,06,07';
+    h.files[0].name = 'North.Shore.S01E04.mkv';
+    h.remote.failSelectionWrite = fail;
+    await h.queue.runOnce();
+    h.callback();
+    await h.next();
+    assert.equal(h.remote.episodesAtStart,fail ? undefined : '06,07');
+    assert.equal(h.row.episodes,fail ? '05,06,07' : '06,07');
+    assert.equal(h.files[0].priority,0);
+  }
+});
+
+test('keeps episodes 05,06,07 and skips extra episode 04 in the file list', async t => {
+  const h = await queueHarness(t);
+  h.row.episodes = '05,06,07';
+  const extraFile = file(4, 'North.Shore.S01E04.mkv');
+  h.files.unshift(extraFile);
+
+  await h.queue.runOnce();
+  h.callback();
+  await h.next();
+  assert.equal(extraFile.priority, 0);
+  assert.deepEqual(h.files.slice(1).map(entry => entry.priority), [1, 1, 1]);
+  assert.equal(h.remote.episodesAtStart, '05,06,07');
+
+  await h.next();
+  assert.equal(h.row.status, 'downloading');
+  assert.equal(h.row.episodes, '05,06,07');
+});
+
+test('stores each available episode in a 200-episode season and skips the missing file', () => {
+  const episodes = Array.from({length:200},(_,index)=>String(index+1).padStart(2,'0')).filter(episode=>episode!=='57');
+  const files = episodes.map((episode,index)=>file(index,'Series.S01E'+episode+'.mkv'));
+  const result = planTorrentFiles(files,{seasonNumber:1,episodes:'',type:'season'});
+  assert.equal(result.episodes,episodes.join(','));
+  assert.equal(result.enabled.length,199);
+});
+
+test('deleting the last season record clears the media flag', async () => {
+  const media = {id:'media',type:'season'};
+  const records = [
+    {id:'first',mediaId:media.id,type:'season',status:'failed',createdAt:new Date('2026-12-01T00:00:00Z')},
+    {id:'second',mediaId:media.id,type:'season',status:'added',createdAt:new Date('2026-12-02T00:00:00Z')},
+    {id:'episode',mediaId:media.id,type:'episode',status:'added'},
+  ];
+  const matches = (row,criteria) => Object.entries(criteria).every(([key,value])=>row[key]===value);
+  const downloads = {
+    findOneBy: async criteria=>records.find(row=>matches(row,criteria)),
+    delete: async criteria=>records.splice(records.findIndex(row=>matches(row,criteria)),1),
+    findOne: async ({where})=>records.filter(row=>matches(row,where)).sort((a,b)=>a.createdAt-b.createdAt)[0],
+  };
+  const cacheDeletes = [];
+  const service = new RssDownloadQueueService(
+    {withAdvisoryLock:async(_key,work)=>work(),transaction:async work=>work({getRepository:entity=>{
+      if (entity.name==='RssMediaRecord') return downloads;
+      if (entity.name==='SystemConfig') return {findOne:async({lock})=>assert.equal(lock.mode,'pessimistic_write')};
+      return {update:async({id},fields)=>{assert.equal(id,media.id);Object.assign(media,fields);}};
+    }})},
+    {},
+    {},
+    {connect:async()=>{throw new Error('record deletion must not modify qBittorrent');}},
+    {delete:async id=>{cacheDeletes.push(id);}},
+    {queue:{discard:async () => {}}},
+  );
+  await service.deleteSeasonRecord('first');
+  assert.equal(media.isEnded,true);
+  assert.equal(media.endedAt.getTime(),Date.parse('2026-12-02T00:00:00Z'));
+  await service.deleteSeasonRecord('second');
+  assert.equal(media.isEnded,false);
+  assert.equal(media.endedAt,null);
+  assert.deepEqual(records.map(row=>row.id),['episode']);
+  assert.deepEqual(cacheDeletes,['first','second']);
+  await assert.rejects(service.deleteSeasonRecord('episode'),/不存在/);
+});
+
+test('lists media ordered by createdAt descending without querying torrents and loads only the selected media records', async () => {
+  const media = [
+    { id: 'second-season', name: 'Weekend Theater', nameZh: '周末剧场', releaseYear: 2026, seasonNumber: 2,
+      createdAt: new Date('2026-12-15T10:30:00.000Z'), isEnded: false, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null },
+    { id: 'first-season', name: 'Weekend Theater', nameZh: '周末剧场', releaseYear: 2026, seasonNumber: 1,
+      createdAt: new Date('2026-12-10T08:00:00.000Z'), isEnded: true, endedAt: new Date('2026-12-11T09:00:00.000Z'), status: 'keep_forever',
+      statusUpdatedAt: new Date('2026-12-12T00:00:00.000Z'), cleanupNote: null },
+  ];
+  const downloads = [
+    { id: 'episode', mediaId: 'first-season', type: 'episode', episodes: '05,06', title: 'Weekend Theater S01E05-E06 2026', createdAt: new Date('2026-12-12T09:00:00.000Z') },
+    { id: 'season', mediaId: 'first-season', type: 'season', episodes: '', title: null, createdAt: new Date('2026-12-11T09:00:00.000Z') },
+    { id: 'another-episode', mediaId: 'second-season', type: 'episode', episodes: '01', title: 'Weekend Theater S02E01 2026', createdAt: new Date('2026-12-15T10:30:00.000Z') },
+  ];
+  const reads = [];
+  let mediaFindOptions;
+  const service = new RssDownloadQueueService({
+    getRepository: async entity => ({
+      RssMedia: {
+        find: async options => { mediaFindOptions = options; reads.push('media list'); return media; },
+        findOneBy: async ({id}) => { reads.push(id); return media.find(row => row.id === id); },
+      },
+      RssMediaRecord: {
+        find: async ({where}) => { reads.push(where); return downloads.filter(row => row.mediaId === where.mediaId); },
+      },
+    })[entity.name],
+  }, {}, {}, { connect: async () => { throw new Error('records without hashes need no qBittorrent lookup'); } },
+  { getMany: async ids => { reads.push(ids); return new Map(); } }, {queue:{view:async()=>undefined}});
+
+  const list = await service.listMedia();
+  assert.equal(mediaFindOptions.order.createdAt, 'DESC');
+  assert.deepEqual(list.items.map(row => [row.id, row.displayName, row.seasonNumber, row.createdAt, row.status, row.isEnded]), [
+    ['second-season', '周末剧场', 2, media[0].createdAt, 'active', false],
+    ['first-season', '周末剧场', 1, media[1].createdAt, 'keep_forever', true],
+  ]);
+  assert.deepEqual(reads, ['media list']);
+  const records = await service.listMediaRecords('first-season');
+  assert.deepEqual(records.items.map(row => [row.id, row.type, row.seasonNumber, row.title, row.createdAt]), [
+    ['episode', 'episode', 1, 'Weekend Theater S01E05-E06 2026', downloads[0].createdAt],
+    ['season', 'season', 1, null, downloads[1].createdAt],
+  ]);
+  assert.deepEqual(reads.slice(1), ['first-season', {mediaId:'first-season'}, ['episode','season']]);
+  await assert.rejects(service.listMediaRecords('missing'), /媒体记录不存在/);
+});
+
+test('toggles keep_forever retention, blocks invalid state transitions, and unblocks media cleanly', async () => {
+  const media = new Map([
+    ['active-id', { id: 'active-id', status: 'active', statusUpdatedAt: null, cleanupNote: 'old note', isEnded: true, endedAt: new Date('2026-12-01T00:00:00.000Z') }],
+    ['cleaned-id', { id: 'cleaned-id', status: 'cleaned', statusUpdatedAt: new Date('2026-12-10T00:00:00.000Z'), cleanupNote: null, isEnded: true, endedAt: new Date('2026-10-01T00:00:00.000Z') }],
+    ['blocked-id', { id: 'blocked-id', status: 'blocked', statusUpdatedAt: new Date('2026-12-15T00:00:00.000Z'), cleanupNote: '残留原因', isEnded: false, endedAt: null }],
+  ]);
+  const mediaRepo = {
+    findOneBy: async ({ id }) => media.get(id) ?? null,
+    update: async ({ id }, fields) => { Object.assign(media.get(id), fields); },
+  };
+  const seasonRecords = [];
+  const database = {
+    withAdvisoryLock: async (_key, work) => work(),
+    getRepository: async entity => entity.name === 'RssMedia' ? mediaRepo : assert.fail('unexpected repo ' + entity.name),
+    transaction: async work => work({
+      getRepository: entity => {
+        if (entity.name === 'SystemConfig') return { findOne: async () => ({}) };
+        if (entity.name === 'RssMedia') return mediaRepo;
+        if (entity.name === 'RssMediaRecord') return { findOne: async ({ where }) => seasonRecords.find(row => row.mediaId === where.mediaId && row.type === 'season') ?? null };
+        assert.fail('unexpected repo ' + entity.name);
+      },
+    }),
+  };
+  const service = new RssDownloadQueueService(database, {}, {}, {}, {}, {});
+
+  await assert.rejects(() => service.updateMediaRetention('active-id', { keepForever: 'true' }), /参数无效/);
+  await assert.rejects(() => service.updateMediaRetention('missing', { keepForever: true }), /不存在/);
+  await assert.rejects(() => service.updateMediaRetention('cleaned-id', { keepForever: true }), /已到期删除/);
+  await assert.rejects(() => service.updateMediaRetention('blocked-id', { keepForever: true }), /已屏蔽/);
+
+  const kept = await service.updateMediaRetention('active-id', { keepForever: true });
+  assert.equal(kept.status, 'keep_forever');
+  assert.ok(kept.statusUpdatedAt instanceof Date);
+  assert.equal(media.get('active-id').cleanupNote, null);
+  assert.equal(media.get('active-id').isEnded, true);
+
+  const restored = await service.updateMediaRetention('active-id', { keepForever: false });
+  assert.equal(restored.status, 'active');
+  assert.equal(restored.statusUpdatedAt, null);
+  assert.equal(media.get('active-id').isEnded, true);
+
+  await assert.rejects(() => service.unblockMedia('active-id'), /未处于屏蔽状态/);
+  await assert.rejects(() => service.unblockMedia('missing'), /不存在/);
+  const unblocked = await service.unblockMedia('blocked-id');
+  assert.deepEqual(unblocked, { id: 'blocked-id', status: 'active', statusUpdatedAt: null, cleanupNote: null, isEnded: false, endedAt: null });
+  assert.equal(media.get('blocked-id').status, 'active');
+  assert.equal(media.get('blocked-id').cleanupNote, null);
+});
+
+test('queue skips pending records belonging to blocked media without touching qBittorrent', async t => {
+  const h = await queueHarness(t);
+  h.row.media.status = 'blocked';
+  await h.next();
+  assert.equal(h.row.status, 'skipped');
+  assert.match(h.row.message, /已屏蔽/);
+  assert.deepEqual(h.requests, []);
+});
+
+test('manual torrent import refuses blocked media matched by either name with season and compatible year', async () => {
+  const hash = 'b'.repeat(40);
+  const manual = new Map([[hash, JSON.stringify({ torrentHash: hash, category: 'episodes', type: 'episode', receivedAt: '2026-12-16T00:00:00.000Z' })]]);
+  const inserted = [];
+  const blockedMedia = { id: 'blocked-m', name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01,02', status: 'blocked' };
+  const redis = {
+    evaluate: async (script, _keys, args) => {
+      if (script.includes('HGET')) return manual.get(args[0]) ?? null;
+      if (script.includes('HSET')) { manual.set(args[0], args[1]); return 1; }
+      if (script.includes('HDEL')) { manual.delete(args[0]); return 1; }
+      return null;
+    },
+  };
+  const database = {
+    withAdvisoryLock: async (_key, work) => work(),
+    getRepository: async () => ({ findBy: async () => [] }),
+    transaction: async work => work({
+      getRepository: entity => {
+        if (entity.name === 'SystemConfig') return { findOne: async () => ({}) };
+        if (entity.name === 'RssMedia') return {
+          findBy: async () => [blockedMedia],
+          insert: async row => { inserted.push(row); return { identifiers: [{ id: 'new' }] }; },
+        };
+        if (entity.name === 'RssMediaRecord') return {
+          findOneBy: async () => null,
+          insert: async row => { inserted.push(row); return { identifiers: [{ id: 'rec' }] }; },
+        };
+      },
+    }),
+  };
+  const qb = {
+    torrents: async () => [{ hash, tags: [], state: 'downloading', category: 'episodes', progress: 0.5, contentPath: '/tv/North.Shore.S01E01.mkv' }],
+    files: async () => [{ index: 0, name: 'North.Shore.S01E01.mkv', priority: 1, progress: 0.5 }],
+  };
+  const sync = new RssDownloadSyncService(
+    database, redis, { connect: async () => qb }, { get: async () => ({ episodeCategory: 'episodes', seasonCategory: 'seasons' }) },
+    {}, { inspect: async () => ({ name: 'north shore', nameZh: '不同译名', releaseYear: null, seasonNumber: '01', episodes: '01' }) }, {},
+  );
+  const result = await sync.onEvent({ event: 'completed', torrentHash: hash });
+  assert.deepEqual(result, { accepted: true });
+  assert.deepEqual(inserted, []);
+  const pending = JSON.parse(manual.get(hash));
+  assert.equal(pending.message, '媒体已屏蔽，禁止入库');
+});
+
+test('multi-season pack selects flat S01-S02 files and per-season subfolders with semicolon-delimited episodes', () => {
+  const flatFiles = [];
+  let idx = 0;
+  for (let ep = 1; ep <= 24; ep++) {
+    const pad = String(ep).padStart(2, '0');
+    flatFiles.push(file(idx++, `贵妃生存法则.Gui.Fei.Sheng.Cun.Fa.Ze.S01E${pad}.2023.2160p.WEB-DL.AAC.H265-HDSWEB.mp4`));
+  }
+  for (let ep = 1; ep <= 24; ep++) {
+    const pad = String(ep).padStart(2, '0');
+    flatFiles.push(file(idx++, `贵妃生存法则.Gui.Fei.Sheng.Cun.Fa.Ze.S02E${pad}.2023.2160p.WEB-DL.AAC.H265-HDSWEB.mp4`));
+  }
+  flatFiles.push(file(idx++, '贵妃生存法则.Trailer.mp4'));
+  const expectedOne = Array.from({ length: 24 }, (_, i) => String(i + 1).padStart(2, '0')).join(',');
+  const flatPlan = planTorrentFiles(flatFiles, { seasonNumber: '01,02', episodes: '', type: 'season' });
+  assert.equal(flatPlan.enabled.length, 48);
+  assert.deepEqual(flatPlan.disabled, [48]);
+  assert.equal(flatPlan.episodes, `${expectedOne};${expectedOne}`);
+
+  const subfolderFiles = [
+    file(0, '贵妃生存法则 S01-S02/Season 01/01.mp4'),
+    file(1, '贵妃生存法则 S01-S02/Season 01/02.mp4'),
+    file(2, '贵妃生存法则 S01-S02/第2季/E01.mp4'),
+    file(3, '贵妃生存法则 S01-S02/第2季/E02.mp4'),
+    file(4, '贵妃生存法则 S01-S02/S03/01.mp4'),
+  ];
+  const folderPlan = planTorrentFiles(subfolderFiles, { seasonNumber: '01,02', episodes: '', type: 'season' });
+  assert.deepEqual(folderPlan, { enabled: [0, 1, 2, 3], disabled: [4], episodes: '01,02;01,02' });
+
+  const manual = manualTorrentSelection(subfolderFiles.slice(0, 4), '01,02');
+  assert.deepEqual(manual, { torrentFiles: [0, 1, 2, 3], episodes: '01,02;01,02' });
+
+  // 缺失目标季中任一季的正片时拒绝选集，防止分号段错位。
+  assert.throws(() => planTorrentFiles(subfolderFiles.slice(0, 2), { seasonNumber: '01,02', episodes: '', type: 'season' }), /唯一/);
+});
+
+test('episodeSaveDirectoryName builds Mixed directory names from rss_media and sanitizes illegal characters', () => {
+  assert.equal(
+    episodeSaveDirectoryName({ nameZh: '家在澳门', name: 'Here We Belong', seasonNumber: '01', releaseYear: 2026 }),
+    '家在澳门.Here.We.Belong.S01.2026.Mixed',
+  );
+  assert.equal(
+    episodeSaveDirectoryName({ nameZh: '我推的歌', name: null, seasonNumber: '01', releaseYear: 2026 }),
+    '我推的歌.S01.2026.Mixed',
+  );
+  assert.equal(
+    episodeSaveDirectoryName({ nameZh: null, name: 'North Shore', seasonNumber: 1, releaseYear: null }),
+    'North.Shore.S01.Mixed',
+  );
+  assert.equal(
+    episodeSaveDirectoryName({ nameZh: '碰撞搜查线2：愤怒之路', name: 'Crash 2: Fury / Road?', seasonNumber: '02', releaseYear: 2026 }),
+    '碰撞搜查线2.愤怒之路.Crash.2.Fury.Road.S02.2026.Mixed',
+  );
+  assert.equal(
+    episodeSaveDirectoryName({ nameZh: null, name: null, seasonNumber: '01', releaseYear: 2026 }),
+    null,
+  );
+  const longDir = episodeSaveDirectoryName({ nameZh: '极长标题'.repeat(60), name: null, seasonNumber: '01', releaseYear: 2026 });
+  assert.ok(longDir.length <= 200);
+  assert.ok(longDir.endsWith('.S01.2026.Mixed'));
+});
+
+test('planEpisodeDirectoryRename distinguishes folder rename, flat file rename, contentPath lag, and aligned state', () => {
+  const target = '家在澳门.Here.We.Belong.S01.2026.Mixed';
+  assert.deepEqual(
+    planEpisodeDirectoryRename(
+      { savePath: '/MediasVol3/episodes', downloadPath: '/MediasVol3/incomplete/episodes',
+        contentPath: '/MediasVol3/incomplete/episodes/家在澳门.Pure@HDSWEB' },
+      [file(0, '家在澳门.Pure@HDSWEB/E01.mp4'), file(1, '家在澳门.Pure@HDSWEB/E02.mp4')],
+      target,
+    ),
+    { status: 'rename', kind: 'folder', oldPath: '家在澳门.Pure@HDSWEB', newPath: target },
+  );
+  // 文件清单已变更但 contentPath 仍未刷新时，等待种子信息更新。
+  assert.deepEqual(
+    planEpisodeDirectoryRename(
+      { savePath: '/MediasVol3/episodes', downloadPath: '/MediasVol3/incomplete/episodes',
+        contentPath: '/MediasVol3/incomplete/episodes/家在澳门.Pure@HDSWEB' },
+      [file(0, `${target}/E01.mp4`)],
+      target,
+    ),
+    { status: 'wait' },
+  );
+  // contentPath 已更新到 incomplete 或最终保存目录下的目标目录时视为就绪。
+  assert.deepEqual(
+    planEpisodeDirectoryRename(
+      { savePath: '/MediasVol3/episodes', downloadPath: '/MediasVol3/incomplete/episodes',
+        contentPath: `/MediasVol3/incomplete/episodes/${target}` },
+      [file(0, `${target}/E01.mp4`), file(1, `${target}/E02.mp4`)],
+      target,
+    ),
+    { status: 'aligned' },
+  );
+  assert.deepEqual(
+    planEpisodeDirectoryRename(
+      { savePath: '/MediasVol3/episodes', contentPath: `/MediasVol3/episodes/${target}/E01.mp4` },
+      [file(0, `${target}/E01.mp4`)],
+      target,
+    ),
+    { status: 'aligned' },
+  );
+});
+
+test('episode torrent renames root folder first, waits for torrent info confirmation, then selects files and starts', async t => {
+  const h = await queueHarness(t);
+  const oldRoot = '家在澳门.Here.We.Belong.S01.2026.1080p.WEB-DL.DDP5.1.H264-Pure@HDSWEB';
+  const expectedDir = '家在澳门.Here.We.Belong.S01.2026.Mixed';
+  h.row.media = { id: 'media', name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
+  h.row.episodes = '03,04';
+  h.torrent.save_path = '/MediasVol3/episodes';
+  h.torrent.download_path = '/MediasVol3/incomplete/episodes';
+  h.torrent.content_path = `/MediasVol3/incomplete/episodes/${oldRoot}`;
+  h.files.splice(0, h.files.length,
+    file(0, `${oldRoot}/家在澳门.S01E03.mp4`),
+    file(1, `${oldRoot}/家在澳门.S01E04.mp4`),
+    file(2, `${oldRoot}/家在澳门.S01E05.mp4`),
+  );
+  h.remote.deferRenameApply = true;
+
+  await h.queue.runOnce();
+  h.callback();
+  // 第一轮：触发重命名后因目录变更尚未在回查中生效，暂不设置文件优先级也不启动。
+  await h.next();
+  assert.deepEqual(h.requests.map(r => r.action), ['add', 'renameFolder']);
+  assert.deepEqual(h.requests[1], { action: 'renameFolder', hash: h.torrent.hash, oldPath: oldRoot, newPath: expectedDir });
+  assert.equal(h.row.media.mixedDir, expectedDir);
+  assert.deepEqual(h.mediaUpdates, [{ id: 'media', mixedDir: expectedDir }]);
+  assert.equal(h.row.torrentFiles, null);
+  assert.match(h.jobs.get(h.row.id).message, /分集保存目录/);
+
+  // 模拟 qBittorrent 异步完成目录重命名并反映在种子信息与文件清单中。
+  h.remote.pendingRename();
+  await h.next();
+  assert.deepEqual(h.row.torrentFiles, [0, 1]);
+  assert.equal(h.row.episodes, '03,04');
+  assert.deepEqual(h.files.map(entry => entry.name), [
+    `${expectedDir}/家在澳门.S01E03.mp4`,
+    `${expectedDir}/家在澳门.S01E04.mp4`,
+    `${expectedDir}/家在澳门.S01E05.mp4`,
+  ]);
+  assert.deepEqual(h.requests.map(r => r.action), ['add', 'renameFolder', 'filePrio', 'filePrio', 'addTags', 'deleteTags', 'start']);
+});
+
+test('season torrent keeps its original folder without calling renameFolder or renameFile', async t => {
+  const h = await queueHarness(t);
+  const oldRoot = '家在澳门.Here.We.Belong.S01.2026.1080p.WEB-DL-HHWEB';
+  h.row.type = 'season';
+  h.row.episodes = '';
+  h.row.media = { id: 'media', name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
+  h.torrent.category = 'seasons';
+  h.torrent.save_path = '/MediasVol3/series';
+  h.torrent.content_path = `/MediasVol3/series/${oldRoot}`;
+  h.files.splice(0, h.files.length, file(0, `${oldRoot}/家在澳门.S01E01.mp4`), file(1, `${oldRoot}/家在澳门.S01E02.mp4`));
+
+  await h.queue.runOnce();
+  h.callback();
+  await h.next();
+  assert.deepEqual(h.row.torrentFiles, [0, 1]);
+  assert.equal(h.requests.some(r => r.action === 'renameFolder' || r.action === 'renameFile'), false);
+  assert.deepEqual(h.files.map(entry => entry.name), [`${oldRoot}/家在澳门.S01E01.mp4`, `${oldRoot}/家在澳门.S01E02.mp4`]);
+});
+
+test('episode torrent falls back to original folder and continues file selection when qBittorrent rejects rename with 409', async t => {
+  const h = await queueHarness(t);
+  const oldRoot = '我推的歌.S01.2026.2160p-HHWEB';
+  h.row.media = { id: 'media', name: null, nameZh: '我推的歌', seasonNumber: '01', releaseYear: 2026 };
+  h.row.episodes = '05';
+  h.torrent.save_path = '/MediasVol3/episodes';
+  h.torrent.content_path = `/MediasVol3/episodes/${oldRoot}`;
+  h.files.splice(0, h.files.length, file(0, `${oldRoot}/我推的歌.S01E05.mp4`));
+  h.remote.rejectRenameStatus = 409;
+
+  await h.queue.runOnce();
+  h.callback();
+  await h.next();
+  assert.deepEqual(h.row.torrentFiles, [0]);
+  assert.equal(h.files[0].name, `${oldRoot}/我推的歌.S01E05.mp4`);
+  assert.deepEqual(h.requests.map(r => r.action), ['add', 'renameFolder', 'filePrio', 'addTags', 'deleteTags', 'start']);
+});
+
+test('persisted rss_media.mixed_dir stays stable for later episodes even after missing name or year is backfilled', async t => {
+  const h = await queueHarness(t);
+  const firstRoot = '我推的歌.S01.2026.2160p-HHWEB';
+  const expectedMixedDir = '我推的歌.S01.2026.Mixed';
+  // 首条分集入库时仅有中文名，生成并固化 mixed_dir。
+  h.row.media = { id: 'media', name: null, nameZh: '我推的歌', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
+  h.row.episodes = '05';
+  h.torrent.save_path = '/MediasVol3/episodes';
+  h.torrent.content_path = `/MediasVol3/episodes/${firstRoot}`;
+  h.files.splice(0, h.files.length, file(0, `${firstRoot}/我推的歌.S01E05.mp4`));
+
+  await h.queue.runOnce();
+  h.callback();
+  await h.next();
+  assert.equal(h.row.media.mixedDir, expectedMixedDir);
+  assert.equal(h.mediaUpdates.length, 1);
+
+  // 后续分集补齐了英文名，但仍应复用已固化的 mixed_dir，不再漂移成新目录。
+  const secondRoot = '我推的歌.Wo.Tui.De.Ge.S01.2026.1080p-Pure@HDSWEB';
+  h.row.media.name = 'Wo Tui De Ge';
+  h.row.status = 'submitting';
+  h.row.torrentFiles = null;
+  h.row.episodes = '06';
+  h.torrent.state = 'stoppedDL';
+  h.torrent.tags = 'rss-' + h.row.id;
+  h.torrent.content_path = `/MediasVol3/episodes/${secondRoot}`;
+  h.files.splice(0, h.files.length, file(0, `${secondRoot}/我推的歌.S01E06.mp4`));
+
+  await h.next();
+  const renames = h.requests.filter(r => r.action === 'renameFolder');
+  assert.equal(renames.length, 2);
+  assert.equal(renames[1].oldPath, secondRoot);
+  assert.equal(renames[1].newPath, expectedMixedDir);
+  assert.equal(h.mediaUpdates.length, 1);
+  assert.equal(h.files[0].name, `${expectedMixedDir}/我推的歌.S01E06.mp4`);
+});

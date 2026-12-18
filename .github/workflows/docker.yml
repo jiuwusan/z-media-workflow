@@ -1,0 +1,108 @@
+name: Build and publish Docker image
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: jiuwusan/z-media-workflow
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:${{ env.IMAGE_TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Start and verify the Compose service
+        run: |
+          docker network create wk
+          docker run -d --name smoke-mariadb --network wk \
+            -e MARIADB_ROOT_PASSWORD=smoke-root -e MARIADB_DATABASE=z_media_workflow_smoke \
+            -e MARIADB_USER=media_workflow -e MARIADB_PASSWORD=smoke-password mariadb:11.4
+          docker run -d --name smoke-redis --network wk redis:8-alpine
+          for attempt in {1..40}; do
+            if docker exec smoke-mariadb healthcheck.sh --connect --innodb_initialized; then
+              break
+            fi
+            if [ "$attempt" -eq 40 ]; then
+              docker logs smoke-mariadb
+              exit 1
+            fi
+            sleep 1
+          done
+          docker compose -f compose.yml -f - up -d --pull never <<'EOF'
+          services:
+            app:
+              environment:
+                MARIADB_HOST: smoke-mariadb
+                MARIADB_PORT: "3306"
+                MARIADB_USER: media_workflow
+                MARIADB_PASSWORD: smoke-password
+                MARIADB_DATABASE: z_media_workflow_smoke
+                REDIS_HOST: smoke-redis
+                REDIS_PORT: "6379"
+                REDIS_PASSWORD: ""
+          EOF
+          node scripts/smoke.mjs
+          node --input-type=module -e "
+            import assert from 'node:assert/strict';
+            const response = await fetch('http://127.0.0.1:3000/api/setup/status');
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), { code: 200, message: '成功', data: { initialized: false } });
+          "
+      - name: Verify startup fails when migration fails
+        run: |
+          docker run -d --name smoke-migration-failure --network wk \
+            -e MARIADB_HOST=smoke-mariadb -e MARIADB_DATABASE=missing_database \
+            -e MARIADB_USER=root -e MARIADB_PASSWORD=smoke-root "$IMAGE:$IMAGE_TAG"
+          status=$(docker wait smoke-migration-failure)
+          test "$status" -ne 0
+          logs=$(docker logs smoke-migration-failure 2>&1)
+          printf '%s\n' "$logs"
+          grep -F 'Database migration failed' <<<"$logs"
+          if grep -F 'Starting PM2' <<<"$logs"; then
+            exit 1
+          fi
+      - name: Show service logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Stop the Compose service
+        if: always()
+        run: |
+          docker compose down
+          for container in smoke-migration-failure smoke-redis smoke-mariadb; do
+            if docker container inspect "$container" >/dev/null 2>&1; then
+              docker rm -f "$container"
+            fi
+          done
+      - name: Sign in to Docker Hub
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          username: jiuwusan
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish image
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        run: |
+          docker push "$IMAGE:$IMAGE_TAG"
+          docker tag "$IMAGE:$IMAGE_TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"

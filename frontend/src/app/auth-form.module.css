@@ -1,0 +1,42 @@
+.panel {
+  position: relative;
+  overflow: hidden;
+  width: min(420px, calc(100% - 2 * var(--gutter)));
+  margin: clamp(32px, 10vh, 96px) auto 32px;
+  padding: clamp(28px, 6vw, 40px);
+  box-shadow: var(--shadow-md);
+}
+
+.panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+}
+
+.heading {
+  margin-bottom: 24px;
+}
+
+.heading h1 {
+  margin-bottom: 6px;
+  font-size: clamp(24px, 5vw, 28px);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -.03em;
+}
+
+.heading h1:last-child {
+  margin-bottom: 0;
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  padding-block: 16px;
+}
+
+.error {
+  margin-bottom: 16px;
+}

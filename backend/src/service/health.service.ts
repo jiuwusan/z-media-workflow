@@ -1,34 +1,26 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
-import { RedisConnection } from '../persistence/redis.connection';
-import { checkDependency } from '../util/check-dependency';
+import { ReadinessReport } from '../model/health.model';
+import { DatabaseService } from './database.service';
+import { RedisService } from './redis.service';
 
 @Injectable()
 export class HealthService {
-  private mysqlProbe?: Promise<unknown>;
-  constructor(
-    private readonly mysql: DataSource,
-    private readonly redis: RedisConnection,
-  ) {}
+  /** 注入 MariaDB 和 Redis 的连接服务。 */
+  constructor(private readonly database: DatabaseService, private readonly redis: RedisService) {}
 
-  async readiness() {
-    const [mysql, redis] = await Promise.all([
-      checkDependency(() => this.pingMysql(), 2000),
-      checkDependency(() => this.redis.ping(), 2000),
+  /** 分别检查 MariaDB 和 Redis，汇总后端就绪状态。 */
+  async checkReadiness(): Promise<ReadinessReport> {
+    const [mariadb, redis] = await Promise.allSettled([
+      this.database.ping(),
+      this.redis.ping(),
     ]);
 
     return {
-      status: mysql === 'up' && redis === 'up' ? 'ok' as const : 'unavailable' as const,
-      mysql,
-      redis,
+      status: mariadb.status === 'fulfilled' && redis.status === 'fulfilled' ? 'ok' : 'unavailable',
+      dependencies: {
+        mariadb: mariadb.status === 'fulfilled' ? 'up' : 'down',
+        redis: redis.status === 'fulfilled' ? 'up' : 'down',
+      },
     };
-  }
-
-  private pingMysql(): Promise<unknown> {
-    this.mysqlProbe ??= this.mysql.query('SELECT 1').finally(() => {
-      this.mysqlProbe = undefined;
-    });
-
-    return this.mysqlProbe;
   }
 }

@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>媒体识别需求 · Z Media Workflow</title>
+  <style>
+    :root { color-scheme: light; --ink: #17263a; --muted: #52647a; --line: #d9e2ec; --accent: #124d74; --tint: #eef5f9; --violet: #5750b7; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f7fa; color: var(--ink); font: 16px/1.65 system-ui, "Microsoft YaHei", sans-serif; }
+    .document { max-width: 1000px; margin: 28px auto; background: #fff; }
+    header, nav, main { padding-inline: clamp(16px, 5vw, 48px); }
+    header { padding-block: 26px 22px; border-top: 6px solid var(--accent); background: var(--tint); }
+    header p { margin-bottom: 0; }
+    h1 { margin: 0; font-size: clamp(1.9rem, 4vw, 2.55rem); }
+    h2 { font-size: 1.35rem; margin: 0 0 .6rem; }
+    h3 { font-size: 1.08rem; margin: 1.1rem 0 .45rem; }
+    nav { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding-block: 12px; border-bottom: 1px solid var(--line); }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    main { padding-bottom: 40px; }
+    section { margin-top: 30px; scroll-margin-top: 12px; }
+    p, ol, ul { margin: .5rem 0 .75rem; }
+    ol, ul { padding-inline-start: 1.5rem; }
+    li + li { margin-top: .3rem; }
+    code { color: var(--accent); overflow-wrap: anywhere; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { padding: .48rem .6rem; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+    thead, .note { background: var(--tint); }
+    .fields tbody th { width: 26%; }
+    .fields tbody th code { display: block; font-size: .82rem; font-weight: 400; }
+    .note { padding: .55rem .8rem; border-inline-start: 3px solid var(--accent); }
+    .mock { margin: .8rem 0; border: 1px solid var(--line); border-radius: 12px; background: #f6f6fa; overflow: hidden; font-size: .88rem; }
+    .mock.phone { max-width: 360px; }
+    .mock-top { padding: .45rem .7rem; border-bottom: 1px solid var(--line); background: #fff; }
+    .mock-body { padding: .7rem; }
+    .mock-workspace { display: grid; grid-template-columns: minmax(90px, 16%) minmax(0, 1fr); }
+    .mock-menu { padding: .6rem .5rem; border-inline-end: 1px solid var(--line); background: #fff; }
+    .mock-menu span { display: block; padding: .25rem; }
+    .mock-active, .badge { background: #eeecfa; color: #4941a2; border-radius: 5px; }
+    .mock-panel { min-width: 0; padding: .6rem; margin-top: .45rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .mock-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .35rem .6rem; }
+    .mock-actions { display: flex; gap: .35rem; flex-wrap: wrap; }
+    .control, .badge { display: inline-block; padding: .12rem .4rem; }
+    .control { border: 1px solid var(--line); border-radius: 5px; background: #fff; }
+    .control.primary { color: #fff; background: var(--violet); border-color: var(--violet); }
+    .mock-entry + .mock-entry { margin-top: .5rem; padding-top: .5rem; border-top: 1px solid var(--line); }
+    figcaption, .muted { color: var(--muted); }
+    figcaption { padding: .4rem .7rem; border-top: 1px solid var(--line); background: #fff; }
+    @media (max-width: 620px) {
+      .document { margin: 0; }
+      .mock-workspace { grid-template-columns: minmax(0, 1fr); }
+      .mock-menu { display: none; }
+      th, td { padding: .38rem .42rem; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <h1>媒体识别</h1>
+      <p>从 qBittorrent 下载完成通知或手动检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
+      <p class="muted">Z Media Workflow · 需求待确认</p>
+    </header>
+    <nav aria-label="目录">
+      <a href="#scope">范围</a><a href="#flows">触发流程</a><a href="#incremental">增量检查</a>
+      <a href="#matching">识别与确认</a><a href="#model">数据模型</a><a href="#design">页面设计</a>
+      <a href="#steps">开发步骤</a><a href="#acceptance">验收标准</a>
+    </nav>
+    <main>
+      <section id="scope">
+        <h2>范围</h2>
+        <ul>
+          <li>「媒体识别」是独立的管理员模块。支持电影和剧集条目。剧集以作品条目为识别对象，季和分集归到所属剧集。</li>
+          <li>完成通知按种子实际保存目录决定归属媒体库。手动下载、其他 qBittorrent 分类和 RSS 下载均可触发，匹配无需 RSS 下载记录。</li>
+          <li>复用「系统配置」中的 Jellyfin、qBittorrent、DeepSeek 连接参数。自动流程只刷新命中的媒体库，「主动检查」直接检查管理员选中的一个库。</li>
+          <li>已识别以本系统的识别记录为准。Jellyfin 已有的 TMDb、IMDb、TVDb 等标识可供比对，已有标识的条目仍可纳入识别。</li>
+        </ul>
+      </section>
+
+      <section id="flows">
+        <h2>触发流程</h2>
+        <h3>qBittorrent 下载完成通知</h3>
+        <ol>
+          <li>复用现有已鉴权的完成通知及种子哈希。收到 <code>completed</code> 后异步登记媒体识别任务。RSS 下载的状态回写继续独立处理。</li>
+          <li>按哈希向 qBittorrent 查询任务，读取 <code>save_path</code> 和 <code>content_path</code>。直接用保存目录匹配 Jellyfin 库目录。内容路径用于缩小到本次下载所在的作品目录或单文件。</li>
+          <li>根据 Jellyfin 库目录做目录段匹配。嵌套目录命中多个库时选最具体的根目录。没有匹配或无法唯一确定归属时，记录原因并结束本次刷新流程。</li>
+          <li>仅对命中媒体库发出定向刷新。刷新请求成功后按「刷新后等待时间」延迟检查，默认 <strong>30 秒</strong>。保存等待时间时以秒为单位，新任务使用新值，已排定的任务沿用其预定时间。刷新请求失败时保留失败结果供重试。</li>
+          <li>等待结束后，先在目标库按内容路径查找作品，再执行该库的增量检查。关联条目尚未入库时每隔 15 秒重试，连续 5 次仍未就绪时保留失败原因。相同种子的重复通知复用已登记的任务，近期已结束的任务也不会因同一通知重新刷新。</li>
+        </ol>
+        <h3>页面主动检查</h3>
+        <ol>
+          <li>管理员在「媒体识别」页面选择一个电影库或剧集库，点击「主动检查」。</li>
+          <li>立即登记该库的检查任务，直接读取 Jellyfin 已入库的条目，并处理已到重试时间的记录。页面展示本次检查进度和识别结果。</li>
+          <li>手动任务与完成通知复用库级检查进度和识别记录。相同媒体库的检查串行执行，同一条目的成功记录可阻止重复提交。</li>
+        </ol>
+      </section>
+
+      <section id="incremental">
+        <h2>增量检查</h2>
+        <ol>
+          <li>限定目标媒体库和条目类型，按 Jellyfin 的 <code>DateCreated</code> 倒序分页。首次检查分批登记当前已有条目，保存进度，后续可以从已登记位置继续。</li>
+          <li>后续从最新一页开始读到该库上次已登记的时间边界。同一时间戳下继续核对条目 ID，处理此前未登记的条目。途中读到「已识别」记录时跳过该条，继续检查边界内的其他条目。</li>
+          <li>当本轮新增条目均已成功登记，且已读取到上一轮边界时，才推进库的检查进度。处理中断时，复用已登记条目，继续读取尚未登记的范围。</li>
+          <li>识别失败、提交失败或证据不足的条目进入「待重试」。下载完成通知触发的自动检查在距离上次尝试计满 24 小时后才按已登记 ID 重试（尚无尝试时间的条目可直接处理）；管理员发起的「主动检查」跳过 24 小时门禁，立即重试该库全部待重试条目（本轮刚从丢失的手动识别队列恢复的记录除外）。已从 Jellyfin 移除的条目结束重试。</li>
+          <li>完成通知另按内容路径在目标库中核对本次下载，查找对应作品时允许读到增量边界之前。查到作品后优先处理，再按库级增量边界继续检查。若 Jellyfin 采用文件创建时间作为添加时间，从其他来源导入且时间早于边界的文件，普通增量检查可能无法发现。依赖增量主动检查的媒体库宜使用入库时间。</li>
+        </ol>
+        <p>接口参考 <a href="https://typescript-sdk.jellyfin.org/interfaces/generated-client.LibraryApiGetItemsRequest.html">Jellyfin 条目列表及排序</a>、<a href="https://github.com/jellyfin/jellyfin-web/blob/master/src/strings/en-us.json">Jellyfin 添加时间选项</a>。</p>
+      </section>
+
+      <section id="matching">
+        <h2>识别与确认</h2>
+        <h3>查询候选</h3>
+        <p>剧集取末级文件夹名，电影取去掉扩展名的文件名。优先使用 Redis 中的解析结果，缓存缺失或过期时调用 AI。每次解析剧集都在同一个请求中取得中文片名 <code>nameZh</code>、英文片名 <code>nameEn</code>、年份 <code>year</code> 和季号 <code>seasonNumber</code>。电影继续解析中英文片名和年份。</p>
+        <p>季号使用至少两位、不足补零的数字字符串，不带 <code>S</code>，无法确定时为 <code>null</code>。例如 <code>Initial.D.Fifth.Stage.2012.1080p...</code> 的预期结果为 <code>nameZh="头文字D"</code>、<code>nameEn="Initial D"</code>、<code>year=2012</code>、<code>seasonNumber="05"</code>。后端优先以目录中唯一明确的季号为准。目录中没有明确季号时使用本次 AI 解析结果，目录中的季号标记相互冲突时按季号未知处理。判断是否为后续季时按数值比较。</p>
+        <p>优先用中文名查询 Jellyfin，中文结果无法确认时再用英文名，仅有英文名时直接查询英文。电影、S01 或季号未知的剧集按现有规则传入已知年份。明确为 S02 或更高季的剧集查询时省略年份，以便看到同名候选。片名比对统一大小写、全半角和空白。</p>
+        <h3>自动选中条件</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">候选确认规则</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">电影、S01 或季号未知</th><td>唯一片名和年份完全匹配时直接选中。候选年份优先取 <code>ProductionYear</code>，缺失时取 <code>PremiereDate</code> 中的年份。缺少年份、名称有差异或候选有歧义时，沿用现有 AI 判定规则，从本轮候选中选择证据充分的一项。</td></tr>
+              <tr><th scope="row">明确为 S02 或更高季</th><td>用已解析的中文或英文片名比对候选名称及 Jellyfin 提供的原名。唯一匹配时允许目录年份与整剧首播年份不同。年份保留供人工核对。自动选择只确认作品身份，本地季号用于判断是否适用后续季规则。</td></tr>
+              <tr><th scope="row">同名或模糊匹配</th><td>有多部同名剧或者只有模糊匹配时，保留「待重试」。单凭季号、年份或候选返回顺序无法确认作品。例如只识别到英文名 <code>Crash</code>，而 Jellyfin 返回多部同名剧时，应保留待重试。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>选中候选前无需调用外部季详情接口。候选是否收录目标季不在本轮自动选择中验证。提交后的回查继续比对候选与 Jellyfin 条目的外部影视数据库 ID。</p>
+        <h3>手动选择与提交</h3>
+        <p>管理员可从本轮查询结果手动选择候选并确认，适用于自动识别无法判定的条目。手动和自动识别都由后台异步提交 Jellyfin 原始候选，保存所选候选并更新最近尝试时间，然后进入「待确认」。Jellyfin 明确拒绝时立即转为「待重试」并记录原因。接口成功响应、请求超时或连接断开时均等待后续回查。</p>
+        <h3>在下一轮检查确认提交结果</h3>
+        <ol>
+          <li>下载完成通知触发的检查和页面「主动检查」都按该库已登记的条目 ID 回查此前进入「待确认」的记录。回查独立于媒体库增量游标，复用本次候选，无需调用 AI、重复提交或启动独立轮询。</li>
+          <li>条目至少有一个与本次候选一致的外部影视数据库 ID，且其他可比对的 ID 均无冲突时，转为「已识别」并记录确认时间。图片和其他元数据可以继续更新。</li>
+          <li>从提交请求发出时起算，未满 20 分钟且本轮仍无法确认时保留「待确认」。到达 20 分钟后的首次检查仍先回查，匹配则转为「已识别」。若 ID 未匹配或 Jellyfin 条目暂时无法读取，则转为「待重试」，分别记录对应原因。没有触发检查时保留「待确认」。</li>
+          <li>待重试记录如果保留了上次提交的候选，自动重试会先核对该候选。管理员手动选择相同候选时也会先做核对。若 Jellyfin 后来已应用该候选，直接补记「已识别」。管理员仍可手动选择其他候选提交。</li>
+        </ol>
+        <p>接口参考 <a href="https://typescript-sdk.jellyfin.org/interfaces/generated-client.LibraryApiRefreshItemRequest.html">定向刷新条目</a>、<a href="https://typescript-sdk.jellyfin.org/classes/generated-client.ItemLookupApi.html">电影与剧集远程识别及应用结果</a>。开发时先在目标 Jellyfin 版本验证库级定向刷新。</p>
+      </section>
+
+      <section id="model">
+        <h2>数据模型</h2>
+        <h3>媒体识别记录 <code>mediaRecognitionRecords</code></h3>
+        <p>识别记录存入 MariaDB。每个 Jellyfin 条目维护一条当前记录。用 Jellyfin 条目 ID 去重，库 ID 用于筛选、查重试项和查看进度。记录既覆盖成功结果，也覆盖已发现但尚未确认的条目。</p>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead><tr><th scope="col">字段</th><th scope="col">用途</th><th scope="col">样例</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">条目标识<code>jellyfinItemId</code></th><td>定位 Jellyfin 原条目，用于重复检查去重和再次提交。</td><td><code>ab91…e64c</code></td></tr>
+              <tr><th scope="row">媒体库标识<code>jellyfinLibraryId</code></th><td>关联所属媒体库，支持按库显示及查询待重试条目。</td><td><code>4c13…f721</code></td></tr>
+              <tr><th scope="row">媒体类型<code>mediaType</code></th><td>选择 Jellyfin 电影或剧集识别接口，并用于页面展示。</td><td><code>movie</code> 或 <code>series</code></td></tr>
+              <tr><th scope="row">原始名称<code>sourceName</code></th><td>保存传给 AI 的剧集文件夹名或去掉扩展名的电影文件名。待重试条目按 Jellyfin 当前路径重新取名。</td><td>海边电影院.2024.2160p</td></tr>
+              <tr><th scope="row">查询片名<code>parsedName</code></th><td>保存最终用于识别的查询片名。自动识别可由中文回退到英文，手动确认时保存管理员输入的片名。</td><td>海边电影院</td></tr>
+              <tr><th scope="row">解析年份<code>parsedYear</code></th><td>保存用于检索和比对的发行年份，无法确定时留空。</td><td>2024 或空</td></tr>
+              <tr><th scope="row">选中候选<code>selectedCandidate</code></th><td>记录实际提交的候选片名、年份和外部标识，供结果展示和失败追查。</td><td>海边电影院 · 2024 · TMDb <code>123456</code></td></tr>
+              <tr><th scope="row">选中方式<code>matchMethod</code></th><td>记录片名和年份完全匹配、后续季片名或原名唯一匹配、AI 判定或手动确认。详情抽屉的「判定方式」显示对应依据。</td><td><code>exact</code>、<code>title</code>、<code>ai</code> 或 <code>manual</code></td></tr>
+              <tr><th scope="row">状态<code>status</code></th><td>区分待处理、识别中、待确认、待重试、已识别和已移除。「识别中」包含候选匹配和排队提交，「待确认」表示请求已发出、等待检查确认。</td><td><code>pending</code>、<code>processing</code>、<code>confirming</code>、<code>retry</code>、<code>recognized</code>、<code>removed</code></td></tr>
+              <tr><th scope="row">处理说明<code>message</code></th><td>保存最近的匹配理由或失败原因，供页面展示。</td><td>年份缺失且候选无法区分</td></tr>
+              <tr><th scope="row">最近尝试时间<code>lastAttemptAt</code></th><td>识别开始时写入，发出 Jellyfin 请求时更新为实际提交时间。「待确认」从该时间起算 20 分钟，「待重试」在下载完成通知检查中从该时间起算 24 小时冷却（主动检查跳过冷却）。</td><td><time datetime="2026-12-11T14:19:00+08:00">2026-12-11 14:19</time></td></tr>
+              <tr><th scope="row">最近处理任务 ID<code>lastTaskId</code></th><td>开始识别或重试时写入当前检查任务 ID。已识别且本轮跳过的条目保留原值。尚未尝试的条目留空。</td><td><code>821ef1f1-9582-4624-92dd-0e654afa2203</code></td></tr>
+              <tr><th scope="row">识别时间<code>recognizedAt</code></th><td>记录回查确认 Jellyfin 已应用候选的时间。尚未确认时留空，已有已识别记录保留原值。</td><td><time datetime="2026-12-11T14:20:00+08:00">2026-12-11 14:20</time></td></tr>
+              <tr><th scope="row">登记时间<code>createdAt</code></th><td>记录本系统首次发现条目的时间，用于分页查看最近登记的媒体。</td><td><time datetime="2026-12-11T14:17:00+08:00">2026-12-11 14:17</time></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>媒体库检查进度</h3>
+        <p>每个媒体库在 Redis 保存一份检查进度，不设过期时间。例如，电影库上一轮已登记到添加时间为 14:00 的最新条目。下一轮从最新一页往回读到 14:00，补齐这一时刻尚未登记的条目后即可停止翻页。待重试条目按 ID 单独核对。Redis 游标缺失时，重新分页建立进度，已有识别记录继续复用。</p>
+        <p>AI 提取的中文名、英文名、发行年份和剧集季号一起缓存 30 天，键格式为 <code>media-recognition:title:v2:&lt;媒体类型&gt;:&lt;原始名称的 SHA-256&gt;</code>。目录发生变化并生成新 Jellyfin 条目 ID 时，如果媒体类型和原始名称相同，仍可复用缓存。电影和剧集在 v2 未命中时重新调用 AI，旧键按原过期时间自然失效。手动识别的 v2 缓存未命中时，用数据库里的最近解析结果回填。已缓存的 <code>seasonNumber: null</code> 表示解析过但无法确定，可继续复用到过期。至少有一个片名时才写入缓存，读取时沿用原过期时间。重试会用缓存结果重新查询 Jellyfin，并按本次候选判断是否匹配。</p>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead><tr><th scope="col">字段</th><th scope="col">用途</th><th scope="col">样例</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">检查边界<code>scanBoundary</code></th><td>记录上轮已登记的最新一批条目的添加时间及该时刻的条目 ID。首次分批检查还记录续跑位置。条目是否识别成功由媒体识别记录保存。</td><td>电影库 · 14:00 · <code>[ab91…e64c]</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>单次检查任务</h3>
+        <p>每次完成通知或主动检查登记一项任务，用来查看这次检查的来源、开始时间和执行进度。页面读取所选库的最近一项任务。识别记录用 <code>lastTaskId</code> 标记最近一次处理它的任务。任务完成表示本轮检查结束，各媒体的识别结果仍以各自的记录为准。</p>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead><tr><th scope="col">字段</th><th scope="col">用途</th><th scope="col">样例</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">任务来源<code>trigger</code></th><td>区分完成通知和页面检查。完成通知还保留种子哈希、保存目录和内容路径，供定位目标和合并重复任务。</td><td><code>completed</code> 或 <code>manual</code></td></tr>
+              <tr><th scope="row">最早检查时间<code>checkAfter</code></th><td>本次任务何时可以开始检查。完成通知触发时，由定向刷新请求成功时间加上配置的等待秒数计算。主动检查可立即开始。</td><td>14:20:00 刷新受理，<time datetime="2026-12-11T14:20:30+08:00">14:20:30</time> 开始检查</td></tr>
+              <tr><th scope="row">检查任务状态<code>runStatus</code></th><td>显示本次任务正在定位媒体库、等待检查、检查中、已完成或失败，便于查看进度和失败原因。</td><td><code>waiting</code> 等待检查</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>模块设置</h3>
+        <p>管理员在「媒体识别 → 设置」中维护刷新后等待时间，对之后新建的任务生效。配置沿用项目现有的系统配置存储。</p>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead><tr><th scope="col">字段</th><th scope="col">用途</th><th scope="col">样例</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">刷新后等待秒数<code>refreshWaitSeconds</code></th><td>模块设置。定向刷新成功后至少等待该时间再检查；页面可修改。</td><td>默认 30</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计</h2>
+        <p>管理员从主菜单进入「媒体识别」<code>/admin/media-recognition</code>。媒体库加载后默认选中列表中的第一个库，并读取该库最近一次检查状态和分页识别记录。切换媒体库时读取新选中库的数据。由管理员点击「主动检查」发起检查，检查过程中自动更新进度和结果。</p>
+        <p>「状态」默认为「全部」。「全部」视图先展示待处理、识别中、待确认和待重试记录，其次展示已识别记录，最后展示已移除记录。同组内按首次登记时间倒序，登记时间相同的条目顺序由数据库决定。选择单个状态时按首次登记时间倒序。服务端支持按状态与可选 <code>keyword</code>（不区分大小写模糊匹配原始名称、解析片名及选中候选，自动转义 <code>%</code>/<code>_</code>/<code>\</code>，上限 200 字）组合筛选、排序再分页，并同步返回当前媒体库的已移除总数 <code>removedTotal</code>。切换状态或提交/清空搜索回到第一页，切换媒体库恢复「全部」并清空搜索词。待确认记录的详情显示「已向 Jellyfin 提交识别，等待下次检查确认」。在「识别记录」标题行右侧依次提供搜索框、「状态」筛选与「清理已移除」按钮（存在已移除记录时显示数量，无记录或正在检查时禁用），二次确认后物理删除当前媒体库全部 <code>removed</code> 状态的识别记录并刷新列表。</p>
+        <p>待重试记录的操作栏显示「识别」。点击后打开右侧抽屉，优先回填 AI 已解析的中文名和年份，片名、年份与「查找候选」按钮在顶部紧凑排成一行（英文名可一键填入片名输入框，名称和年份均可编辑，年份可留空）。点击「查找候选」后，由 Jellyfin 返回片名、年份、外部数据库 ID 及原始海报地址（<code>posterUrl</code>）；候选以海报墙网格展示（桌面 3 列、手机 2 列），上方由前端直接加载 2:3 海报（携带 <code>no-referrer</code> 与懒加载，无海报时显示「暂无海报」，加载失败时显示「海报加载失败」），左下角展示年份角标、右上角展示选中标记，下方展示片名与外部数据库 ID，抽屉底部同步汇总当前选中项。选中一项后点击「确认识别」。本系统接收任务后立即关闭抽屉，列表显示「识别中」，随后短暂刷新记录以显示提交结果。「待确认」详情显示提交时间和已有的 Jellyfin 响应说明，列表在媒体库检查更新后刷新状态。搜索条件变更后需要重新查找候选。</p>
+        <h3>桌面端</h3>
+        <figure class="mock">
+          <div class="mock-top"><strong>Z Media Workflow</strong></div>
+          <div class="mock-workspace">
+            <div class="mock-menu"><span>RSS 下载</span><span class="mock-active">媒体识别</span></div>
+            <div class="mock-body">
+              <div class="mock-row"><strong>媒体识别</strong><span class="control">完成通知记录</span><span class="control">设置</span></div>
+              <div class="mock-panel mock-row"><span class="control">媒体库 · 电影 ▾</span><span class="control primary">主动检查</span></div>
+              <div class="mock-panel">
+                <div class="mock-row"><strong>最近检查</strong><span class="badge">等待检查 · 30 秒</span></div>
+                <div class="mock-row"><strong>识别记录</strong><span><span class="control">搜索片名或原始名称</span> <span class="control">状态 · 全部 ▾</span> <span class="control">清理已移除 (2)</span></span></div>
+                <table><thead><tr><th scope="col">媒体</th><th scope="col">匹配结果</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+                  <tbody><tr><th scope="row">海边电影院</th><td>海边电影院 · 2024</td><td>已识别</td><td>查看详情</td></tr><tr><th scope="row">午夜剧场</th><td>候选同名，年份不明确</td><td>待重试</td><td>识别 · 查看详情</td></tr><tr><th scope="row">山间来信</th><td>等待下次检查确认</td><td>待确认</td><td>查看详情</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+          <figcaption>点击「查看详情」从右侧打开抽屉，可核对原始名称、查询片名、选中候选、判定方式、处理时间、原因和最近检查任务 ID。</figcaption>
+        </figure>
+        <h3>手机端</h3>
+        <figure class="mock phone">
+          <div class="mock-top mock-row"><strong>媒体识别</strong><span class="control">设置</span></div>
+          <div class="mock-body">
+            <div class="mock-actions"><span class="control">媒体库 · 剧集 ▾</span><span class="control primary">主动检查</span></div>
+            <div class="mock-panel">
+              <div class="mock-row"><strong>识别记录</strong><span class="control">状态 · 全部 ▾</span></div>
+              <div class="mock-entry"><strong>周末剧场</strong> <span class="badge">已识别</span><div>周末剧场 · 2025</div></div>
+              <div class="mock-entry"><strong>午夜剧场</strong> <span class="badge">待重试</span><div>候选同名，年份不明确</div></div>
+              <div class="mock-entry"><strong>山间来信</strong> <span class="badge">待确认</span><div>已向 Jellyfin 提交识别，等待下次检查确认</div></div>
+            </div>
+          </div>
+          <figcaption>手机用单列卡片显示记录，保留媒体库选择、主动检查、完成通知记录和设置。</figcaption>
+        </figure>
+        <p>未选择媒体库或已有检查正在等待、执行时，禁用「主动检查」。「完成通知记录」显示最近处理的下载完成通知及结果，保存目录无法匹配媒体库时也可在这里查看原因。「设置」对话框以秒为单位编辑「刷新后等待时间」。</p>
+        <h3>手动识别抽屉</h3>
+        <figure class="mock phone">
+          <div class="mock-top"><strong>手动识别</strong></div>
+          <div class="mock-body">
+            <div class="mock-panel">
+              <div class="mock-entry">片名 · 午夜剧场 <span class="control">使用英文名</span></div>
+              <div class="mock-entry">年份 · 2024</div>
+              <span class="control">查找候选</span>
+            </div>
+            <div class="mock-panel">
+              <div class="mock-entry">◯ [海报] 午夜剧场 · 1986 · TMDb 123</div>
+              <div class="mock-entry">● [海报] 午夜剧场 · 2024 · TMDb 456</div>
+              <span class="control primary">确认识别</span>
+            </div>
+          </div>
+          <figcaption>桌面从右侧打开，手机可用全屏宽度。查无候选或入队失败时保留输入。入队成功后在列表查看处理结果和失败原因。</figcaption>
+        </figure>
+      </section>
+
+      <section id="steps">
+        <h2>开发步骤</h2>
+        <p class="note">本文件确认后开始开发。每一步完成后提供验证结果，确认后再进入下一步。</p>
+        <ol>
+          <li><strong>验证 Jellyfin 调用和目录归属。</strong> 核对目标实例的库目录、定向刷新、按库倒序分页、电影与剧集远程识别及提交接口。用隔离测试库验证定向刷新仅作用于目标库。</li>
+          <li><strong>记录模型、增量检查与主动检查接口。</strong> 实现配置、Redis 库级检查进度和 MariaDB 按条目登记，覆盖首次分批、同时间戳、待重试和中断续跑。</li>
+          <li><strong>接入 AI 与候选提交。</strong> 实现剧集文件夹名和电影文件名解析、唯一完全匹配、AI 候选判定和 Jellyfin 提交。</li>
+          <li><strong>接入下载完成通知。</strong> 通过种子保存目录定位库，定向刷新并按配置等待。分别验证 RSS、手动和其他分类任务，以及重复通知和保存目录无法匹配的情况。</li>
+          <li><strong>页面和完整验收。</strong> 完成桌面和手机页面、设置及任务反馈，按下表验收自动和手动两条流程。</li>
+        </ol>
+        <p>管理员接口包括 <code>GET /api/media-recognition/libraries</code>、<code>POST /api/media-recognition/libraries/:libraryId/check</code>、<code>GET /api/media-recognition/libraries/:libraryId/check</code>、<code>GET /api/media-recognition/libraries/:libraryId/records</code>、<code>DELETE /api/media-recognition/libraries/:libraryId/records/removed</code> 和 <code>GET /api/media-recognition/settings</code>、<code>PUT /api/media-recognition/settings</code>。主动检查先分页登记条目，再按 ID 核对待识别和待重试条目的当前路径，逐条识别并提交。每轮对同一条目只尝试一次，任务结果包含新登记、已识别、待重试和移除数。<code>GET /api/media-recognition/completions</code> 可查询最近结束的完成通知任务和失败原因，包括保存目录未匹配到媒体库的任务；<code>DELETE .../records/removed</code> 在库级识别锁保护下物理删除指定媒体库中全部 <code>removed</code> 记录并返回 <code>{ deleted }</code>。</p>
+        <h3>手动识别扩展</h3>
+        <ol>
+          <li>在记录路由 <code>/api/media-recognition/libraries/:libraryId/records/:itemId/identify</code> 增加 <code>GET</code> 回填条件、<code>POST /search</code> 查询候选（原样透传 <code>ImageUrl</code> 作为 <code>posterUrl</code> 返回）和 <code>POST /confirm</code> 入队。候选在 Redis 临时保存 10 分钟，与媒体库、条目和查询 ID 绑定。入队保存已选候选并返回「识别中」。后台发出 Jellyfin 请求后进入「待确认」，与自动识别共用确认规则。</li>
+          <li>实现桌面和手机抽屉、编辑与搜索、单选候选、确认后关闭抽屉和列表自动刷新。用隔离接口测试验证慢响应与入队解耦、队列可续办、候选过期、重复提交及与后台检查互斥。</li>
+        </ol>
+        <p>管理员可立即手动确认或通过「主动检查」跳过 24 小时冷却立即重试。下载完成通知触发的自动检查继续遵守 24 小时重试间隔。手动提交更新最近尝试时间，保留最近一次实际关联的库级检查任务 ID。</p>
+        <p>手动确认与下载完成通知共用 Redis 任务队列和同一个后台执行器。任务按类型使用各自的到期索引，下一次领取时优先处理可执行的手动确认。已经运行的检查继续执行。两类提交仍共用库级锁。</p>
+        <h3>异步提交与回查确认</h3>
+        <ol>
+          <li><strong>记录模型与异步提交。</strong> 新增待确认状态，复用最近尝试时间记录提交时间。手动与自动识别共用异步提交，验证明确拒绝和结果不确定各自写入对应状态，并验证后续条目可继续处理。完成后确认再进入下一步。</li>
+          <li><strong>在媒体库检查中回查。</strong> 两类检查均按条目 ID 核对已提交候选，验证 20 分钟门槛、外部 ID 冲突、回查失败以及重新提交前的核对。完成后确认再进入下一步。</li>
+          <li><strong>页面与联调验收。</strong> 增加「待确认」状态筛选和详情说明，验收手动确认后关闭抽屉、列表状态更新以及两类检查入口的完整流程。</li>
+        </ol>
+        <h3>后续季候选确认</h3>
+        <ol>
+          <li>从剧集原始名称确定是否为 S02 或更高季，对这类剧集使用省略年份的候选查询。</li>
+          <li>接入按片名或可信别名唯一确认作品的规则，验证年份不同、存在多个年份和同名候选的场景。核对电影、首季、手动选择和提交后回查流程。</li>
+        </ol>
+        <h3>AI 同步解析季号</h3>
+        <ol>
+          <li>在现有剧集名称解析请求中加入季号，校验字符串格式并切换到 v2 缓存键。验证明确季号、命名季、未知季号和季号冲突。</li>
+          <li>以最终季号选择既有候选查询规则。验证 <code>Fifth Stage</code> 进入后续季流程、唯一候选可选中、同名歧义仍进入待重试。</li>
+        </ol>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">非 RSS 下载完成</th><td>手动添加的电影种子完成后，按哈希查询保存路径，刷新对应电影库并检查。现有 RSS 回调行为仍可独立完成。</td></tr>
+              <tr><th scope="row">定向刷新与归属</th><td>用任务保存目录按目录段匹配 Jellyfin 库目录，只刷新最具体的匹配库。没有唯一匹配时展示原因，不发出刷新请求。</td></tr>
+              <tr><th scope="row">默认与自定义等待</th><td>默认值为 30 秒，定向刷新请求成功后才开始计时。改为 45 秒后新任务按 45 秒执行。页面主动检查立即启动。</td></tr>
+              <tr><th scope="row">库级增量</th><td>首次检查分页建立进度。后续跳过已识别条目，读到上次登记边界后不再翻页。同一时间新增条目仍会处理。</td></tr>
+              <tr><th scope="row">漏项与续办</th><td>比边界更旧的待重试条目按 ID 继续处理。下载内容使用旧文件创建时间时仍通过本次目录定向检查。中断或重启可续办已登记的任务。</td></tr>
+              <tr><th scope="row">已有数据库 ID</th><td>Jellyfin 已填外部 ID、本系统没有成功识别记录时仍参与识别。已被本模块识别成功的条目跳过重复提交。</td></tr>
+              <tr><th scope="row">多级目录取名</th><td>同一合集下的 <code>A.Chinese.Ghost.Story.1987.mkv</code> 和 <code>A.Chinese.Ghost.Story.II.1990.mkv</code> 分别以各自去掉扩展名的文件名识别。剧集保留末级文件夹全名。待重试的电影到期后使用文件名，已识别条目继续跳过。</td></tr>
+              <tr><th scope="row">电影、首季和季号未知</th><td>唯一片名和年份完全匹配时直接提交。缺少年份或候选有歧义时沿用现有 AI 判定规则。</td></tr>
+              <tr><th scope="row">后续季年份不一致</th><td>《碰撞搜查线》<code>S02.2024</code> 在中文名能唯一对应时可选中 TMDb <code>226102</code>。《你好，星期六》<code>S05.2022</code> 在节目名称能唯一对应时可选中 TMDb <code>154770</code>。节目名中的 2026 和文件名尾部的 2022 可以同时存在。</td></tr>
+              <tr><th scope="row">后续季证据不足</th><td>只识别到 <code>Crash</code> 且返回多部同名剧时保留「待重试」。只有模糊匹配时保留「待重试」。本地条目显示第 2 季不能解决候选歧义。</td></tr>
+              <tr><th scope="row">AI 同步解析季号</th><td>有无明确季号标记的剧集均在同一次 AI 请求中获取片名、年份和季号。常规样例 <code>今天是太阳雨.Sunshine.through.the.Rain.S01.2026.1080p.WEB-DL.AAC.H265-HDSWEB</code> 预期得到 <code>今天是太阳雨</code>、<code>Sunshine through the Rain</code>、<code>2026</code> 和 <code>"01"</code>。<code>Initial.D.Fifth.Stage.2012...</code> 预期得到 <code>Initial D</code>、<code>2012</code> 和 <code>"05"</code>，查询 Jellyfin 时省略年份。无法确定季号返回 <code>null</code>。目录有明确季号时优先使用目录结果，目录标记相互冲突时按季号未知处理。</td></tr>
+              <tr><th scope="row">中英文片名回退</th><td>中文结果无法确认时再查英文。英文命中时保存英文查询片名。S02 或更高季查询省略年份。查询失败或均无法确认时记录原因。</td></tr>
+              <tr><th scope="row">异步提交与失败</th><td>发出请求后进入「待确认」，后续条目可继续处理。明确拒绝立即进入「待重试」，HTTP 成功、请求超时或连接断开时等待回查。重复通知及主动检查重叠时，同一条目不并行提交。</td></tr>
+              <tr><th scope="row">回查与确认时限</th><td>提交后第 10 分钟检查且 ID 未匹配时保留「待确认」。第 25 分钟才首次检查时，匹配仍转为「已识别」，ID 未匹配或条目无法读取则转为「待重试」并记录原因。外部 ID 存在冲突时不确认。如果期间没有触发检查，状态保持「待确认」。</td></tr>
+              <tr><th scope="row">重试间隔</th><td>记录进入「待重试」后，下载完成通知触发的检查在距离上次尝试不足 24 小时时跳过该条目并保留原任务 ID，计满 24 小时后的第一轮检查可再次识别；管理员发起的「主动检查」跳过 24 小时门禁，立即重试待重试条目（本轮刚从丢失的手动任务恢复的条目当轮不覆盖），新登记条目照常处理。</td></tr>
+              <tr><th scope="row">手动识别</th><td>待重试记录可回填并修改片名和年份。查找候选后，有海报的候选由前端直接加载接口返回的 2:3 原始海报链接（<code>no-referrer</code>），缺少海报显示「暂无海报」，图片加载失败显示「海报加载失败」，均不影响选择。确认本轮候选后，本系统接收任务即关闭抽屉并显示「识别中」，提交后显示「待确认」。状态筛选和详情可查看待确认记录，后续检查更新结果。同库提交互斥，过期或其他条目的候选无法入队。</td></tr>
+              <tr><th scope="row">手动任务优先</th><td>当手动确认和下载完成通知同时到期时，共用的执行器先领取手动任务。已有任务在运行时，新任务等待下一次领取。手动结果写回识别记录，完成通知历史继续只记录下载完成通知的处理结果。</td></tr>
+              <tr><th scope="row">片名解析缓存</th><td>同名电影移动到新目录后，即使生成新条目 ID，也复用有效期内的缓存。电影和剧集的同名条目使用各自的 v2 缓存。仅有旧键时，自动识别重新解析并写入新键，旧键自然过期。已缓存的季号 <code>null</code> 可复用到过期。原始名称变化、缓存缺失或缓存过期时重新解析。两个片名均为空、AI 超时或报错时不写入缓存。缓存命中后仍重新查询候选，读取不延长有效期。</td></tr>
+              <tr><th scope="row">任务关联</th><td>首次识别和重试均写入本轮任务 ID。第二轮重试的条目关联第二轮任务，已识别且跳过的条目仍关联原任务。尚未开始识别时任务 ID 为空。</td></tr>
+              <tr><th scope="row">页面与权限</th><td>进入页面后默认查看第一个媒体库。管理员可选库检查、按状态筛选和分页查看记录、查看失败原因、保存等待秒数。切换状态回到第一页。普通用户无管理入口和操作权限。窄屏可完成同样操作。</td></tr>
+              <tr><th scope="row">记录排序、搜索与分页</th><td>较早登记的待重试记录仍排在较晚登记的已识别记录前，已移除记录排在最后。同组优先展示最新登记的记录。支持按状态与关键词（匹配原始名称、解析片名及选中候选，自动转义通配符）组合过滤并按登记时间倒序分页，分页总数统计符合条件的记录，<code>removedTotal</code> 仍反映当前库全部已移除总数。</td></tr>
+              <tr><th scope="row">清理已移除记录</th><td>点击「清理已移除」并确认后，仅物理删除当前媒体库中 <code>status = 'removed'</code> 的识别记录，不影响同库其他状态记录及其他媒体库；无已移除记录时按钮禁用且接口幂等返回 <code>{ deleted: 0 }</code>；媒体库检查或手动提交进行中时禁止清理并返回 <code>1409</code>。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

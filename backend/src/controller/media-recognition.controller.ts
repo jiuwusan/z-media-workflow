@@ -1,0 +1,130 @@
+import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { AdminGuard } from '../middleware/admin.guard';
+import { recognitionStatuses } from '../model/media-recognition.model';
+import { jellyfinId } from '../service/jellyfin.service';
+import { MediaRecognitionCompletionService } from '../service/media-recognition-completion.service';
+import { MediaRecognitionService } from '../service/media-recognition.service';
+import { requireJson } from '../util/http';
+
+/** 校验管理员提交的媒体库标识。 */
+function readLibraryId(value: string): string {
+  const id = jellyfinId(value);
+  if (!id) throw new BadRequestException('Jellyfin 媒体库 ID 无效');
+  return id;
+}
+
+/** 校验单条媒体记录的 Jellyfin 标识。 */
+function readItemId(value: string): string {
+  const id = jellyfinId(value);
+  if (!id) throw new BadRequestException('Jellyfin 条目 ID 无效');
+  return id;
+}
+
+@Controller('media-recognition')
+@UseGuards(AdminGuard)
+export class MediaRecognitionController {
+  /** 注入媒体识别及完成通知任务查询服务。 */
+  constructor(private readonly recognition: MediaRecognitionService, private readonly completions: MediaRecognitionCompletionService) {}
+
+  /** 返回最近结束的完成通知任务及其处理结果。 */
+  @Get('completions')
+  @Header('Cache-Control', 'no-store')
+  completionsHistory() {
+    return this.completions.recent();
+  }
+
+  /** 列出可主动检查的媒体库。 */
+  @Get('libraries')
+  @Header('Cache-Control', 'no-store')
+  libraries() {
+    return this.recognition.libraries();
+  }
+
+  /** 为指定媒体库发起一次后台检查。 */
+  @Post('libraries/:libraryId/check')
+  @Header('Cache-Control', 'no-store')
+  start(@Param('libraryId') libraryId: string, @Headers('content-type') contentType: string | undefined) {
+    requireJson(contentType);
+    return this.recognition.start(readLibraryId(libraryId));
+  }
+
+  /** 返回指定媒体库最近一次检查任务。 */
+  @Get('libraries/:libraryId/check')
+  @Header('Cache-Control', 'no-store')
+  async latest(@Param('libraryId') libraryId: string) {
+    return { task: await this.recognition.latest(readLibraryId(libraryId)) };
+  }
+
+  /** 按可选状态和关键词分页查询指定媒体库的识别记录。 */
+  @Get('libraries/:libraryId/records')
+  @Header('Cache-Control', 'no-store')
+  records(@Param('libraryId') libraryId: string,
+    @Query('offset', new DefaultValuePipe(0), ParseIntPipe) offset: number,
+    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
+    @Query('status') status?: unknown,
+    @Query('keyword') keyword?: unknown) {
+    const filter = recognitionStatuses.find(value => value === status);
+    if (status !== undefined && !filter) throw new BadRequestException('识别记录状态无效');
+    if (keyword !== undefined && typeof keyword !== 'string') throw new BadRequestException('搜索关键词无效');
+    const trimmedKeyword = typeof keyword === 'string' ? keyword.trim() : '';
+    if (trimmedKeyword.length > 200) throw new BadRequestException('搜索关键词不能超过 200 个字符');
+    return this.recognition.records(readLibraryId(libraryId), offset, limit, filter, trimmedKeyword || undefined);
+  }
+
+  /** 物理删除指定媒体库中全部已移除状态的识别记录。 */
+  @Delete('libraries/:libraryId/records/removed')
+  @Header('Cache-Control', 'no-store')
+  clearRemoved(@Param('libraryId') libraryId: string) {
+    return this.recognition.clearRemoved(readLibraryId(libraryId));
+  }
+
+  /** 读取待重试条目的手动查询默认值。 */
+  @Get('libraries/:libraryId/records/:itemId/identify')
+  @Header('Cache-Control', 'no-store')
+  manualFields(@Param('libraryId') libraryId: string, @Param('itemId') itemId: string) {
+    return this.recognition.manualFields(readLibraryId(libraryId), readItemId(itemId));
+  }
+
+  /** 查询管理员编辑的名称及年份，返回可选候选。 */
+  @Post('libraries/:libraryId/records/:itemId/identify/search')
+  @Header('Cache-Control', 'no-store')
+  searchManually(@Param('libraryId') libraryId: string, @Param('itemId') itemId: string,
+    @Headers('content-type') contentType: string | undefined, @Body() body?: { name?: unknown; year?: unknown }) {
+    requireJson(contentType);
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    if (!name || name.length > 255) throw new BadRequestException('请输入 1 至 255 字的片名');
+    const year = body?.year ?? null;
+    if (year !== null && (typeof year !== 'number' || !Number.isInteger(year) || year < 1800 || year > 2199)) {
+      throw new BadRequestException('年份应为 1800 至 2199 的整数');
+    }
+    return this.recognition.searchManually(readLibraryId(libraryId), readItemId(itemId), name, year);
+  }
+
+  /** 接收管理员选择的单条候选，由后台提交给 Jellyfin。 */
+  @Post('libraries/:libraryId/records/:itemId/identify/confirm')
+  @Header('Cache-Control', 'no-store')
+  confirmManually(@Param('libraryId') libraryId: string, @Param('itemId') itemId: string,
+    @Headers('content-type') contentType: string | undefined,
+    @Body('searchId', new ParseUUIDPipe({ version: '4' })) searchId: string, @Body('candidateIndex') index: unknown) {
+    requireJson(contentType);
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= 100) {
+      throw new BadRequestException('请选择有效候选');
+    }
+    return this.recognition.confirmManually(readLibraryId(libraryId), readItemId(itemId), searchId, index);
+  }
+
+  /** 读取媒体识别模块设置。 */
+  @Get('settings')
+  @Header('Cache-Control', 'no-store')
+  settings() {
+    return this.recognition.settings();
+  }
+
+  /** 校验并保存刷新后的等待秒数。 */
+  @Put('settings')
+  @Header('Cache-Control', 'no-store')
+  saveSettings(@Headers('content-type') contentType: string | undefined, @Body() body?: { refreshWaitSeconds?: unknown }) {
+    requireJson(contentType);
+    return this.recognition.saveSettings(body?.refreshWaitSeconds);
+  }
+}

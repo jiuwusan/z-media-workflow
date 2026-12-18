@@ -1,0 +1,794 @@
+'use client';
+
+import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
+import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatSeasons, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
+import type { BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
+import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
+import type { ParameterEdits } from './rss-media-parameters';
+import { RssDownloadNotifications } from './rss-download-notifications';
+import styles from './rss-downloads.module.css';
+
+const previewStatus = {
+  matched: '匹配', filtered: '已过滤', blocked: '已屏蔽', needs_review: '待确认', duplicate: '重复',
+  category_unavailable: '分类不可用', deferred: '等待整季', analysis_error: '识别失败',
+};
+const downloadStatus = { pending: '待添加', submitting: '待确认添加', added: '已添加',
+  downloading: '下载中', completed: '已下载完成', needs_review: '待核对', failed: '失败', skipped: '已跳过' };
+const replacementStatus = { waiting: '待核对', review: '需人工核对', verified: '整季已核对', retained: '保留', deleting: '正在清理', removed: '任务已移除', failed: '清理失败' };
+type MediaRecords = { media: DownloadMedia; items: DownloadRecord[]; loading: boolean; error?: string };
+type PendingImport = { torrentHash: string; category: string; type: 'episode' | 'season'; message?: string };
+
+/** 提取可展示的错误消息。 */
+function failureMessage(error: unknown): string {
+  return error instanceof Error ? error.message : '操作未完成，请重试';
+}
+
+/** 只读取配置页负责维护的字段，便于单独保存媒体参数。 */
+function downloadConfig(settings: DownloadPreferences): DownloadConfigForm {
+  const { blockedWords, episodeCategory, seasonCategory, scanIntervalMinutes, queueAddIntervalSeconds } = settings;
+  return {
+    blockedWords, episodeCategory, seasonCategory, scanIntervalMinutes, queueAddIntervalSeconds,
+    syncFallbackEnabled: settings.syncFallbackEnabled ?? false,
+    excludeExtraVideos: settings.excludeExtraVideos ?? true,
+    retentionCleanupEnabled: settings.retentionCleanupEnabled ?? false,
+    retentionDays: settings.retentionDays ?? 60,
+    retentionCheckTime: settings.retentionCheckTime ?? '03:00',
+  };
+}
+
+/** 将配置转为配置页表单值，屏蔽词拆分为标签数组以便增删。 */
+function downloadConfigFormValues(settings: DownloadPreferences): DownloadConfigFormValues {
+  const { blockedWords, ...rest } = downloadConfig(settings);
+  return { ...rest, blockedWords: parseBlockedWords(blockedWords) };
+}
+
+/** 标签式屏蔽词输入：回车、失焦或多行粘贴均自动拆分为去重标签，保留词内空格与大小写。 */
+function BlockedWordsInput({
+  id, value = [], onChange, disabled,
+}: {
+  id?: string;
+  value?: string[];
+  onChange?: (next: string[]) => void;
+  disabled?: boolean;
+}) {
+  const [draft, setDraft] = useState('');
+
+  const commit = (raw: string) => {
+    const next = normalizeBlockedWordList([...value, raw]);
+    setDraft('');
+    if (next.length !== value.length || next.some((item, index) => item !== value[index])) {
+      onChange?.(next);
+    }
+  };
+
+  return (
+    <Select<string[]>
+      id={id}
+      mode="tags"
+      open={false}
+      suffixIcon={null}
+      allowClear
+      disabled={disabled}
+      value={value}
+      searchValue={draft}
+      tokenSeparators={['\r', '\n']}
+      placeholder="输入屏蔽词后按回车添加，支持多行粘贴"
+      onSearch={text => {
+        if (/[\r\n]/u.test(text)) commit(text);
+        else setDraft(text);
+      }}
+      onChange={next => {
+        const normalized = normalizeBlockedWordList(next);
+        setDraft('');
+        onChange?.(normalized);
+      }}
+      onInputKeyDown={event => {
+        // 避免中文输入法选词确认回车时误将拼音提交为屏蔽词。
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          if (draft.trim()) commit(draft);
+        }
+      }}
+      onBlur={() => {
+        if (draft.trim()) commit(draft);
+      }}
+    />
+  );
+}
+
+/** 配置 RSS 下载，查看只读预览和后台队列。 */
+export default function RssDownloadPage() {
+  const [form] = Form.useForm<DownloadConfigFormValues>();
+  const blockedWordsDraft = Form.useWatch('blockedWords', form);
+  const [settings, setSettings] = useState<DownloadPreferences>();
+  const [parameterEdits, setParameterEdits] = useState<ParameterEdits>({});
+  const [sources, setSources] = useState<DownloadSources>();
+  const [preview, setPreview] = useState<DownloadPreview[]>();
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [mediaItems, setMediaItems] = useState<DownloadMedia[]>([]);
+  const [mediaKeyword, setMediaKeyword] = useState('');
+  const [mediaPage, setMediaPage] = useState(1);
+  const [loadingMedia, setLoadingMedia] = useState(true);
+  const [mediaError, setMediaError] = useState('');
+  const [mediaNotice, setMediaNotice] = useState<{ type: 'success' | 'warning'; text: string }>();
+  const [mediaBusyId, setMediaBusyId] = useState('');
+  const [mediaRecords, setMediaRecords] = useState<MediaRecords>();
+  const selectedMedia = useRef<DownloadMedia | null>(null);
+  const recordRequest = useRef(0);
+  const [error, setError] = useState('');
+  const [sourcesError, setSourcesError] = useState('');
+  const [message, setMessage] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [retryId, setRetryId] = useState('');
+  const [recheckId, setRecheckId] = useState('');
+  const [files, setFiles] = useState<{ id: string; title: string; items?: DownloadFile[]; error?: string }>();
+  const [inspectOpen, setInspectOpen] = useState(false);
+  const [inspectTitle, setInspectTitle] = useState('');
+  const [inspecting, setInspecting] = useState(false);
+  const [inspectMessage, setInspectMessage] = useState<{ type: 'success' | 'warning' | 'error'; text: string }>();
+  const [pendingOpen, setPendingOpen] = useState(false);
+  const [pending, setPending] = useState<PendingImport[]>([]);
+  const [pendingBusy, setPendingBusy] = useState(false);
+  const [pendingError, setPendingError] = useState('');
+
+  /** 按需查询待导入手动种子，也可重新核对指定任务。 */
+  async function readPending(hash?: string) {
+    setPendingBusy(true);
+    setPendingError('');
+    try {
+      if (hash) await downloadRequest('/manual/' + hash + '/recheck', 'POST', {});
+      const result = await downloadRequest<{ items: PendingImport[] }>('/manual/pending');
+      setPending(result?.items ?? []);
+      if (hash) await loadMedia();
+    } catch (error) {
+      setPendingError(failureMessage(error));
+    } finally {
+      setPendingBusy(false);
+    }
+  }
+
+  /** 分别加载本地偏好和上游选项，qBittorrent 离线时仍能关闭自动下载。 */
+  const loadSettings = useCallback(async () => {
+    setError('');
+    setSourcesError('');
+    const [preferences, available] = await Promise.allSettled([
+      downloadRequest<DownloadPreferences>('/preferences'), downloadRequest<DownloadSources>('/sources'),
+    ]);
+    if (preferences.status === 'fulfilled' && preferences.value) {
+      setSettings(preferences.value);
+      if (!form.isFieldsTouched()) form.setFieldsValue(downloadConfigFormValues(preferences.value));
+    } else if (preferences.status === 'rejected') setError(failureMessage(preferences.reason));
+    if (available.status === 'fulfilled' && available.value) setSources(available.value);
+    else if (available.status === 'rejected') setSourcesError(failureMessage(available.reason));
+  }, [form]);
+
+  useEffect(() => { void loadSettings(); }, [loadSettings]);
+
+  /** 提交一组偏好并回读最新值，调用方决定保留哪一页的草稿。 */
+  async function savePreferences(input: DownloadPreferenceInput, success: string) {
+    setError('');
+    setMessage('');
+    setSaving(true);
+    try {
+      const saved = await downloadRequest<DownloadPreferences>('/preferences', 'PUT', {
+        ...input, episodeCategory: input.episodeCategory ?? null, seasonCategory: input.seasonCategory ?? null,
+      });
+      if (saved) {
+        setSettings(saved);
+        setMessage(success);
+      }
+      return saved;
+    } catch (error) {
+      if (error instanceof Error) setError(failureMessage(error));
+    } finally { setSaving(false); }
+  }
+
+  /** 保存配置页的值，启停操作沿用此前已保存的媒体参数。 */
+  async function saveConfig(enabled: boolean, useSavedValues = false) {
+    if (!settings) return;
+    let config: DownloadConfigForm | undefined;
+    if (useSavedValues) {
+      config = downloadConfig(settings);
+    } else {
+      const values = await form.validateFields().catch(() => undefined);
+      if (!values) return;
+      config = { ...values, blockedWords: formatBlockedWords(values.blockedWords) };
+    }
+    const saved = await savePreferences({ ...config, selected: settings.selected, enabled }, '下载配置已保存');
+    if (saved && !useSavedValues) form.setFieldsValue(downloadConfigFormValues(saved));
+  }
+
+  /** 保存参数启用状态和优先级，沿用已经保存的下载配置。 */
+  async function saveMediaParameters() {
+    if (!settings || Object.values(parameterEdits).some(edit => edit.priority === null)) return;
+    const draft = parameterPreferences(settings.options, parameterEdits);
+    const saved = await savePreferences({ ...downloadConfig(settings), ...draft, enabled: settings.enabled }, '媒体参数已保存');
+    if (saved) setParameterEdits({});
+  }
+
+  /** 记录参数编辑，撤回到已保存值时移除对应草稿。 */
+  function editMediaParameter(option: DownloadOption, change: ParameterEdits[string]) {
+    const key = parameterKey(option);
+    setParameterEdits(current => {
+      const edit = { ...current[key], ...change };
+      if (edit.enabled === option.enabled) delete edit.enabled;
+      if (edit.priority === option.priority) delete edit.priority;
+      if (Object.keys(edit).length) return { ...current, [key]: edit };
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
+  /** 合并两页草稿生成只读预览，自动下载关闭时仍可使用。 */
+  async function runPreview() {
+    if (!settings) return;
+    if (Object.values(parameterEdits).some(edit => edit.priority === null)) {
+      setError('请先填写媒体参数中已修改的优先级');
+      return;
+    }
+    const values = await form.validateFields().catch(() => undefined);
+    if (!values) return;
+    setError('');
+    setPreviewError('');
+    setPreview(undefined);
+    setPreviewOpen(true);
+    setPreviewing(true);
+    try {
+      const result = await downloadRequest<{ items: DownloadPreview[] }>('/preview', 'POST', { preferences: {
+        ...values, blockedWords: formatBlockedWords(values.blockedWords),
+        ...parameterPreferences(settings.options, parameterEdits), enabled: false,
+        episodeCategory: values.episodeCategory ?? null, seasonCategory: values.seasonCategory ?? null,
+      } });
+      if (result) setPreview(result.items);
+    } catch (error) {
+      setPreviewError(failureMessage(error));
+    } finally { setPreviewing(false); }
+  }
+
+  /** 首次打开下载记录页和手动刷新时只请求媒体列表。 */
+  const loadMedia = useCallback(async () => {
+    setLoadingMedia(true);
+    setMediaError('');
+    try {
+      const result = await downloadRequest<{ items: DownloadMedia[] }>('/media');
+      if (result) setMediaItems(result.items);
+    } catch (error) { setMediaError(failureMessage(error)); }
+    finally { setLoadingMedia(false); }
+  }, []);
+
+  useEffect(() => { void loadMedia(); }, [loadMedia]);
+
+  /** 打开或刷新指定剧季，忽略关闭后返回或被新请求取代的结果。 */
+  async function loadRecords(media: DownloadMedia) {
+    const request = ++recordRequest.current;
+    selectedMedia.current = media;
+    setMediaRecords(current => ({ media, items: current?.media.id === media.id ? current.items : [], loading: true }));
+    try {
+      const result = await downloadRequest<{ items: DownloadRecord[] }>('/media/' + media.id + '/records');
+      if (result && request === recordRequest.current) setMediaRecords({ media, items: result.items, loading: false });
+    } catch (error) {
+      if (request === recordRequest.current) {
+        setMediaRecords(current => current && { ...current, loading: false, error: failureMessage(error) });
+      }
+    } finally {
+      if (request === recordRequest.current) setMediaRecords(current => current && (current.loading ? { ...current, loading: false } : current));
+    }
+  }
+
+  /** 切换单部剧季的永久保留状态并就地刷新列表行。 */
+  async function toggleRetention(media: DownloadMedia, keepForever: boolean) {
+    setMediaBusyId(media.id);
+    setMediaError('');
+    setMediaNotice(undefined);
+    try {
+      const updated = await downloadRequest<MediaRetentionResult>('/media/' + media.id + '/retention', 'PATCH', { keepForever });
+      if (updated) {
+        setMediaItems(current => current.map(item => item.id === media.id ? { ...item, ...updated } : item));
+        setMediaNotice({ type: 'success', text: keepForever ? '已设为永久保留，将跳过到期自动清理' : '已取消永久保留' });
+      }
+    } catch (error) {
+      setMediaError(failureMessage(error));
+    } finally {
+      setMediaBusyId('');
+    }
+  }
+
+  /** 一键屏蔽剧季或重试清理残留任务，同步更新媒体状态与下载抽屉。 */
+  async function blockMedia(media: DownloadMedia) {
+    setMediaBusyId(media.id);
+    setMediaError('');
+    setMediaNotice(undefined);
+    try {
+      const result = await downloadRequest<BlockMediaResult>('/media/' + media.id + '/block', 'POST', {});
+      if (result) {
+        setMediaItems(current => current.map(item => item.id === media.id ? {
+          ...item, status: result.status, statusUpdatedAt: result.statusUpdatedAt,
+          isEnded: result.isEnded, endedAt: result.endedAt, cleanupNote: result.cleanupNote,
+        } : item));
+        if (selectedMedia.current?.id === media.id) {
+          if (result.remainingRecords === 0) closeRecords();
+          else void loadRecords(media);
+        }
+        const summary = '已屏蔽（删除 ' + result.deletedRecords + ' 条记录、' + result.deletedTorrents + ' 个下载任务）';
+        setMediaNotice(result.cleanupNote
+          ? { type: 'warning', text: summary + '，提示：' + result.cleanupNote }
+          : { type: 'success', text: summary });
+      }
+    } catch (error) {
+      setMediaError(failureMessage(error));
+    } finally {
+      setMediaBusyId('');
+    }
+  }
+
+  /** 取消剧季屏蔽，允许后续新出现的剧集重新入库。 */
+  async function unblockMedia(media: DownloadMedia) {
+    setMediaBusyId(media.id);
+    setMediaError('');
+    setMediaNotice(undefined);
+    try {
+      const result = await downloadRequest<UnblockMediaResult>('/media/' + media.id + '/block', 'DELETE');
+      if (result) {
+        setMediaItems(current => current.map(item => item.id === media.id ? { ...item, ...result } : item));
+        setMediaNotice({ type: 'success', text: '已取消屏蔽，后续新出现的分集或全集可重新入库' });
+      }
+    } catch (error) {
+      setMediaError(failureMessage(error));
+    } finally {
+      setMediaBusyId('');
+    }
+  }
+
+  /** 关闭剧季详情和文件清单，停止接收当前详情请求的结果。 */
+  function closeRecords() {
+    recordRequest.current++;
+    selectedMedia.current = null;
+    setMediaRecords(undefined);
+    setFiles(undefined);
+  }
+
+  /** 重试或复查后，只刷新仍处于打开状态的同一剧季。 */
+  async function updateRecord(id: string, action: 'retry' | 'recheck') {
+    const media = selectedMedia.current;
+    if (!media) return;
+    const setBusy = action === 'retry' ? setRetryId : setRecheckId;
+    const showError = (error?: string) => setMediaRecords(current => current?.media.id === media.id ? { ...current, error } : current);
+    setBusy(id);
+    showError();
+    try {
+      const result = await downloadRequest('/queue/' + id + '/' + action, 'POST', {});
+      if (result && selectedMedia.current?.id === media.id) await loadRecords(media);
+    } catch (error) { showError(failureMessage(error)); }
+    finally { setBusy(''); }
+  }
+
+  /** 按需查看 qBittorrent 文件选择。 */
+  async function showFiles(record: DownloadRecord) {
+    const title = record.displayName ?? record.rssName ?? '手动添加';
+    setFiles({ id: record.id, title });
+    try {
+      const result = await downloadRequest<{ items: DownloadFile[] }>('/queue/' + record.id + '/files');
+      setFiles(current => current?.id === record.id ? { ...current, items: result?.items ?? [] } : current);
+    } catch (error) {
+      setFiles(current => current?.id === record.id ? { ...current, error: failureMessage(error) } : current);
+    }
+  }
+
+  /** 识别一条标题以收录字典，新参数供管理员选择。 */
+  async function inspect() {
+    setInspecting(true);
+    setInspectMessage(undefined);
+    try {
+      const result = await downloadRequest<{ parseStatus: string; parseError: string | null }>('/inspect', 'POST', { title: inspectTitle });
+      if (!result) return;
+      const fresh = await downloadRequest<DownloadPreferences>('/preferences');
+      if (fresh) setSettings(current => current ? { ...current, options: fresh.options } : fresh);
+      setInspectMessage(result.parseStatus === 'parsed' ? { type: 'success', text: '识别完成，技术参数选项已刷新' }
+        : { type: 'warning', text: result.parseError ?? '该标题需要人工确认' });
+    } catch (error) { setInspectMessage({ type: 'error', text: failureMessage(error) }); }
+    finally { setInspecting(false); }
+  }
+
+  const normalizedMediaKeyword = mediaKeyword.trim().toLowerCase();
+  const filteredMediaItems = normalizedMediaKeyword
+    ? mediaItems.filter(item => [
+      item.nameZh,
+      item.name,
+      item.releaseYear !== null ? String(item.releaseYear) : null,
+      formatSeasons(item.seasonNumber),
+    ].some(field => field?.toLowerCase().includes(normalizedMediaKeyword)))
+    : mediaItems;
+  const mediaPageSize = 15;
+  const maxMediaPage = Math.max(1, Math.ceil(filteredMediaItems.length / mediaPageSize));
+  const safeMediaPage = Math.min(mediaPage, maxMediaPage);
+
+  return (
+    <main className={'workspace ' + styles.page}>
+      <div className={styles.heading}>
+        <h1>RSS 下载</h1>
+        {settings && (
+          <div className={styles.headingTags}>
+            <Tag color={settings.enabled ? 'green' : undefined}>{settings.enabled ? '自动下载已开启' : '自动下载已关闭'}</Tag>
+            {settings.retentionCleanupEnabled && (
+              <Tag color="blue">完结保留 {settings.retentionDays ?? 60} 天 · 每日 {settings.retentionCheckTime ?? '03:00'} 清理</Tag>
+            )}
+          </div>
+        )}
+      </div>
+      {error && <Alert type="error" showIcon title={error} action={!settings && <Button size="small" onClick={() => void loadSettings()}>重试</Button>} />}
+      {message && <Alert type="success" showIcon title={message} />}
+      <Tabs className={styles.tabs} defaultActiveKey="records" items={[
+        { key: 'records', label: '下载记录', children:
+          <section className={'surface ' + styles.panel} aria-label="下载记录">
+            {mediaError && <Alert className={styles.sourcesAlert} type="error" showIcon title={mediaError} />}
+            {mediaNotice && <Alert className={styles.sourcesAlert} type={mediaNotice.type} showIcon title={mediaNotice.text} closable onClose={() => setMediaNotice(undefined)} />}
+            <div className={styles.recordActions}>
+              <Input
+                allowClear
+                prefix={<SearchOutlined />}
+                aria-label="搜索下载记录"
+                placeholder="搜索中/英文片名、年份或季号"
+                value={mediaKeyword}
+                onChange={event => {
+                  setMediaKeyword(event.target.value);
+                  setMediaPage(1);
+                }}
+                className={styles.mediaSearch}
+              />
+              <div className={styles.recordButtons}>
+                <Button onClick={() => { setPendingOpen(true); void readPending(); }}>待导入任务</Button>
+                <Button icon={<ReloadOutlined />} onClick={() => void loadMedia()} loading={loadingMedia}>刷新</Button>
+              </div>
+            </div>
+            <MediaList
+              items={filteredMediaItems}
+              loading={loadingMedia}
+              busyId={mediaBusyId}
+              page={safeMediaPage}
+              pageSize={mediaPageSize}
+              onPageChange={setMediaPage}
+              emptyText={normalizedMediaKeyword ? '没有匹配的媒体记录' : '暂无媒体记录'}
+              retentionEnabled={Boolean(settings?.retentionCleanupEnabled)}
+              retentionDays={settings?.retentionDays ?? 60}
+              showRecords={media => void loadRecords(media)}
+              onToggleRetention={(media, keepForever) => void toggleRetention(media, keepForever)}
+              onBlock={media => void blockMedia(media)}
+              onUnblock={media => void unblockMedia(media)}
+            />
+          </section> },
+        { key: 'parameters', label: '媒体参数', children:
+          <section className={'surface ' + styles.panel} aria-label="媒体参数">
+            {settings ? <RssMediaParameters options={settings.options} edits={parameterEdits} saving={saving}
+              onEdit={editMediaParameter} onSave={() => void saveMediaParameters()} onInspect={() => setInspectOpen(true)} />
+              : !error && <Spin aria-label="读取媒体参数" />}
+          </section> },
+        { key: 'notifications', label: '通知', children: <RssDownloadNotifications /> },
+        { key: 'settings', label: '配置', forceRender: true, children:
+          <section className={'surface ' + styles.panel + ' ' + styles.configPanel} aria-label="下载配置">
+            <p className={styles.scope}>适用于全部根目录订阅，新建订阅自动纳入。</p>
+            {sourcesError && <Alert className={styles.sourcesAlert} type="warning" showIcon title={sourcesError}
+              action={<Button size="small" onClick={() => void loadSettings()}>重新读取</Button>} />}
+            {!settings && !error && <Spin aria-label="读取配置" />}
+            <Form form={form} layout="vertical" hidden={!settings} disabled={saving}>
+              <div className={styles.settingPairs}>
+                <Form.Item name="episodeCategory" label="分集分类">
+                  <Select allowClear placeholder="选择分类" options={sources?.categories.map(value => ({value})) ?? []} />
+                </Form.Item>
+                <Form.Item name="seasonCategory" label="全集分类">
+                  <Select allowClear placeholder="选择分类" options={sources?.categories.map(value => ({value})) ?? []} />
+                </Form.Item>
+                <Form.Item name="scanIntervalMinutes" label="扫描间隔（分钟）" rules={[{required:true,message:'填写扫描间隔'}]}>
+                  <InputNumber min={1} max={35791} precision={0} className={styles.number} />
+                </Form.Item>
+                <Form.Item name="queueAddIntervalSeconds" label="添加间隔（秒）" rules={[{required:true,message:'填写添加间隔'}]}>
+                  <InputNumber min={0} precision={0} className={styles.number} />
+                </Form.Item>
+              </div>
+              <div className={styles.settingPairs}>
+                <Form.Item name="syncFallbackEnabled" label="定时补偿" valuePropName="checked" extra="每 60 秒补查漏掉的新增与完成通知。">
+                  <Switch />
+                </Form.Item>
+                <Form.Item name="excludeExtraVideos" label="过滤预告/花絮/样片" valuePropName="checked"
+                  extra="选文件时排除预告、花絮、片花及样片（trailer / sample / extra 等）；关闭后仅按视频扩展名与集号选集。">
+                  <Switch />
+                </Form.Item>
+              </div>
+              <div className={styles.configDivider}>
+                <Form.Item name="retentionCleanupEnabled" label="完结后自动清理" valuePropName="checked"
+                  extra="完结超过保留天数后，自动删除 qBittorrent 任务及本地文件，并同步删除 Jellyfin 对应媒体。">
+                  <Switch />
+                </Form.Item>
+                <div className={styles.settingPairs}>
+                  <Form.Item name="retentionDays" label="完结保留天数（天）" rules={[{ required: true, message: '填写完结保留天数' }]}>
+                    <InputNumber min={1} max={3650} precision={0} className={styles.number} />
+                  </Form.Item>
+                  <Form.Item name="retentionCheckTime" label="每日清理时间（北京时间）" rules={[
+                    { required: true, message: '填写每日清理时间' },
+                    { pattern: /^([01][0-9]|2[0-3]):([0-5][0-9])$/, message: '时间格式须为 HH:mm' },
+                  ]}>
+                    <Input type="time" />
+                  </Form.Item>
+                </div>
+              </div>
+              <Form.Item name="blockedWords"
+                label={<span className={styles.blockedWordsLabel}><span>屏蔽词</span>
+                  {Boolean(blockedWordsDraft?.length) && <span className={styles.blockedWordsCount}>共 {blockedWordsDraft?.length} 个</span>}
+                </span>}
+                rules={[{
+                  validator: async (_, raw: string[] | undefined) => {
+                    const words = normalizeBlockedWordList(raw);
+                    if (words.length > 500 || words.some(word => word.length > 128 || /[\u0000-\u001f\u007f]/u.test(word))) {
+                      throw new Error('屏蔽词最多 500 个，每项最多 128 字符');
+                    }
+                  },
+                }]}
+                extra="输入后按回车添加，支持多行粘贴；区分大小写，命中 RSS 标题后直接跳过识别与下载。">
+                <BlockedWordsInput />
+              </Form.Item>
+              <Space wrap>
+                <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => void saveConfig(Boolean(settings?.enabled))}>保存配置</Button>
+                <Button icon={<EyeOutlined />} loading={previewing} onClick={() => void runPreview()}>判定预览</Button>
+                <Popconfirm title={settings?.enabled ? '关闭自动下载？' : '启用自动下载？'}
+                  description={settings?.enabled ? '暂停后台扫描、添加和整季清理。' : '后台会扫描订阅并识别标题。启用媒体参数后，符合筛选且保存分类可用的文章才会进入下载队列。'}
+                  okText="确认" cancelText="取消" onConfirm={() => void saveConfig(!settings?.enabled, Boolean(settings?.enabled))}>
+                  <Button danger={settings?.enabled}>{settings?.enabled ? '关闭自动下载' : '启用自动下载'}</Button>
+                </Popconfirm>
+              </Space>
+            </Form>
+          </section> },
+      ]} />
+      <Modal title="待导入任务" open={pendingOpen} onCancel={() => setPendingOpen(false)} footer={null}>
+        {pendingError && <Alert className={styles.sourcesAlert} type="error" title={pendingError} showIcon />}
+        <Table dataSource={pending} loading={pendingBusy} rowKey="torrentHash" size="small" pagination={false}
+          locale={{ emptyText: '暂无待导入任务' }} columns={[
+            { title: '分类', render: (_, item) => (item.type === 'season' ? '全集' : '分集') + ' · ' + item.category },
+            { title: '状态', render: (_, item) => item.message ?? '等待文件清单' },
+            { title: '操作', render: (_, item) =>
+              <Button size="small" disabled={pendingBusy} onClick={() => void readPending(item.torrentHash)}>重新核对</Button> },
+          ]} />
+      </Modal>
+      <Drawer open={Boolean(mediaRecords)} placement="right" size="min(760px, 100vw)"
+        focusable={{ focusTriggerAfterClose: true, trap: true }} onClose={closeRecords} title={mediaRecords
+        ? (mediaRecords.media.displayName ?? '未命名媒体') + ' · ' + formatSeasons(mediaRecords.media.seasonNumber) + ' 下载记录'
+        : '下载记录'}>
+        {mediaRecords && <>
+          {mediaRecords.error && <Alert className={styles.sourcesAlert} type="error" showIcon title={mediaRecords.error} />}
+          <RecordList key={mediaRecords.media.id} items={mediaRecords.items} loading={mediaRecords.loading}
+            retryId={retryId} recheckId={recheckId} refresh={() => void loadRecords(mediaRecords.media)}
+            retry={id => void updateRecord(id, 'retry')} recheck={id => void updateRecord(id, 'recheck')}
+            showFiles={record => void showFiles(record)} />
+        </>}
+      </Drawer>
+      <Modal open={previewOpen} title="判定预览" width={760} footer={null} onCancel={() => setPreviewOpen(false)}>
+        {previewError ? <Alert type="error" showIcon title={previewError} />
+          : <PreviewList items={preview} loading={previewing} />}
+      </Modal>
+      <Modal open={Boolean(files)} title={files?.title + ' · 文件清单'} footer={null} onCancel={() => setFiles(undefined)}>
+        {files?.error ? <Alert type="error" showIcon title={files.error} />
+          : files?.items ? <List dataSource={files.items} rowKey="index" locale={{emptyText:'暂无可核对的文件'}}
+            renderItem={file => <List.Item><div className={styles.file}><span>{file.name}</span>
+              <Tag color={file.priority > 0 ? 'blue' : undefined}>{file.priority > 0 ? '选中' : '跳过'}</Tag></div></List.Item>} />
+            : <Spin />}
+      </Modal>
+      <Modal open={inspectOpen} title="识别 RSS 标题" okText="识别" cancelText="取消" confirmLoading={inspecting}
+        okButtonProps={{disabled:!inspectTitle.trim()}} onOk={() => void inspect()} onCancel={() => { setInspectOpen(false); setInspectMessage(undefined); }}>
+        <Input.TextArea rows={4} maxLength={2048} aria-label="RSS 文章标题" value={inspectTitle} onChange={event => setInspectTitle(event.target.value)} />
+        {inspectMessage && <Alert type={inspectMessage.type} showIcon title={inspectMessage.text} className={styles.modalAlert} />}
+      </Modal>
+    </main>
+  );
+}
+
+/** 渲染剧季生命周期保留状态胶囊及异常说明提示。 */
+function MediaStatusTag({ media, retentionEnabled, retentionDays }: {
+  media: DownloadMedia; retentionEnabled: boolean; retentionDays: number;
+}) {
+  const noteIcon = media.cleanupNote ? (
+    <Tooltip title={media.cleanupNote}>
+      <ExclamationCircleOutlined className={styles.statusNoteIcon} aria-label={media.cleanupNote} />
+    </Tooltip>
+  ) : null;
+
+  if (media.status === 'blocked') {
+    const tip = media.statusUpdatedAt ? '屏蔽时间：' + downloadTime(media.statusUpdatedAt) : '已屏蔽，禁止再入库';
+    return (
+      <span className={styles.statusCell}>
+        <Tooltip title={tip}><Tag color="error">已屏蔽</Tag></Tooltip>
+        {noteIcon}
+      </span>
+    );
+  }
+  if (media.status === 'cleaned') {
+    const day = downloadDate(media.statusUpdatedAt);
+    const tip = media.statusUpdatedAt ? '删除时间：' + downloadTime(media.statusUpdatedAt) : '已完成到期清理';
+    return (
+      <span className={styles.statusCell}>
+        <Tooltip title={tip}><Tag>{day === '-' ? '已删除' : '已删除 · ' + day}</Tag></Tooltip>
+        {noteIcon}
+      </span>
+    );
+  }
+  if (media.status === 'keep_forever') {
+    return (
+      <span className={styles.statusCell}>
+        <Tag color="processing">永久保留</Tag>
+      </span>
+    );
+  }
+  if (media.isEnded && media.endedAt) {
+    if (retentionEnabled) {
+      const targetDay = estimatedCleanupDate(media.endedAt, retentionDays);
+      return (
+        <span className={styles.statusCell}>
+          <Tooltip title={'完结时间：' + downloadTime(media.endedAt) + '，满 ' + retentionDays + ' 天后清理'}>
+            <Tag color="warning">{targetDay ? '待删除 · ' + targetDay : '待删除'}</Tag>
+          </Tooltip>
+          {noteIcon}
+        </span>
+      );
+    }
+    return (
+      <span className={styles.statusCell}>
+        <Tooltip title={'完结时间：' + downloadTime(media.endedAt) + '（自动清理未开启）'}>
+          <Tag>已完结</Tag>
+        </Tooltip>
+        {noteIcon}
+      </span>
+    );
+  }
+  return (
+    <span className={styles.statusCell}>
+      <Tag color="success">追更中</Tag>
+    </span>
+  );
+}
+
+/** 展示媒体和剧季，提供保留状态、永久保留切换与一键屏蔽管理。 */
+function MediaList({ items, loading, busyId, page, pageSize, onPageChange, emptyText, retentionEnabled, retentionDays, showRecords, onToggleRetention, onBlock, onUnblock }: {
+  items: DownloadMedia[]; loading: boolean; busyId: string;
+  page: number; pageSize: number; onPageChange: (page: number) => void; emptyText: string;
+  retentionEnabled: boolean; retentionDays: number;
+  showRecords: (media: DownloadMedia) => void;
+  onToggleRetention: (media: DownloadMedia, keepForever: boolean) => void;
+  onBlock: (media: DownloadMedia) => void;
+  onUnblock: (media: DownloadMedia) => void;
+}) {
+  return (
+    <Table<DownloadMedia> rowKey="id" size="small" tableLayout="fixed" loading={loading} dataSource={items}
+      pagination={{ current: page, pageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: onPageChange }} scroll={{ x: 820 }}
+      locale={{ emptyText }}
+      columns={[
+        { title: '媒体', dataIndex: 'displayName', className: styles.nameCell, render: value => value ?? '-' },
+        { title: '年份', dataIndex: 'releaseYear', width: 64, align: 'center', render: value => value ?? '-' },
+        {
+          title: '季号', dataIndex: 'seasonNumber', width: 84, align: 'center',
+          render: (value: string) => formatSeasons(value),
+        },
+        {
+          title: '创建时间', dataIndex: 'createdAt', width: 148, align: 'center',
+          render: (value: string | null) => value
+            ? <time className={styles.recordTime} dateTime={value}>{downloadTime(value)}</time>
+            : '-',
+        },
+        {
+          title: '保留状态', width: 186,
+          render: (_, media) => <MediaStatusTag media={media} retentionEnabled={retentionEnabled} retentionDays={retentionDays} />,
+        },
+        {
+          title: '操作', width: 224, align: 'right',
+          render: (_, media) => {
+            const busy = busyId === media.id;
+            const title = (media.displayName ?? '未命名媒体') + ' ' + formatSeasons(media.seasonNumber);
+            if (media.status === 'blocked') {
+              return (
+                <div className={styles.mediaActions}>
+                  {media.cleanupNote && (
+                    <>
+                      <Button type="link" size="small" onClick={() => showRecords(media)}>下载记录</Button>
+                      <Button type="link" size="small" loading={busy} onClick={() => onBlock(media)}>重试清理</Button>
+                    </>
+                  )}
+                  <Popconfirm title={'取消屏蔽「' + title + '」？'}
+                    description="取消屏蔽后，后续新出现的分集或全集将重新允许入库。"
+                    okText="确认" cancelText="取消" onConfirm={() => onUnblock(media)}>
+                    <Button type="link" size="small" loading={busy}>取消屏蔽</Button>
+                  </Popconfirm>
+                </div>
+              );
+            }
+            const kept = media.status === 'keep_forever';
+            return (
+              <div className={styles.mediaActions}>
+                <Button type="link" size="small" aria-label={title + '下载记录'} onClick={() => showRecords(media)}>下载记录</Button>
+                {media.status !== 'cleaned' && (
+                  <Button type="link" size="small" loading={busy} onClick={() => onToggleRetention(media, !kept)}>
+                    {kept ? '取消保留' : '永久保留'}
+                  </Button>
+                )}
+                <Popconfirm title={'确认屏蔽「' + title + '」？'}
+                  description={media.status === 'cleaned'
+                    ? '将删除关联下载记录与 Jellyfin 残留媒体，并按中/英文名、季号和年份禁止后续再入库。'
+                    : '将删除关联分集/全集的 qBittorrent 任务、本地文件、下载记录与 Jellyfin 对应媒体，并禁止后续再入库。'}
+                  okText="确认屏蔽" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => onBlock(media)}>
+                  <Button type="link" size="small" danger loading={busy}>屏蔽</Button>
+                </Popconfirm>
+              </div>
+            );
+          },
+        },
+      ]} />
+  );
+}
+
+/** 展示草稿匹配结果和可核对的技术规格。 */
+function PreviewList({ items, loading }: { items?: DownloadPreview[]; loading: boolean }) {
+  if (loading) return <Spin aria-label="正在生成预览" />;
+  if (!items) return null;
+  return <List dataSource={items} pagination={{pageSize:8, hideOnSinglePage:true, showSizeChanger:false}}
+      rowKey={item => JSON.stringify([item.feedUid, item.articleId])} locale={{emptyText:'根目录订阅暂无文章'}} renderItem={item => (
+        <List.Item><Collapse size="small" className={styles.entry} items={[{
+          key:item.articleId,
+          label:<span className={styles.entryTitle}>{item.displayName ?? item.title}<Tag color={item.status === 'matched' ? 'green' : undefined}>{previewStatus[item.status]}</Tag></span>,
+          children:<>
+            <p>{item.title}</p><p>{item.feedName} · {item.reason}</p>
+            {item.analysis && <p>{[
+              downloadEpisodes(item.analysis.seasonNumber, item.episodes || item.analysis.episodes || '', item.analysis.isSeasonPackCandidate),
+              item.analysis.resolution, item.analysis.videoCodec, item.analysis.audioCodec, item.analysis.releaseGroup,
+              ...item.analysis.dynamicRanges,
+            ].filter(Boolean).join(' · ')}</p>}
+            {item.fileStatus && <Tag>待核对文件</Tag>}
+            {item.category && <Tag>{item.category}</Tag>}
+          </>,
+        }]} /></List.Item>
+      )} />;
+}
+
+/** 展示队列、下载进度、文件入口和整季清理结果。 */
+function RecordList({ items, loading, retryId, recheckId, refresh, retry, recheck, showFiles }: {
+  items: DownloadRecord[]; loading: boolean; retryId: string; recheckId: string; refresh: () => void;
+  retry: (id: string) => void; recheck: (id: string) => void; showFiles: (record: DownloadRecord) => void;
+}) {
+  return <>
+    <div className={styles.recordActions}><Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>刷新</Button></div>
+    <List loading={loading} dataSource={items} rowKey="id" pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false}}
+      locale={{emptyText:'暂无下载记录'}} renderItem={record => {
+        const isSeason = record.type === 'season';
+        const status = record.status;
+        const selectionConfirmed = ['added', 'downloading', 'completed'].includes(status) || record.phase === 'starting';
+        const related = items.filter(item => item.replacement?.seasonId === record.id);
+        return <List.Item><Collapse size="small" className={styles.entry} items={[{
+          key:record.id,
+          label:<span className={styles.entryTitle}>{record.displayName ?? record.rssName ?? '手动添加'}
+            <Tag color={isSeason ? 'blue' : undefined}>{isSeason ? '全集' : '分集'}</Tag>
+            {record.replacement?.status !== 'removed' && <Tag>{downloadStatus[status]}</Tag>}
+            {record.replacement && <Tag color={record.replacement.status === 'verified' ? 'green' : undefined}>{replacementStatus[record.replacement.status]}</Tag>}</span>,
+          extra:record.createdAt ? <time className={styles.recordTime} dateTime={record.createdAt}>{downloadTime(record.createdAt)}</time> : undefined,
+          children:<div className={styles.entryBody}>
+            {record.title && <p className={styles.recordRawTitle}>{record.title}</p>}
+            {record.episodes
+              ? <p><strong>{selectionConfirmed ? '已选集号' : '计划集号'}</strong> {downloadEpisodes(record.seasonNumber, record.episodes)}</p>
+              : <p>待核对文件</p>}
+            <p>{record.source === 'manual' ? '手动添加' : record.rssName}</p>
+            {record.reason && <p>{record.reason}</p>}
+            {record.message && <Alert type="info" showIcon title={record.message} />}
+            {record.replacement && <p>{record.replacement.reason}</p>}
+            {related.length > 0 && <ul>{related.map(item => <li key={item.id}>
+              {downloadEpisodes(item.seasonNumber,item.episodes)} · {item.replacement?.reason}
+            </li>)}</ul>}
+            {record.downloadProgress !== null && <Progress percent={Math.round(record.downloadProgress * 100)} />}
+            <Space wrap>
+              {record.torrentHash && record.replacement?.status !== 'removed' && <Button size="small" onClick={() => showFiles(record)}>查看文件</Button>}
+              {status === 'failed' && <Button size="small" loading={retryId === record.id} onClick={() => retry(record.id)}>重试添加</Button>}
+              {record.replacement?.status !== 'removed' && ['submitting', 'needs_review', 'added', 'downloading', 'completed'].includes(status) &&
+                <Button size="small" loading={recheckId === record.id} onClick={() => recheck(record.id)}>重新核对</Button>}
+            </Space>
+          </div>,
+        }]} /></List.Item>;
+      }} />
+  </>;
+}

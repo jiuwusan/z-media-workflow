@@ -1,0 +1,39 @@
+import type { DataSourceOptions } from 'typeorm';
+import { MediaRecognitionRecord } from '../model/media-recognition.entity';
+import { MediaTechnicalOption } from '../model/media-technical-option.entity';
+import { InitializeSchema1796774420000 } from '../model/migrations/1796774420000_initialize_schema';
+import { CreateMediaRecognitionRecords1797004800000 } from '../model/migrations/1797004800000_create_media_recognition_records';
+import { AddRssMediaTimestamps1797177600000 } from '../model/migrations/1797177600000_add_rss_media_timestamps';
+import { AddRssMediaStatus1797382800000 } from '../model/migrations/1797382800000_add_rss_media_status';
+import { ChangeRssMediaSeasonNumberToList1797406200000 } from '../model/migrations/1797406200000_change_rss_media_season_number_to_list';
+import { AddRssDownloadsTitle1797408200000 } from '../model/migrations/1797408200000_add_rss_downloads_title';
+import { AddRssMediaMixedDir1797482400000 } from '../model/migrations/1797482400000_add_rss_media_mixed_dir';
+import { AddWebhookSystemConfigs1797487200000 } from '../model/migrations/1797487200000_add_webhook_system_configs';
+import { RssMedia } from '../model/rss-media.entity';
+import { RssMediaRecord } from '../model/rss-media-record.entity';
+import { SystemConfig } from '../model/system-config.entity';
+import { User } from '../model/user.entity';
+import { readPort } from '../util/env';
+
+/** 读取 MariaDB 连接参数，并注册应用使用的实体和迁移。 */
+export function databaseOptions(): DataSourceOptions {
+  return {
+    type: 'mariadb',
+    host: process.env.MARIADB_HOST,
+    port: readPort('MARIADB_PORT', 3306),
+    username: process.env.MARIADB_USER,
+    password: process.env.MARIADB_PASSWORD,
+    database: process.env.MARIADB_DATABASE,
+    poolSize: 5,
+    connectTimeout: 2000,
+    entities: [User, SystemConfig, MediaTechnicalOption, RssMedia, RssMediaRecord, MediaRecognitionRecord],
+    migrations: [
+      InitializeSchema1796774420000, CreateMediaRecognitionRecords1797004800000, AddRssMediaTimestamps1797177600000,
+      AddRssMediaStatus1797382800000, ChangeRssMediaSeasonNumberToList1797406200000,
+      AddRssDownloadsTitle1797408200000, AddRssMediaMixedDir1797482400000, AddWebhookSystemConfigs1797487200000,
+    ],
+    // MariaDB 的建表等 DDL 会隐式提交，表结构变更通过显式迁移管理。
+    migrationsTransactionMode: 'none',
+    synchronize: false,
+  };
+}

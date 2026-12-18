@@ -1,0 +1,223 @@
+import { ApiCode, requestApi } from '../../../api-response';
+
+export const downloadSpecs = [
+  ['resolution', '分辨率'], ['videoCodec', '视频编码'], ['audioCodec', '音频编码'], ['releaseGroup', '压制组'], ['dynamicRange', '动态范围'],
+] as const;
+type Spec = typeof downloadSpecs[number][0];
+
+export type MediaLifecycleStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked';
+
+export type DownloadConfigForm = {
+  blockedWords: string;
+  episodeCategory: string | null;
+  seasonCategory: string | null;
+  scanIntervalMinutes: number;
+  queueAddIntervalSeconds: number;
+  syncFallbackEnabled?: boolean;
+  excludeExtraVideos?: boolean;
+  retentionCleanupEnabled?: boolean;
+  retentionDays?: number;
+  retentionCheckTime?: string;
+};
+
+export type DownloadConfigFormValues = Omit<DownloadConfigForm, 'blockedWords'> & {
+  blockedWords: string[];
+};
+
+export type DownloadOption = { category: Spec; value: string; displayName: string; priority: number; enabled: boolean };
+
+export type DownloadPreferences = DownloadConfigForm & {
+  enabled: boolean;
+  selected: Partial<Record<Spec, string[]>>;
+  options: DownloadOption[];
+};
+
+export type DownloadPreferenceInput = Omit<DownloadPreferences, 'options'> & {
+  priorities?: Pick<DownloadOption, 'category' | 'value' | 'priority'>[];
+};
+
+export type DownloadSources = { categories: string[] };
+
+export type DownloadNotificationHook = {
+  enabled: boolean;
+  owner: 'unset' | 'managed' | 'external';
+  callbackUrl: string | null;
+  command: string;
+};
+
+export type DownloadNotifications = {
+  qbittorrent: { added: DownloadNotificationHook; completed: DownloadNotificationHook } | null;
+  host: { ip: string | null; callbackUrl: string | null; reason: string | null };
+  readError: string | null;
+  revision: string | null;
+  autoConfigure: boolean;
+  manualOrigin: string | null;
+  tokenConfigured: boolean;
+  lastReceivedAt: Record<'added' | 'completed', string | null>;
+  addressWarning?: string | null;
+};
+
+export type SaveDownloadNotifications = {
+  autoConfigure: boolean;
+  manualOrigin?: string;
+  addedEnabled?: boolean;
+  completedEnabled?: boolean;
+  expectedRevision?: string;
+  replaceExternal?: boolean;
+};
+
+/** 保留业务码和冲突详情，供通知页确认后重试。 */
+export class DownloadRequestError extends Error {
+  constructor(message: string, readonly code: number, readonly data: unknown) {
+    super(message);
+  }
+}
+export type DownloadPreview = {
+  feedUid: string; feedName: string; articleId: string; title: string; displayName: string | null;
+  status: 'matched' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
+  reason: string; episodes: string; category?: string; fileStatus?: string;
+  analysis?: { seasonNumber: string | null; episodes: string; resolution: string | null; videoCodec: string | null; audioCodec: string | null;
+    releaseGroup: string | null; dynamicRanges: string[]; isSeasonPackCandidate: boolean } | null;
+};
+
+export type DownloadMedia = {
+  id: string; name: string | null; nameZh: string | null; displayName: string | null;
+  releaseYear: number | null; seasonNumber: string; createdAt: string | null;
+  isEnded: boolean; endedAt: string | null;
+  status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
+};
+
+export type MediaRetentionResult = {
+  id: string; status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
+};
+
+export type BlockMediaResult = {
+  id: string; status: 'blocked'; statusUpdatedAt: string | null;
+  isEnded: boolean; endedAt: string | null; cleanupNote: string | null;
+  deletedRecords: number; deletedTorrents: number; remainingRecords: number;
+};
+
+export type UnblockMediaResult = {
+  id: string; status: 'active'; statusUpdatedAt: null; cleanupNote: null;
+  isEnded: boolean; endedAt: string | null;
+};
+
+export type DownloadRecord = {
+  id: string; displayName: string | null; seasonNumber: string | null; episodes: string; title: string | null; rssName: string | null;
+  type: 'episode' | 'season'; phase: string | null;
+  source: 'rss' | 'manual';
+  status: 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
+  torrentHash: string | null;
+  reason: string; message: string | null; downloadProgress: number | null;
+  replacement: { kind: 'season' | 'episode'; status: 'waiting' | 'review' | 'verified' | 'retained' | 'deleting' | 'removed' | 'failed';
+    seasonId?: string; reason: string } | null;
+  createdAt: string | null;
+};
+export type DownloadFile = { index: number; name: string; priority: number; progress?: number };
+
+/** 将屏蔽词标签数组按换行展开、去首尾空白并区分大小写去重。 */
+export function normalizeBlockedWordList(values: string[] | undefined): string[] {
+  if (!values?.length) return [];
+  const words = values.flatMap(entry => entry.split(/\r\n|\n|\r/u).map(part => part.trim())).filter(Boolean);
+  return [...new Set(words)];
+}
+
+/** 将服务端换行分隔的屏蔽词字符串拆分为标签数组。 */
+export function parseBlockedWords(raw: string | undefined): string[] {
+  return raw ? normalizeBlockedWordList([raw]) : [];
+}
+
+/** 将屏蔽词标签数组序列化为服务端换行分隔字符串。 */
+export function formatBlockedWords(values: string[] | undefined): string {
+  return normalizeBlockedWordList(values).join('\n');
+}
+
+/** 通过同源接口发送下载请求，沿用全局会话校验。 */
+export async function downloadRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T | undefined> {
+  const headers: Record<string, string> = {};
+  if (method !== 'GET' && method !== 'HEAD') headers['X-Media-Workflow-Request'] = '1';
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await requestApi<T>('/api/rss/download' + path, {
+    method, cache: 'no-store',
+    ...(Object.keys(headers).length ? { headers } : {}),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (response && response.code !== ApiCode.Success) {
+    throw new DownloadRequestError(response.message, response.code, response.data);
+  }
+  return response?.data;
+}
+
+const downloadDateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+const downloadDayFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+/** 格式化下载记录和媒体列表的时间，缺省时统一显示短横线。 */
+export function downloadTime(value?: string | null): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? downloadDateTimeFormatter.format(date).replaceAll('/', '-') : '-';
+}
+
+/** 格式化仅含年月日的日期，用于保留状态与清理日期展示。 */
+export function downloadDate(value?: string | null): string {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? downloadDayFormatter.format(date).replaceAll('/', '-') : '-';
+}
+
+/** 根据完结时间和保留天数计算预计清理日期。 */
+export function estimatedCleanupDate(endedAt: string | null, retentionDays: number): string | null {
+  if (!endedAt) return null;
+  const start = Date.parse(endedAt);
+  if (!Number.isFinite(start)) return null;
+  return downloadDate(new Date(start + retentionDays * 86_400_000).toISOString());
+}
+
+/** 解析规范或历史数字季号为升序去重的两位季号列表。 */
+function parseSeasons(season: string | number | null | undefined): string[] {
+  if (season == null) return [];
+  const raw = typeof season === 'number' ? [String(season)] : season.split(',');
+  const numbers = [...new Set(raw.map(part => part.trim()).filter(part => /^\d+$/.test(part)).map(Number))]
+    .sort((a, b) => a - b);
+  return numbers.map(value => String(value).padStart(2, '0'));
+}
+
+/** 将季号列表按连续区间合并展示（如 S01、S01-S02、S01,S03）。 */
+export function formatSeasons(season: string | number | null | undefined): string {
+  const seasons = parseSeasons(season);
+  if (!seasons.length) return '-';
+  const ranges: Array<{ first: string; last: string }> = [];
+  for (const item of seasons) {
+    const range = ranges.at(-1);
+    if (range && Number(item) === Number(range.last) + 1) range.last = item;
+    else ranges.push({ first: item, last: item });
+  }
+  return ranges.map(({ first, last }) => first === last ? 'S' + first : 'S' + first + '-S' + last).join(',');
+}
+
+/** 连续集号合并显示；多季合集按分号与季号一一配对展示。 */
+export function downloadEpisodes(season: string | number | null | undefined, episodes: string, whole = false): string {
+  const seasons = parseSeasons(season);
+  if (!seasons.length) return '集号待确认';
+  if (!episodes) return whole ? formatSeasons(season) + ' 整季候选' : '集号待确认';
+  const segments = episodes.split(';');
+  const formatted: string[] = [];
+  segments.forEach((segment, index) => {
+    const seasonCode = seasons[index] ?? seasons[0];
+    const items = segment.split(',').filter(Boolean);
+    if (!items.length) return;
+    const prefix = 'S' + seasonCode;
+    const ranges: Array<{ first: string; last: string }> = [];
+    for (const episode of items) {
+      const range = ranges.at(-1);
+      if (range && Number(episode) === Number(range.last) + 1) range.last = episode;
+      else ranges.push({ first: episode, last: episode });
+    }
+    formatted.push(...ranges.map(({ first, last }) => prefix + 'E' + first + (first === last ? '' : '–' + last)));
+  });
+  return formatted.length ? formatted.join('、') : (whole ? formatSeasons(season) + ' 整季候选' : '集号待确认');
+}

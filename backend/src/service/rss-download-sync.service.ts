@@ -1,0 +1,346 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown, ServiceUnavailableException } from '@nestjs/common';
+import type { FindOptionsWhere, Repository } from 'typeorm';
+import type { RssDownloadSettings } from '../model/rss-download-preferences.model';
+import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
+import type { QBittorrentQueueTorrent } from '../model/rss-download-queue.model';
+import { RssMediaRecord } from '../model/rss-media-record.entity';
+import type { RssDownloadType } from '../model/rss-media-record.entity';
+import { RssMedia } from '../model/rss-media.entity';
+import { rssDownloadConfigName } from '../model/rss-media.model';
+import { SystemConfig } from '../model/system-config.entity';
+import type { MediaCompletionJob } from '../model/media-recognition.model';
+import { completionDoneKey, completionDueKey, completionJobsKey, receiveTorrentEvent } from '../util/media-completion-queue';
+import { matchesBlockedRssMedia, resolveRssMedia } from '../util/rss-download-match';
+import { ownsRssTorrent, rssQueuePhase, rssRecordPages, startedRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
+import { manualDownloadType, manualTorrentSelection, observedTorrentStatus } from '../util/rss-torrent-sync';
+import { DatabaseService } from './database.service';
+import { QBittorrentDownloadService } from './qbittorrent-download.service';
+import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
+import { RedisService } from './redis.service';
+import { RssDownloadReplacementService } from './rss-download-replacement.service';
+import { RssMediaRecognitionService } from './rss-media-recognition.service';
+import { RssQueueDeliveryService } from './rss-queue-delivery.service';
+import { SystemConfigService } from './system-config.service';
+
+const manualKey = 'rss-download:manual-import';
+const eventKey = 'rss-download:callback-inbox';
+const fallbackDelay = 60_000;
+const progressStates = ['added', 'downloading'] as const;
+const queueTag = /^rss-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
+type ManualCandidate = { torrentHash: string; category: string; type: RssDownloadType; receivedAt: string; message?: string };
+type TorrentEvent = { event: 'added' | 'completed'; torrentHash: string; category?: string; receivedAt?: number };
+
+@Injectable()
+export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger(RssDownloadSyncService.name);
+  private timer?: NodeJS.Timeout;
+  private eventTimer?: NodeJS.Timeout;
+  private eventCursor = '0';
+  private stopped = false;
+
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly redis: RedisService,
+    private readonly qbittorrent: QBittorrentDownloadService,
+    private readonly configs: SystemConfigService,
+    private readonly delivery: RssQueueDeliveryService,
+    private readonly recognition: RssMediaRecognitionService,
+    private readonly replacement: RssDownloadReplacementService,
+  ) {}
+
+  /** 启动回调消费和按配置执行的定时补偿。 */
+  onApplicationBootstrap(): void {
+    this.schedule();
+    this.scheduleEvents();
+  }
+
+  /** 停止调度下一轮补偿。 */
+  onApplicationShutdown(): void {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    clearTimeout(this.eventTimer);
+  }
+
+  /** 将回调先保存到 Redis，添加请求尚持有队列锁时也可接收。 */
+  async receive(event: TorrentEvent): Promise<{ accepted: boolean }> {
+    const receivedAt = Date.now();
+    const job: MediaCompletionJob | null = event.event === 'completed'
+      ? { id: randomUUID(), torrentHash: event.torrentHash, receivedAt, attempts: 0 } : null;
+    await this.redis.evaluate(receiveTorrentEvent, [eventKey, completionJobsKey, completionDueKey, completionDoneKey + event.torrentHash],
+      [event.event + ':' + event.torrentHash, JSON.stringify({ ...event, receivedAt }), job?.torrentHash ?? '', job ? JSON.stringify(job) : '', String(receivedAt)]);
+    return { accepted: true };
+  }
+
+  /** 分批消费已接收的通知，暂时无法处理时保留到下一轮。 */
+  async consumeEvents(): Promise<void> {
+    const [next, entries] = await this.redis.evaluate(
+      "return redis.call('HSCAN', KEYS[1], ARGV[1], 'COUNT', 100)", [eventKey], [this.eventCursor],
+    ) as [string, string[]];
+    this.eventCursor = next;
+    for (let i = 0; i < entries.length && !this.stopped; i += 2) {
+      const key = entries[i];
+      try {
+        await this.onEvent(JSON.parse(entries[i + 1]) as TorrentEvent);
+        await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [eventKey], [key]);
+      } catch {
+        // qBittorrent 或共享队列锁暂不可用时，保留已接收的事件。
+      }
+    }
+  }
+
+  /** 在共用队列锁内校验通知，清理必须在释放锁之后触发。 */
+  async onEvent(event: TorrentEvent): Promise<{ accepted: boolean }> {
+    const action = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+      const repository = await this.database.getRepository(RssMediaRecord);
+      const qb = await this.qbittorrent.connect();
+      const [torrent] = await qb.torrents({ hashes: event.torrentHash });
+      if (!torrent || torrent.hash !== event.torrentHash) {
+        if (event.receivedAt && Date.now() - event.receivedAt < fallbackDelay) {
+          throw new ServiceUnavailableException('回调任务尚未可见，将继续核对');
+        }
+        return { accepted: false };
+      }
+      const records = await repository.findBy({ torrentHash: torrent.hash });
+      if (records.length > 1) return { accepted: false };
+      if (records[0]) {
+        const row = records[0];
+        await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [manualKey], [torrent.hash]);
+        if (event.event === 'added' && row.status === 'submitting') {
+          if (!row.torrentFiles?.length && ownsRssTorrent(row, torrent)) await this.delivery.queue.scheduleFileCheck(row.id);
+          return { accepted: true };
+        }
+        return { accepted: true, cleanup: await this.updateProgress(repository, row, qb, torrent) };
+      }
+      if (event.event === 'added') {
+        const queueIds = torrent.tags.flatMap(tag => queueTag.exec(tag)?.[1] ?? []);
+        if (queueIds.length) {
+          const existing = queueIds.length === 1 && await repository.findOneBy({ id: queueIds[0] });
+          return { accepted: Boolean(existing && await this.bind(repository, existing, torrent)) };
+        }
+        const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
+        const type = settings && manualDownloadType(event.category ?? '', settings.episodeCategory, settings.seasonCategory);
+        if (type) {
+          const candidate = { torrentHash: torrent.hash, category: event.category!, type, receivedAt: new Date().toISOString() };
+          await this.redis.evaluate("return redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2])",
+            [manualKey], [torrent.hash, JSON.stringify(candidate)]);
+        }
+      }
+      const manual = await this.lookupManual(torrent.hash);
+      return manual ? { accepted: true, cleanup: await this.importManual(manual, qb, torrent) } : { accepted: false };
+    });
+    if (!action) throw new ConflictException('RSS 下载队列正在处理，可稍后重试通知');
+    if (action.cleanup) await this.replacement.runOnce(action.cleanup);
+    return { accepted: action.accepted };
+  }
+
+  /** 复查单条下载，保持已确认哈希和选集，结果不明时不再次下发。 */
+  async recheck(id: string) {
+    const result = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+      const repository = await this.database.getRepository(RssMediaRecord);
+      const row = await repository.findOneBy({ id });
+      if (!row) throw new NotFoundException('RSS 下载记录不存在');
+      const qb = await this.qbittorrent.connect();
+      let cleanup: string | undefined;
+      if (!row.torrentHash) await this.lookupByTag(repository, row, qb);
+      else if (row.status === 'submitting' || row.status === 'needs_review') {
+        const [torrent] = await qb.torrents({ hashes: row.torrentHash });
+        if (torrent && ownsRssTorrent(row, torrent)) {
+          if (row.status === 'needs_review') await repository.update({ id }, { status: 'submitting' });
+          if (row.torrentFiles?.length) await this.delivery.queue.wake(id, rssQueuePhase(row));
+          else await this.delivery.queue.scheduleFileCheck(id);
+        }
+      }
+      else {
+        const [torrent] = await qb.torrents({ hashes: row.torrentHash });
+        if (torrent) {
+          cleanup = await this.updateProgress(repository, row, qb, torrent);
+          if (!cleanup && row.type === 'season' && await repository.existsBy({ id, status: 'completed' })) cleanup = id;
+        }
+      }
+      return { row, cleanup };
+    });
+    if (!result) throw new ConflictException('RSS 下载队列正在处理，请稍后复查');
+    if (result.cleanup) await this.replacement.runOnce(result.cleanup);
+    return { id };
+  }
+
+  /** 提供管理员核对已通过新增分类条件的待导入记录。 */
+  async manualPending(): Promise<{ items: ManualCandidate[] }> {
+    const entries = await this.redis.evaluate("return redis.call('HVALS', KEYS[1])", [manualKey]) as string[];
+    return { items: entries.map(value => JSON.parse(value) as ManualCandidate)
+      .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)) };
+  }
+
+  /** 重新读取已登记的手动任务及文件，未知任务不得借复查导入。 */
+  async recheckManual(hash: string) {
+    if (!await this.lookupManual(hash)) throw new NotFoundException('待导入任务不存在');
+    return this.onEvent({ event: 'completed', torrentHash: hash });
+  }
+
+  /** 用已有绑定、临时标签或订阅标签核对来源，再更新下载状态。 */
+  private async updateProgress(repository: Repository<RssMediaRecord>, row: RssMediaRecord, qb: QBittorrentDownloadClient,
+    torrent: QBittorrentQueueTorrent): Promise<string | undefined> {
+    if (!startedRssStatuses.includes(row.status) || row.status === 'completed' || !ownsRssTorrent(row, torrent)) return;
+    const wanted = row.torrentFiles ?? [];
+    const files = torrent.progress === 1 ? await qb.files(torrent.hash) : [];
+    const status = observedTorrentStatus(torrent, files, wanted);
+    if (status && status !== row.status) await repository.update({ id: row.id, status: row.status }, { status, message: null });
+    return status === 'completed' && row.type === 'season' ? row.id : undefined;
+  }
+
+  /** 只有已发送添加请求的记录可从专属标签绑定唯一哈希。 */
+  private async bind(repository: Repository<RssMediaRecord>, row: RssMediaRecord, torrent: QBittorrentQueueTorrent): Promise<boolean> {
+    const tag = temporaryRssTag(row);
+    if (row.torrentHash) return row.torrentHash === torrent.hash;
+    if (!torrent.tags.includes(tag) || !['submitting', 'needs_review'].includes(row.status)) return false;
+    const owners = await repository.findBy({ torrentHash: torrent.hash });
+    if (owners.some(owner => owner.id !== row.id)) return false;
+    await this.delivery.queue.scheduleFileCheck(row.id);
+    await repository.update({ id: row.id }, { torrentHash: torrent.hash, status: 'submitting', message: null });
+    return true;
+  }
+
+  /** 由共享补偿或管理员显式触发无哈希任务的单条回查。 */
+  private async lookupByTag(repository: Repository<RssMediaRecord>, row: RssMediaRecord, qb: QBittorrentDownloadClient) {
+    if (!['submitting', 'needs_review'].includes(row.status)) return;
+    const tag = temporaryRssTag(row);
+    const tasks = (await qb.torrents({ tag })).filter(torrent => torrent.tags.includes(tag));
+    if (tasks.length === 1 && await this.bind(repository, row, tasks[0])) return;
+    await this.delivery.queue.enqueue(row.id, 'awaiting_add', '+inf');
+    const probes = await this.delivery.queue.countProbe(row.id);
+    const needsReview = probes >= 12 || tasks.length > 1;
+    if (needsReview) {
+      await repository.update({ id: row.id }, { status: 'needs_review',
+        message: '无法确认 qBittorrent 添加结果' });
+      await this.delivery.queue.discard(row.id);
+    }
+  }
+
+  /** 读取新增时登记的分类快照。 */
+  private async lookupManual(hash: string): Promise<ManualCandidate | undefined> {
+    const value = await this.redis.evaluate("return redis.call('HGET', KEYS[1], ARGV[1])", [manualKey], [hash]);
+    return typeof value === 'string' ? JSON.parse(value) as ManualCandidate : undefined;
+  }
+
+  /** 从内容名称和已有文件优先级登记手动任务，保留原有 qBittorrent 设置。 */
+  private async importManual(candidate: ManualCandidate, qb: QBittorrentDownloadClient, torrent: QBittorrentQueueTorrent) {
+    const files = await qb.files(torrent.hash);
+    if (!files.length) return;
+    const title = (files.length === 1 ? files[0].name : torrent.contentPath)?.split(/[/\\]/u).filter(Boolean).at(-1);
+    if (!title) return;
+    const analysis = await this.recognition.inspect(title, false);
+    const markForReview = async (message: string) => this.redis.evaluate("return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])",
+      [manualKey], [torrent.hash, JSON.stringify({ ...candidate, message })]);
+    if (analysis.seasonNumber === null || (!analysis.name && !analysis.nameZh)) {
+      await markForReview('无法从内容名称确认媒体或季号');
+      return;
+    }
+    if (analysis.seasonNumber.includes(',') && candidate.type !== 'season') {
+      await markForReview('多季合集请放入全集分类');
+      return;
+    }
+    const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
+    const selected = manualTorrentSelection(files, analysis.seasonNumber, settings?.excludeExtraVideos ?? true);
+    if (!selected) {
+      await markForReview('无法确认所选正片的集号');
+      return;
+    }
+    const status = observedTorrentStatus(torrent, files, selected.torrentFiles) ?? 'added';
+    const outcome = await this.database.transaction(async manager => {
+      await manager.getRepository(SystemConfig).findOne({
+        where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
+      });
+      const downloads = manager.getRepository(RssMediaRecord);
+      const previous = await downloads.findOneBy({ torrentHash: torrent.hash });
+      if (previous) return { id: previous.id };
+      const media = manager.getRepository(RssMedia);
+      const scopes: FindOptionsWhere<RssMedia>[] = [];
+      if (analysis.name) scopes.push({ name: analysis.name });
+      if (analysis.nameZh) scopes.push({ nameZh: analysis.nameZh });
+      const candidates = scopes.length ? await media.findBy(scopes) : [];
+      if (candidates.some(row => matchesBlockedRssMedia(row, analysis))) return { blocked: true as const };
+      const identity = resolveRssMedia(candidates, analysis);
+      if (identity === 'ambiguous') return;
+      const whole = candidate.type === 'season';
+      const createdAt = new Date();
+      const mediaId = identity?.id ?? (await media.insert({
+        name: analysis.name, nameZh: analysis.nameZh, releaseYear: analysis.releaseYear,
+        seasonNumber: analysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null,
+      })).identifiers[0].id;
+      if (identity && whole && !identity.isEnded) await media.update({ id: mediaId }, { isEnded: true, endedAt: createdAt });
+      const inserted = await downloads.insert({
+        mediaId, type: candidate.type, ...selected, title, rssName: null, rssLink: null, torrentURL: null,
+        torrentHash: torrent.hash, reason: '新增时已选择分类 ' + candidate.category, source: 'manual', status, message: null, createdAt,
+      });
+      const id: string = inserted.identifiers[0].id;
+      return { id };
+    });
+    if (outcome && 'blocked' in outcome) { await markForReview('媒体已屏蔽，禁止入库'); return; }
+    if (!outcome?.id) { await markForReview('存在多个相符的媒体季'); return; }
+    await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [manualKey], [torrent.hash]);
+    return status === 'completed' && candidate.type === 'season' ? outcome.id : undefined;
+  }
+
+  /** 同一轮补查未绑定的添加请求、已启动的下载与已登记的手动候选。 */
+  async compensate(): Promise<void> {
+    const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
+    if (!settings?.syncFallbackEnabled) return;
+    const cleanup = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+      const repository = await this.database.getRepository(RssMediaRecord);
+      const qb = await this.qbittorrent.connect();
+      const completed = new Set<string>();
+      for await (const page of rssRecordPages(repository, ['submitting', ...progressStates])) {
+        if (this.stopped) break;
+        const ids = [...new Set(page.filter(row => row.status !== 'submitting' && row.torrentHash).map(row => row.torrentHash))];
+        const tasks = ids.length ? await qb.torrents({ hashes: ids.join('|') }) : [];
+        for (const row of page) {
+          if (!row.torrentHash) await this.lookupByTag(repository, row, qb);
+          const torrent = tasks.find(task => task.hash === row.torrentHash);
+          if (torrent) {
+            const id = await this.updateProgress(repository, row, qb, torrent);
+            if (id) completed.add(id);
+          }
+        }
+      }
+      let cursor = '0';
+      do {
+        const [next, values] = await this.redis.evaluate(
+          "return redis.call('HSCAN', KEYS[1], ARGV[1], 'COUNT', 100)", [manualKey], [cursor],
+        ) as [string, string[]];
+        cursor = next;
+        for (const hash of values.filter((_value, index) => index % 2 === 0)) {
+          const candidate = await this.lookupManual(hash);
+          if (!candidate || candidate.message) continue;
+          const [torrent] = await qb.torrents({ hashes: hash });
+          if (torrent && torrent.hash === hash) {
+            const id = await this.importManual(candidate, qb, torrent);
+            if (id) completed.add(id);
+          }
+        }
+      } while (cursor !== '0' && !this.stopped);
+      return completed;
+    });
+    for (const id of cleanup ?? []) await this.replacement.runOnce(id);
+  }
+
+  /** 共享补偿开关在每轮读取，关闭时保留回调和手动复查。 */
+  private schedule(): void {
+    if (this.stopped) return;
+    this.timer = setTimeout(async () => {
+      try { await this.compensate(); }
+      catch { this.logger.warn('RSS 下载状态补偿暂不可用，将在下一轮重试'); }
+      finally { this.schedule(); }
+    }, fallbackDelay).unref();
+  }
+
+  /** 在无需打开补偿开关的情况下消费回调。 */
+  private scheduleEvents(): void {
+    if (this.stopped) return;
+    this.eventTimer = setTimeout(async () => {
+      try { await this.consumeEvents(); }
+      catch { this.logger.warn('RSS 下载回调暂不可用，将在下一轮处理'); }
+      finally { this.scheduleEvents(); }
+    }, 2000).unref();
+  }
+}

@@ -1,33 +1,30 @@
-FROM node:22-bookworm-slim AS dependencies
-COPY --from=ghcr.io/pnpm/pnpm:12.26.0 /opt/pnpm /opt/pnpm
-ENV PATH="/opt/pnpm:${PATH}"
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY backend/package.json ./backend/
-COPY frontend/package.json ./frontend/
+COPY backend/package.json backend/package.json
+COPY frontend/package.json frontend/package.json
+RUN corepack enable && pnpm install --frozen-lockfile
 
-FROM dependencies AS build
-RUN pnpm --filter @z-media-workflow/backend install --frozen-lockfile --ignore-scripts
-
-COPY backend/nest-cli.json backend/tsconfig.json ./backend/
-COPY backend/src/ ./backend/src/
-RUN pnpm run build
-
-FROM dependencies AS production-dependencies
-RUN pnpm --filter @z-media-workflow/backend install --prod --frozen-lockfile --ignore-scripts
+COPY backend/ backend/
+COPY frontend/ frontend/
+RUN pnpm lint && pnpm build \
+    && pnpm --filter z-media-workflow-backend deploy --prod /deploy/backend \
+    && mkdir -p frontend/.next/standalone/frontend/.next \
+    && cp -a frontend/.next/static frontend/.next/standalone/frontend/.next/static \
+    && if [ -d frontend/public ]; then cp -a frontend/public frontend/.next/standalone/frontend/public; fi
 
 FROM node:22-bookworm-slim AS runtime
-WORKDIR /app/backend
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PM2_HOME=/home/node/.pm2
 
-COPY backend/package.json ./
-COPY --from=production-dependencies /app/node_modules /app/node_modules
-COPY --from=production-dependencies /app/backend/node_modules ./node_modules
-COPY --from=build /app/backend/dist ./dist
+COPY --from=build --chown=node:node /deploy/backend ./backend
+COPY --from=build --chown=node:node /app/frontend/.next/standalone ./web
+COPY --chown=node:node scripts/ecosystem.config.cjs scripts/container-start.sh ./
 
 USER node
 EXPOSE 3000
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/health', { signal: AbortSignal.timeout(4000) }).then(response => { process.exitCode = response.ok ? 0 : 1; }, () => { process.exitCode = 1; })"]
-CMD ["node", "dist/main.js"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(async r => { const body = await r.json(); process.exit(r.status === 200 && body.code === 200 && body.data?.status === 'ok' ? 0 : 1); }).catch(() => process.exit(1))"]
+CMD ["/bin/sh", "./container-start.sh"]

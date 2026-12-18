@@ -1,0 +1,103 @@
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-bottom: 20px;
+}
+
+.heading p {
+  margin-top: 4px;
+}
+
+.results {
+  display: grid;
+  gap: 16px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+
+.card {
+  padding: 20px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.card:hover {
+  border-color: #cbd5e1;
+  box-shadow: var(--shadow-md);
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.identity h2 {
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.role {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.serviceIcon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 19px;
+}
+
+.serviceIcon[data-state="down"] {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  white-space: nowrap;
+}
+
+.status[data-state="up"] {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.status[data-state="down"] {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.status :global(.ant-badge-status-text) {
+  margin-inline-start: 6px;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}

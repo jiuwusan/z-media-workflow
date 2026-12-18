@@ -1,0 +1,103 @@
+.page { display: grid; align-content: start; gap: 16px; }
+
+.subscriptionToolbar,
+.articleHeader,
+.actions,
+.articleActions,
+.articleMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.subscriptionToolbar { justify-content: flex-end; gap: 12px; }
+
+.layout { display: grid; min-width: 0; align-items: start; gap: 16px; }
+.layout[data-has-feeds="true"] { grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); }
+.sources, .articles { min-width: 0; }
+.sources { padding: 16px 12px; }
+.sources h2 { margin: 0 8px 8px; font-size: 14px; color: var(--muted); }
+.articleHeader h2 { font-size: 16px; overflow-wrap: anywhere; }
+.articleHeader { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.articleHeader :global(.ant-btn) { margin-inline-start: auto; }
+.emptyState { padding: 28px 16px; }
+.count { font-size: 13px; color: var(--muted); }
+.sourceList, .articleList, .managerList { margin: 0; padding: 0; list-style: none; }
+.sourceList { display: grid; gap: 3px; }
+.sourceList button {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.sourceList button:hover { background: var(--surface-subtle); }
+.sourceList button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 650; }
+.mobileSources { display: none; }
+.sourceButtonLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.article {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 18px;
+  transition: background-color .15s ease;
+}
+.article:hover { background: var(--surface-subtle); }
+.article + .article, .managerList li + li { border-top: 1px solid var(--line); }
+.articleMain { min-width: 0; }
+.title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.title:hover { color: var(--accent); text-decoration: underline; }
+.article[data-read="false"] .title { font-weight: 650; }
+.articleMeta { gap: 4px 8px; margin-top: 4px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.articleActions { justify-content: flex-end; flex: 0 0 auto; gap: 4px; }
+.readState { color: var(--muted); font-size: 12px; padding: 2px 7px; border-radius: 6px; }
+.article[data-read="false"] .readState { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.managerToolbar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.managerList li { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-block: 12px; }
+.managerDetails { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.managerDetails span { color: var(--muted); font-size: 13px; }
+.alert { margin-bottom: 12px; }
+.confirmation { overflow-wrap: anywhere; }
+.preview { display: grid; gap: 16px; color: var(--ink); overflow-wrap: anywhere; }
+.preview header h2 { font-size: 20px; line-height: 1.4; }
+.preview header p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.previewBody { overflow-x: auto; line-height: 1.65; }
+.previewBody img {
+  width: auto;
+  height: auto;
+  max-width: min(100%, 440px);
+  max-height: min(260px, 40dvh);
+  object-fit: contain;
+  vertical-align: middle;
+}
+.previewBody fieldset { min-width: 0; }
+.previewBody pre { white-space: pre-wrap; }
+
+@media (max-width: 767px) {
+  .layout[data-has-feeds="true"] { grid-template-columns: minmax(0, 1fr); }
+  .sources { display: none; }
+  .mobileSources { display: flex; min-width: 0; }
+  .mobileSources :global(.ant-btn) { max-width: 100%; }
+  .article { flex-wrap: wrap; column-gap: 8px; row-gap: 3px; }
+  .articleMain { flex-basis: 100%; }
+  .articleActions { justify-content: flex-start; }
+  .previewBody img { max-width: min(100%, 320px); max-height: min(200px, 35dvh); }
+}

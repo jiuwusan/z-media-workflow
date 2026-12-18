@@ -2,18 +2,21 @@ import { AntdRegistry } from '@ant-design/nextjs-registry';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { UiTheme } from './ui-theme';
-import './globals.css';
+import './styles.css';
 
 export const metadata: Metadata = {
-  title: '媒体工作流',
-  description: '媒体工作流管理端',
+  title: 'Z Media Workflow',
+  description: 'Z Media Workflow 媒体与订阅工作流',
 };
 
+/** 为所有路由提供全站组件主题。 */
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="zh-CN">
       <body>
-        <AntdRegistry><UiTheme>{children}</UiTheme></AntdRegistry>
+        <AntdRegistry layer>
+          <UiTheme>{children}</UiTheme>
+        </AntdRegistry>
       </body>
     </html>
   );

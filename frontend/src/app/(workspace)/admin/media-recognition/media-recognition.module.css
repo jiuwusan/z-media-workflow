@@ -1,0 +1,480 @@
+.page {
+  display: grid;
+  gap: 16px;
+}
+
+.header,
+.controls,
+.recordsHeader,
+.recordsToolbar,
+.recordsHeader label,
+.taskHeading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.header,
+.recordsHeader {
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.recordsHeader h2 {
+  flex-shrink: 0;
+}
+
+.recordsToolbar {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.recordsHeader label {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.header h1,
+.panel h2 {
+  margin: 0;
+}
+
+.panel {
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+}
+
+.panel h2 {
+  font-size: 16px;
+}
+
+.librarySelect {
+  width: min(100%, 280px);
+}
+
+.statusSelect {
+  width: 112px;
+}
+
+.searchInput {
+  width: 240px;
+  max-width: 100%;
+  flex: 0 1 240px;
+}
+
+.task {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.taskHeading strong {
+  color: var(--ink);
+}
+
+.taskHeading :global(.ant-tag) {
+  margin-inline-end: 0;
+}
+
+.task p,
+.muted,
+.historyItem p {
+  margin: 0;
+}
+
+.taskMessage,
+.details,
+.historyItem {
+  overflow-wrap: anywhere;
+}
+
+.muted,
+.historyItem p {
+  color: var(--muted);
+}
+
+.records {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.records th,
+.records td {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.records thead th {
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.records tbody tr {
+  transition: background-color .15s ease;
+}
+
+.records tbody tr:hover {
+  background: #f0f9ff;
+}
+
+.records tbody th {
+  font-weight: 600;
+}
+
+.recordAction {
+  white-space: nowrap;
+}
+
+.manualSource {
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.manualForm :global(.ant-form-item) {
+  margin-bottom: 0;
+}
+
+.manualSearchRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.manualNameField,
+.manualYearField {
+  min-width: 0;
+}
+
+.manualLabelRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.manualSwitchName {
+  height: auto;
+  padding: 0;
+  font-size: 12px;
+}
+
+.manualYearInput {
+  width: 100%;
+}
+
+.manualSearchButton {
+  white-space: nowrap;
+}
+
+.manualFeedback {
+  margin-top: 16px;
+}
+
+.manualResultBar {
+  margin: 16px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.manualCandidates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.manualCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease;
+}
+
+.manualCard:hover:not(:disabled) {
+  border-color: #7dd3fc;
+  box-shadow: 0 6px 16px -8px rgb(2 132 199 / 24%);
+}
+
+.manualCard[aria-checked="true"] {
+  border-color: var(--accent);
+  background: #f0f9ff;
+  box-shadow: 0 0 0 2px rgb(2 132 199 / 14%);
+}
+
+.manualCard:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.manualPosterBox {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.manualPoster {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.manualPosterFallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  color: #94a3b8;
+  font-size: 22px;
+}
+
+.manualPosterFallback span {
+  font-size: 11px;
+}
+
+.manualYearBadge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgb(15 23 42 / 76%);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.manualCheck {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  opacity: 0;
+  transform: scale(.85);
+  transition: opacity .15s ease, transform .15s ease;
+}
+
+.manualCard[aria-checked="true"] .manualCheck {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.manualCardMeta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding-inline: 2px;
+}
+
+.manualCardMeta strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.manualCardMeta span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.manualFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.manualFooterSummary {
+  min-width: 0;
+  flex: 1 1 160px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modalAlert {
+  margin-bottom: 12px;
+}
+
+.pagination:global(.ant-pagination) {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.history + .pagination:global(.ant-pagination) {
+  margin-top: 12px;
+}
+
+.history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.historyItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.historyItem + .historyItem {
+  border-top: 1px solid var(--line);
+}
+
+.historyItem p {
+  margin-top: 4px;
+}
+
+.historyItem :global(.ant-tag) {
+  flex-shrink: 0;
+  margin-inline-end: 0;
+}
+
+@media (max-width: 640px) {
+  .panel {
+    padding: 14px;
+  }
+
+  .librarySelect {
+    width: 100%;
+    flex-basis: 100%;
+  }
+
+  .recordsToolbar {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .searchInput {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .records thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+
+  .records,
+  .records tbody {
+    display: grid;
+    gap: 10px;
+  }
+
+  .records tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 8px;
+    align-items: start;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+
+  .records tbody th,
+  .records td {
+    padding: 0;
+    border: 0;
+  }
+
+  .records tbody th {
+    grid-column: 1 / -1;
+  }
+
+  .records tbody td:nth-child(3) {
+    grid-column: 1;
+  }
+
+  .recordAction {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line-subtle);
+    white-space: normal;
+  }
+}
+
+@media (max-width: 560px) {
+  .manualSearchRow {
+    grid-template-columns: minmax(0, 1fr) 92px;
+  }
+
+  .manualSearchButton {
+    grid-column: 1 / -1;
+  }
+
+  .manualCandidates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}

@@ -1,19 +1,14 @@
+'use client';
+
+import { AppstoreOutlined } from '@ant-design/icons';
 import Link from 'next/link';
 
+/** 展示品牌标识，并链接到首页。 */
 export function Brand() {
   return (
     <Link className="brand" href="/">
-      <span className="brand-mark" aria-hidden="true" />
-      <span>媒体工作流</span>
+      <span className="brand-mark" aria-hidden="true"><AppstoreOutlined /></span>
+      Z Media Workflow
     </Link>
   );
-}
-
-const symbols = {
-  home: '⌂', rss: '◔', download: '↓', settings: '⚙', health: '≋',
-  tasks: '☷', search: '⌕', naming: '✎', notifications: '◈', cleanup: '◇', library: '▤',
-} as const;
-
-export function UiIcon({ name }: { name: keyof typeof symbols }) {
-  return <span className={`ui-icon ui-icon-${name}`} aria-hidden="true">{symbols[name]}</span>;
 }
