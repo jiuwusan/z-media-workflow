@@ -155,6 +155,25 @@ const downloadDayFormatter = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit',
 });
 
+/** 提取媒体主标题与英文副标题：中英文并存且不一致时返回副标题，避免重复展示。 */
+export function mediaTitleParts(media: Pick<DownloadMedia, 'name' | 'nameZh' | 'displayName'>): {
+  primary: string | null;
+  secondary: string | null;
+} {
+  const nameZh = media.nameZh?.trim() || null;
+  const name = media.name?.trim() || null;
+  if (nameZh && name) {
+    return {
+      primary: nameZh,
+      secondary: nameZh.toLowerCase() === name.toLowerCase() ? null : name,
+    };
+  }
+  return {
+    primary: nameZh ?? name ?? media.displayName?.trim() ?? null,
+    secondary: null,
+  };
+}
+
 /** 格式化下载记录和媒体列表的时间，缺省时统一显示短横线。 */
 export function downloadTime(value?: string | null): string {
   if (!value) return '-';

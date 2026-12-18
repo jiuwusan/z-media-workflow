@@ -3,7 +3,7 @@
 import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
 import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatSeasons, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
+import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatSeasons, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
 import type { BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
 import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
 import type { ParameterEdits } from './rss-media-parameters';
@@ -554,7 +554,7 @@ export default function RssDownloadPage() {
       </Modal>
       <Drawer open={Boolean(mediaRecords)} placement="right" size="min(760px, 100vw)"
         focusable={{ focusTriggerAfterClose: true, trap: true }} onClose={closeRecords} title={mediaRecords
-        ? (mediaRecords.media.displayName ?? '未命名媒体') + ' · ' + formatSeasons(mediaRecords.media.seasonNumber) + ' 下载记录'
+        ? <MediaDrawerTitle media={mediaRecords.media} />
         : '下载记录'}>
         {mediaRecords && <>
           {mediaRecords.error && <Alert className={styles.sourcesAlert} type="error" showIcon title={mediaRecords.error} />}
@@ -581,6 +581,19 @@ export default function RssDownloadPage() {
         {inspectMessage && <Alert type={inspectMessage.type} showIcon title={inspectMessage.text} className={styles.modalAlert} />}
       </Modal>
     </main>
+  );
+}
+
+/** 渲染右侧下载记录抽屉标题，中英文并存时同步展示英文副标题。 */
+function MediaDrawerTitle({ media }: { media: DownloadMedia }) {
+  const { primary, secondary } = mediaTitleParts(media);
+  return (
+    <div className={styles.drawerTitle}>
+      <span className={styles.drawerTitleMain}>
+        {(primary ?? '未命名媒体') + ' · ' + formatSeasons(media.seasonNumber) + ' 下载记录'}
+      </span>
+      {secondary && <span className={styles.drawerTitleSub}>{secondary}</span>}
+    </div>
   );
 }
 
@@ -663,7 +676,20 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
       pagination={{ current: page, pageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: onPageChange }} scroll={{ x: 820 }}
       locale={{ emptyText }}
       columns={[
-        { title: '媒体', dataIndex: 'displayName', className: styles.nameCell, render: value => value ?? '-' },
+        {
+          title: '媒体', dataIndex: 'displayName', className: styles.nameCell,
+          render: (_, media) => {
+            const { primary, secondary } = mediaTitleParts(media);
+            if (!primary) return '-';
+            if (!secondary) return <span className={styles.mediaNamePrimary}>{primary}</span>;
+            return (
+              <div className={styles.mediaName}>
+                <span className={styles.mediaNamePrimary}>{primary}</span>
+                <span className={styles.mediaNameSecondary}>{secondary}</span>
+              </div>
+            );
+          },
+        },
         { title: '年份', dataIndex: 'releaseYear', width: 64, align: 'center', render: value => value ?? '-' },
         {
           title: '季号', dataIndex: 'seasonNumber', width: 84, align: 'center',

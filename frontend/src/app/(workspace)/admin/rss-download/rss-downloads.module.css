@@ -31,6 +31,12 @@
 .parameterEmpty { margin: 0; font-size: 13px; color: var(--muted); }
 .parameterEmptyState { padding: 28px 16px; border: 1px dashed var(--line); border-radius: 12px; background: var(--surface-subtle); }
 .nameCell { overflow-wrap: anywhere; }
+.mediaName { display: grid; gap: 2px; min-width: 0; }
+.mediaNamePrimary { color: var(--ink); line-height: 1.4; }
+.mediaNameSecondary { color: var(--muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.drawerTitle { display: grid; gap: 2px; min-width: 0; }
+.drawerTitleMain { overflow-wrap: anywhere; line-height: 1.35; }
+.drawerTitleSub { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.35; overflow-wrap: anywhere; }
 .recordTime { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .statusCell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .statusCell :global(.ant-tag) { margin-inline-end: 0; }

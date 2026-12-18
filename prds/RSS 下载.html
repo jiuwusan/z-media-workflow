@@ -610,7 +610,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
         <p>首期默认选择正片视频文件。预览可显示标题推算的待下载集号和已有文件信息，尚未添加的候选显示「待核对文件」。只读预览不会添加种子或下载元数据。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29#set-file-priority">qBittorrent 文件优先级接口</a> · <a href="https://github.com/qbittorrent/qBittorrent/blob/release-5.2.3/src/base/bittorrent/torrentimpl.cpp#L1737">元数据到达后停止</a></p>
         <h3>下载队列接口</h3>
         <ul>
-          <li><code>GET /api/rss/download/media</code> 只读取媒体表，返回媒体标识、显示名称、发行年份和季号，供下载记录页签首屏使用。</li>
+          <li><code>GET /api/rss/download/media</code> 只读取媒体表，返回媒体标识、中/英文名称（<code>nameZh</code>、<code>name</code>）、显示名称、发行年份和季号，供下载记录页签首屏使用。</li>
           <li><code>GET /api/rss/download/media/:mediaId/records</code> 在打开某季的右侧抽屉后调用，按 <code>mediaId</code> 查询该季的下载记录，按入队时间倒序返回，通过 <code>type</code> 区分全集和分集。</li>
           <li><code>GET /api/rss/download/queue</code> 保留全局最近 100 条记录的查询。详情和队列按哈希及标签核对归属，再回读任务进度。接口返回 <code>status</code> 和 <code>message</code>，页面显示已添加、下载中、已下载完成或异常原因。等待阶段、过程提示及下一次处理时间从 Redis 读取。</li>
           <li><code>DELETE /api/rss/download/queue/:id</code> 供管理员删除全集下载记录，只处理数据库记录和对应的清理状态。正在向 qBittorrent 提交的记录需等待提交结束后再操作。删除最后一条全集记录时同步更新媒体的 <code>isEnded</code>，此前因已有全集而暂缓的文章可在下一轮重新匹配。现有 qBittorrent 种子及文件由管理员另行处理。</li>
@@ -637,7 +637,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
         <h2>页面设计</h2>
         <p>从主菜单进入「RSS 下载」<code>/admin/rss-download</code>。页标题下依次显示「下载记录」「媒体参数」「通知」「配置」，默认打开「下载记录」。桌面和手机使用相同的页签顺序。</p>
         <ul>
-          <li><strong>下载记录。</strong> 首屏显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。名称优先显示中文名，缺失时显示英文名。点击行内「下载记录」后从右侧打开详情抽屉，按 <code>mediaId</code> 读取分集和全集记录。抽屉标题行展示每条记录的入库时间、下载状态、进度和清理结果，展开可查看集号、文件、命中理由和异常提示。关闭抽屉后回到原媒体列表。</li>
+          <li><strong>下载记录。</strong> 首屏显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。「媒体」列采用主副双行展示：中英文名均存在且不一致（忽略首尾空白与大小写）时，主行显示中文名，下方以浅色小号副行展示英文名；仅有中文名时只显示主行不留空副行；仅有英文名时主行直接显示英文名且不重复展示；均缺失时显示 <code>-</code>。点击行内「下载记录」后从右侧打开详情抽屉，按 <code>mediaId</code> 读取分集和全集记录；抽屉标题同步展示中文主名与英文副名（中英文并存且不一致时显示，其余场景不重复）。抽屉内每条记录展示入库时间、下载状态、进度和清理结果，展开可查看集号、文件、命中理由和异常提示。关闭抽屉后回到原媒体列表。</li>
           <li><strong>待导入任务。</strong> 点击入口后查询已在新增时登记、仍待元数据或待核对的手动任务。弹窗显示原分类和原因，并支持按原哈希重新核对。</li>
           <li><strong>媒体参数。</strong> 分辨率、视频编码、音频编码、压制组和动态范围五组同时展开。宽屏并排排列，窄屏依次纵向排列。每组展示全部参数，每项可启用或停用，也可调整优先级，数字越小越优先。后台扫描和本页「识别标题」均可补充字典，新识别项默认停用。「保存参数」一次提交各组的编辑，下一轮只重新匹配 qBittorrent 当前保留的文章。</li>
           <li><strong>通知。</strong> 显示自动配置开关、回调地址、新增和完成通知的实际状态及最近接收时间。每项事件下方以可选中、可折行的纯文本显示实际保存的明文命令。手动模式可编辑地址和事件开关，并单独保存。</li>
@@ -656,8 +656,8 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <ul class="tabs" aria-label="桌面 RSS 下载页签"><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
               <div class="mock-panel">
                 <div class="row"><strong>媒体</strong><span>年份 · 季号 · 操作</span></div>
-                <div class="entry row"><span>周末剧场</span><span>2026 · S01 · <span class="action">下载记录</span></span></div>
-                <div class="entry row"><span>周末剧场</span><span>2026 · S02 · <span class="action">下载记录</span></span></div>
+                <div class="entry row"><span>周末剧场<br><span class="muted">Weekend Theater</span></span><span>2026 · S01 · <span class="action">下载记录</span></span></div>
+                <div class="entry row"><span>周末剧场<br><span class="muted">Weekend Theater</span></span><span>2026 · S02 · <span class="action">下载记录</span></span></div>
               </div>
             </div>
           </div>
@@ -673,7 +673,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <ul class="tabs" aria-label="手机下载记录页签"><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
               <div class="mock-panel">
                 <div class="row"><strong>周末剧场</strong><span class="action">下载记录</span></div>
-                <p class="muted">2026 · S02</p>
+                <p class="muted">Weekend Theater · 2026 · S02</p>
                 <div class="entry"><strong>右侧抽屉示例</strong><p>全集 · S02E01–12 · 下载中</p></div>
               </div>
             </div>
@@ -758,7 +758,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <tr><th scope="row">重启恢复与防重复添加</th><td>在写入提交意图后、qBittorrent 受理后尚未保存哈希、选集已保存但启动响应丢失这三个位置分别中断。无哈希的记录恢复等待回调，由共享补偿或手动复查核对。已保存哈希的记录从原任务继续。达到回查上限后转为待核对，管理员复查仍沿用原记录。</td></tr>
               <tr><th scope="row">下载状态回写</th><td>启动确认后为 <code>added</code>，回查正在下载时更新为 <code>downloading</code>，所选文件全部下载完成时更新为 <code>completed</code>。首次回查发现已完成时可直接更新为 <code>completed</code>。重启后按哈希续查，查询暂时失败时保留最近确认的状态。</td></tr>
               <tr><th scope="row">Redis 数据丢失与租约到期</th><td>清空测试队列后，由 MariaDB 重建待添加和待回查任务。已添加或正在下载的记录继续跟踪进度。添加时间缺失时先等一个完整间隔。过期执行者不能重新下发、修改队列或清理上游任务。自动下载关闭时不发出添加请求或执行自动清理。</td></tr>
-              <tr><th scope="row">按媒体查看下载记录</th><td>进入下载记录页签只请求媒体列表，按 <code>rss_media.createdAt</code> 倒序排列并展示「创建时间」列；顶部左侧提供即时搜索框，可忽略大小写模糊筛选中/英文片名、年份或季号（输入变化自动回到第 1 页）。同一部剧的第 1 季和第 2 季各显示一行。点击第 2 季的「下载记录」后，从右侧打开抽屉，只查询该季的分集和全集记录并展示每条记录的入库时间。关闭抽屉后，其他剧季的记录仍在点击时才加载。</td></tr>
+              <tr><th scope="row">按媒体查看下载记录</th><td>进入下载记录页签只请求媒体列表，按 <code>rss_media.createdAt</code> 倒序排列并展示「创建时间」列；顶部左侧提供即时搜索框，可忽略大小写模糊筛选中/英文片名、年份或季号（输入变化自动回到第 1 页）。「媒体」列在同时具备中英文名且两者不一致时主副双行展示（主行中文、副行浅色小号英文，超长英文名自动换行），仅中文、仅英文或同名时不重复展示，双空显示 <code>-</code>。同一部剧的第 1 季和第 2 季各显示一行。点击第 2 季的「下载记录」后，从右侧打开抽屉，抽屉标题同步展示英文名（若存在且与中文名不同），只查询该季的分集和全集记录并展示每条记录的入库时间。关闭抽屉后，其他剧季的记录仍在点击时才加载。</td></tr>
               <tr><th scope="row">两表关联与历史数据</th><td>同一作品同一季有多条种子记录时，迁移后共用一个 <code>mediaId</code>。原有全集、分集分别映射为 <code>season</code>、<code>episode</code>。保留下载 UUID、集号、哈希、标签和队列状态。同名不同年份或不同季保持独立，归属有歧义的历史记录先核对。</td></tr>
               <tr><th scope="row">按需读取与分集去重</th><td>使用含多部剧和多季记录的数据验证查询范围。正式匹配和预览只读取候选媒体相关的下载记录，以及按本批种子地址查询的重复记录。已有 <code>05,06</code> 和 <code>08</code> 时，新种子 <code>06,07,08</code> 仅入队第 <code>07</code> 集。预览或未命中候选不会新增媒体或下载记录。</td></tr>
               <tr><th scope="row">全集存在标记</th><td>全集入队与媒体 <code>isEnded</code> 置为 <code>true</code> 在同一事务完成。全集失败后标记仍为 <code>true</code>，同季候选继续跳过，原分集继续保留。删除分集或删除后仍有其他全集记录时，标记保持原值。删除最后一条全集记录后恢复 <code>false</code>，相关保留文章可重新匹配。</td></tr>
