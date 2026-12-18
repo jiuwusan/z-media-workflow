@@ -33,16 +33,6 @@
   --service-tint: #ccfbf1;
 }
 
-.card[data-service="feishu"] {
-  --service-color: #2563eb;
-  --service-tint: #dbeafe;
-}
-
-.card[data-service="dingtalk"] {
-  --service-color: #0284c7;
-  --service-tint: #e0f2fe;
-}
-
 .cardHeader,
 .identity {
   display: flex;
@@ -195,10 +185,6 @@
 .testSuccess {
   color: #047857;
   font-size: 12px;
-}
-
-.clearSecret {
-  margin-top: 8px;
 }
 
 .actions {

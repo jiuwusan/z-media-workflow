@@ -5,20 +5,11 @@ export enum SystemConfigServiceName {
   Jellyfin = 'jellyfin',
   QBittorrent = 'qbittorrent',
   DeepSeek = 'deepseek',
-  Feishu = 'feishu',
-  DingTalk = 'dingtalk',
+  Webhook = 'webhook',
 }
-
-/** 支持消息通知聚合发送的 Webhook 渠道。 */
-export type NotificationChannel = SystemConfigServiceName.Feishu | SystemConfigServiceName.DingTalk;
 
 /** 支持只读健康探测的基础外部服务。 */
-export type ProbeableServiceName = Exclude<SystemConfigServiceName, NotificationChannel>;
-
-/** 判断目标服务是否为消息通知 Webhook 渠道。 */
-export function isNotificationChannel(service: SystemConfigServiceName): service is NotificationChannel {
-  return service === SystemConfigServiceName.Feishu || service === SystemConfigServiceName.DingTalk;
-}
+export type ProbeableServiceName = Exclude<SystemConfigServiceName, SystemConfigServiceName.Webhook>;
 
 /** 按名称保存系统级配置，各模块负责校验各自的 JSON 数据。 */
 @Entity('system_configs')

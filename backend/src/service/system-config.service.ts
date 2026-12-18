@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
-import { SystemConfig, SystemConfigServiceName, isNotificationChannel } from '../model/system-config.entity';
-import type { NotificationChannel } from '../model/system-config.entity';
+import { SystemConfig, SystemConfigServiceName } from '../model/system-config.entity';
+import { notificationIntegrationName } from '../model/notification-integration.model';
+import type { NotificationIntegration, SaveNotificationIntegration } from '../model/notification-integration.model';
 import { probeConfiguredService } from '../util/system-config-probe';
 import { DatabaseService } from './database.service';
 import { RedisService } from './redis.service';
@@ -10,6 +11,12 @@ import { RedisService } from './redis.service';
 const cacheSeconds = '300';
 const pendingPrefix = 'pending:';
 const valuePrefix = 'value:';
+const emptyNotification: NotificationIntegration = { baseUrl: null, apiKey: null };
+
+/** 只返回新通知服务的 Key 设置状态。 */
+function notificationSummary(config: NotificationIntegration) {
+  return { service: SystemConfigServiceName.Webhook, baseUrl: config.baseUrl, hasApiKey: Boolean(config.apiKey) } as const;
+}
 
 const readCache = `
 local entry = redis.call('GET', KEYS[1])
@@ -29,19 +36,6 @@ export type SaveSystemConfig = {
   defaultModel?: string | null;
 };
 
-/** 飞书与钉钉 Webhook 渠道的保存输入。 */
-export type SaveWebhookConfig = {
-  webhookUrl: string | null;
-  secret?: string | null;
-  clearSecret?: boolean;
-};
-
-/** 飞书与钉钉 Webhook 在 system_configs 中持久化的 JSON 结构。 */
-export type WebhookConfigValue = {
-  webhookUrl: string | null;
-  secret: string | null;
-};
-
 type ServiceConfigValue = {
   baseUrl: string | null;
   apiKey: string | null;
@@ -54,17 +48,7 @@ function configName(service: SystemConfigServiceName): string {
 }
 
 /** 返回仅管理员可读取的连接配置。 */
-function administratorConfig(service: SystemConfigServiceName, config: ServiceConfigValue | WebhookConfigValue) {
-  if (isNotificationChannel(service)) {
-    const webhook = config as WebhookConfigValue;
-    return {
-      service,
-      webhookUrl: webhook.webhookUrl ?? null,
-      hasSecret: Boolean(webhook.secret),
-      secret: webhook.secret ?? null,
-    };
-  }
-  const integration = config as ServiceConfigValue;
+function administratorConfig(service: SystemConfigServiceName, integration: ServiceConfigValue) {
   return {
     service,
     baseUrl: integration.baseUrl,
@@ -112,9 +96,8 @@ export class SystemConfigService {
   /** 读取管理员可见的全部服务配置，按服务定义顺序返回。 */
   async list() {
     const configs = await Promise.all(Object.values(SystemConfigServiceName).map(async service => {
-      if (isNotificationChannel(service)) {
-        const config = await this.get<WebhookConfigValue>(configName(service));
-        return administratorConfig(service, config ?? { webhookUrl: null, secret: null });
+      if (service === SystemConfigServiceName.Webhook) {
+        return notificationSummary(await this.get<NotificationIntegration>(notificationIntegrationName) ?? emptyNotification);
       }
       const config = await this.get<ServiceConfigValue>(configName(service));
       return config ? administratorConfig(service, config) : null;
@@ -124,9 +107,9 @@ export class SystemConfigService {
 
   /** 检测已保存的基础服务配置；Webhook 渠道不主动外发消息，仅返回当前是否已配置。 */
   async check(service: SystemConfigServiceName) {
-    if (isNotificationChannel(service)) {
-      const config = await this.get<WebhookConfigValue>(configName(service));
-      return { service, state: config?.webhookUrl ? ('configured' as const) : ('unconfigured' as const), checkedAt: null };
+    if (service === SystemConfigServiceName.Webhook) {
+      const config = await this.get<NotificationIntegration>(notificationIntegrationName);
+      return { service, state: config?.baseUrl && config.apiKey ? ('configured' as const) : ('unconfigured' as const), checkedAt: null };
     }
     const config = await this.get<ServiceConfigValue>(configName(service));
     if (!config?.baseUrl || !config.apiKey) {
@@ -138,9 +121,9 @@ export class SystemConfigService {
   }
 
   /** 锁定目标服务配置后保存，防止并发保存误覆盖凭据。 */
-  async save(service: SystemConfigServiceName, input: SaveSystemConfig | SaveWebhookConfig) {
-    if (isNotificationChannel(service)) {
-      return this.saveWebhook(service, input as SaveWebhookConfig);
+  async save(service: SystemConfigServiceName, input: SaveSystemConfig | SaveNotificationIntegration) {
+    if (service === SystemConfigServiceName.Webhook) {
+      return this.saveNotification(input as SaveNotificationIntegration);
     }
     const baseInput = input as SaveSystemConfig;
     const config = await this.update<ServiceConfigValue>(configName(service), current => {
@@ -158,47 +141,35 @@ export class SystemConfigService {
     return administratorConfig(service, config);
   }
 
-  /** 保存或清空飞书/钉钉 Webhook 配置；地址清空时同步清空密钥，来源变更时防止旧密钥泄露到新主机。 */
-  private async saveWebhook(service: NotificationChannel, input: SaveWebhookConfig) {
-    const name = configName(service);
-    const value = await this.database.transaction(async manager => {
-      const repository = manager.getRepository(SystemConfig);
-      let row = await repository.findOne({ where: { name }, lock: { mode: 'pessimistic_write' } });
-      const current: WebhookConfigValue = (row?.value as WebhookConfigValue | undefined) ?? { webhookUrl: null, secret: null };
-
-      let next: WebhookConfigValue;
-      if (!input.webhookUrl) {
-        next = { webhookUrl: null, secret: null };
-      } else {
-        const clearingSecret = input.clearSecret === true || input.secret === null;
-        const providedSecret = typeof input.secret === 'string' && input.secret.trim() ? input.secret.trim() : null;
-        if (!clearingSecret && !providedSecret && current.secret && current.webhookUrl
-          && new URL(current.webhookUrl).origin !== new URL(input.webhookUrl).origin) {
-          throw new BadRequestException('Webhook 地址的协议、主机或端口变更时，请重新填写或清空签名密钥');
-        }
-        next = {
-          webhookUrl: input.webhookUrl,
-          secret: clearingSecret ? null : (providedSecret ?? current.secret ?? null),
-        };
+  /** 保存通知服务地址和 API Key；清空地址时一并清空 Key。 */
+  private async saveNotification(input: SaveNotificationIntegration) {
+    const config = await this.update<NotificationIntegration>(notificationIntegrationName, current => {
+      if (!input.baseUrl) {
+        if (input.apiKey) throw new BadRequestException('请先填写通知服务地址');
+        return { ...emptyNotification };
       }
-
-      if (!row) row = repository.create({ name, value: next });
-      else row.value = next;
-      await repository.save(row);
-      return next;
-    });
-    try {
-      await this.redis.delete(this.cacheKey(name));
-    } catch {
-      this.logger.warn('系统配置缓存失效操作失败，缓存将按有效期过期');
-    }
-    return administratorConfig(service, value);
+      if (!input.apiKey && current.apiKey && current.baseUrl
+        && new URL(current.baseUrl).origin !== new URL(input.baseUrl).origin) {
+        throw new BadRequestException('服务地址的协议、主机或端口变更时，请重新填写 API Key');
+      }
+      const apiKey = input.apiKey || current.apiKey;
+      if (!apiKey) throw new BadRequestException('请填写通知服务 API Key');
+      return { baseUrl: input.baseUrl, apiKey };
+    }, emptyNotification);
+    return notificationSummary(config);
   }
 
   /** 锁定已有配置并更新，数据库提交后使对应缓存失效。 */
-  async update<T>(name: string, change: (current: T, manager: EntityManager) => T | Promise<T>): Promise<T> {
+  async update<T>(name: string, change: (current: T, manager: EntityManager) => T | Promise<T>, initial?: T): Promise<T> {
     const value = await this.database.transaction(async manager => {
       const repository = manager.getRepository(SystemConfig);
+      if (initial !== undefined) {
+        // 初始化与读取同一行锁串行化，旧数据库无需预置配置行。
+        await manager.query(
+          'INSERT INTO system_configs (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = name',
+          [name, JSON.stringify(initial)],
+        );
+      }
       const config = await repository.findOne({ where: { name }, lock: { mode: 'pessimistic_write' } });
       if (!config) throw new NotFoundException('服务配置不存在');
 

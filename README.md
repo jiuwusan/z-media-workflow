@@ -40,9 +40,13 @@
 
 ## 系统配置
 
-管理员可从首页进入「系统配置」，分别保存外部服务及飞书/钉钉 Webhook 通知配置，并检测访问状态或发送测试消息。DeepSeek 的默认模型从最近一次成功检测返回的模型列表中下拉选择。
+管理员可从首页进入「系统配置」，保存外部服务连接配置，并配置和测试 z-webhook 通知服务。DeepSeek 的默认模型从最近一次成功检测返回的模型列表中下拉选择。
 
-管理员可通过 `GET /api/system-config` 读取连接配置，通过 `PUT /api/system-config/:service` 保存指定服务。服务标识为 `jellyfin`、`qbittorrent`、`deepseek`、`feishu` 或 `dingtalk`。写请求提交 JSON 并带上 `X-Media-Workflow-Request: 1`。基础服务请求体包含 `baseUrl`，可选 `apiKey`；DeepSeek 可额外提交 `defaultModel`，传 `null` 清空默认模型。飞书/钉钉支持配置 `webhookUrl`、可选加签 `secret` 与 `clearSecret`，并可通过 `POST /api/system-config/:service/test` 发送测试消息。API Key 或签名密钥留空保留旧值，变更协议、主机或端口时需重新填写或显式清空。页面默认脱敏，点击眼睛时只在页面内切换显示。
+在 z-webhook 为本项目创建独立 API Key 并绑定渠道，再到「系统配置 → 通知服务」保存服务地址和 Key。保存后即通过 z-webhook 投递，可点击「发送测试消息」查看逐渠道结果。同一 Docker 网络可填写 `http://z-webhook:3100`（以实际端口为准）。清空服务地址会清除 Key 并暂停通知。
+
+通过 `PUT /api/system-config/webhook` 保存 `baseUrl` 和 `apiKey`，通过 `POST /api/system-config/webhook/test` 测试。系统配置响应只返回通知服务 Key 是否已设置。通知服务地址变更来源时需重新填写 Key。
+
+管理员可通过 `GET /api/system-config` 读取连接配置，通过 `PUT /api/system-config/:service` 保存指定服务。服务标识为 `jellyfin`、`qbittorrent`、`deepseek`或 `webhook`。写请求提交 JSON 并带上 `X-Media-Workflow-Request: 1`。基础服务请求体包含 `baseUrl`，可选 `apiKey`；DeepSeek 可额外提交 `defaultModel`，传 `null` 清空默认模型。基础服务的密钥留空保留旧值，服务来源变更后须重新填写。z-webhook 的 Key 仅供后端使用。
 
 通用配置表 `system_configs` 按 `name` 保存 JSON `value`，例如 `integration.jellyfin`。后端通过 `SystemConfigService.get(name)` 读取配置，优先查 Redis，缓存缺失、过期或不可用时查 MariaDB。缓存有效期为 5 分钟，保存后使对应缓存失效。API Key 在 MariaDB 和 Redis 中以明文保存。
 
@@ -86,7 +90,7 @@ docker compose --env-file compose.env up -d
 
 `compose.env` 配置外部 MariaDB 11.4 和 Redis 8，Compose 默认使用 `z_media_workflow_release`。本地后端还会读取 `backend/develop.env`，默认使用 `z_media_workflow_develop`。运行环境需要能访问 `compose.env` 中配置的地址。
 
-通知自动配置识别不到可达地址时，可设置 `RSS_QBIT_CALLBACK_ORIGIN` 为 qBittorrent 能访问的服务地址。Jellyfin、qBittorrent、DeepSeek 及飞书/钉钉 Webhook 的连接参数通过「系统配置」页面设置，RSS 下载设置通过「RSS 下载」页面管理。
+通知自动配置识别不到可达地址时，可设置 `RSS_QBIT_CALLBACK_ORIGIN` 为 qBittorrent 能访问的服务地址。Jellyfin、qBittorrent、DeepSeek 及 z-webhook 的连接参数通过「系统配置」页面设置，RSS 下载设置通过「RSS 下载」页面管理。
 
 会话校验使用单节点 Redis。Redis 从旧快照恢复或故障切换可能回退数据时，在恢复应用流量前为所有应用实例设置同一个从未使用过的 `AUTH_SESSION_NAMESPACE` 并重启，使所有用户重新登录。改用新的命名空间时，旧会话会按 TTL 过期。
 
