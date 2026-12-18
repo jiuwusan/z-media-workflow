@@ -7,6 +7,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ApiCode, requestApi } from './api-response';
+import { InstallAppButton } from './install-app-button';
 import { useSetupStatus } from './setup/setup-status';
 import { SiteHeader } from './site-header';
 import styles from './workspace-shell.module.css';
@@ -194,6 +195,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         footer={<div className={styles.mobileAccount}>{account}</div>}
       >
         <WorkspaceMenu onNavigate={() => setMenuOpen(false)} />
+        <InstallAppButton onTrigger={() => setMenuOpen(false)} />
         {error && <Alert className={styles.mobileNotice} type="error" title={error} />}
       </Drawer>
     </div>

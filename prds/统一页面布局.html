@@ -94,6 +94,7 @@
     <nav aria-label="文档目录">
       <a href="#scope">范围与菜单</a>
       <a href="#design">页面设计</a>
+      <a href="#pwa">图标与移动端主屏幕</a>
       <a href="#interaction">交互规则</a>
       <a href="#acceptance">验收标准</a>
       <a href="#implementation">开发步骤</a>
@@ -156,12 +157,43 @@
                 <ul class="preview-menu" aria-label="手机菜单示意">
                   <li class="selected">首页</li><li>RSS 管理</li><li>RSS 下载</li><li>媒体识别</li><li>系统配置</li>
                 </ul>
+                <div class="drawer-user"><span class="preview-button">添加到主屏幕</span></div>
                 <div class="drawer-user"><span>管理员账号</span><span class="preview-button">退出登录</span></div>
               </div>
             </div>
-            <figcaption id="phone-open-caption">抽屉打开，当前页面高亮。</figcaption>
+            <figcaption id="phone-open-caption">抽屉打开，当前页面高亮；未以主屏幕模式打开时，抽屉内提供轻量「添加到主屏幕」引导按钮。</figcaption>
           </figure>
         </div>
+      </section>
+
+      <section id="pwa">
+        <h2>品牌图标与移动端添加到主屏幕</h2>
+        <p>为桌面浏览器标签页、书签栏、导航栏品牌徽标以及 iOS / Android 移动端主屏幕提供统一的品牌视觉与原生级启动体验。所有图标与 Manifest 均为公开静态资源，未登录（<code>/login</code>、<code>/setup</code>）与已登录页面均可正常访问。</p>
+        <h3>1. 品牌图标视觉与资产清单</h3>
+        <p>图标以靛蓝到海青多段渐变圆角矩形为底（<code>#1e3a8a → #0284c7 → #06b6d4</code>，辅以青色高光），主体由一笔连体的波浪形「MW」（Media Workflow）徽标与背景流光波形曲线融合构成，兼具媒体波形与自动化工作流连线意象，在 <code>16×16</code> 浏览器标签页与 <code>180×180</code> / <code>512×512</code> 手机主屏幕均保持高辨识度。左上角导航栏 <code>Brand</code> 徽标同步替换为同一矢量图标。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">路径</th><th scope="col">尺寸与规格</th><th scope="col">用途</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>/icon.svg</code></th><td>矢量 SVG（圆角透明底）</td><td>现代浏览器高清 Favicon 与全站品牌标识源文件</td></tr>
+              <tr><th scope="row"><code>/favicon.ico</code></th><td>多帧 ICO（<code>16×16</code>、<code>32×32</code>、<code>48×48</code>）</td><td>传统桌面浏览器标签页、书签栏兼容</td></tr>
+              <tr><th scope="row"><code>/apple-touch-icon.png</code></th><td><code>180×180</code> 不透明全铺渐变底</td><td>iOS / iPadOS Safari 添加到主屏幕（避免系统圆角裁切出现黑边）</td></tr>
+              <tr><th scope="row"><code>/icon-192.png</code>、<code>/icon-512.png</code></th><td><code>192×192</code>、<code>512×512</code>（<code>purpose: any</code>）</td><td>Android / 桌面 PWA 标准安装图标与启动画面</td></tr>
+              <tr><th scope="row"><code>/icon-maskable-512.png</code></th><td><code>512×512</code> 留白安全区（<code>purpose: maskable</code>）</td><td>Android 自适应圆形/方圆形图标裁切不截断主体</td></tr>
+              <tr><th scope="row"><code>/manifest.webmanifest</code></th><td>Web App Manifest（<code>display: standalone</code>）</td><td>声明名称 <code>Z Media Workflow</code>、简称 <code>Z Media</code>、主题色 <code>#ffffff</code>（与白色顶栏衔接）与启动背景色 <code>#f4f7fb</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>2. 移动端主屏幕适配与抽屉内引导</h3>
+        <ul>
+          <li><strong>元信息与安全区</strong>：配置 <code>appleWebApp</code>（<code>capable: true</code>、<code>title: Z Media</code>、<code>statusBarStyle: default</code>）、<code>apple-mobile-web-app-capable</code> 与 <code>viewport</code>（<code>themeColor: #ffffff</code>、<code>viewportFit: cover</code>），顶部导航与主内容区适配 <code>env(safe-area-inset-*)</code>，避免刘海屏与底部指示条遮挡。</li>
+          <li><strong>轻量引导入口</strong>：不主动弹出全局横幅打扰用户；仅当未以独立主屏幕模式（<code>standalone</code>）运行时，在移动端抽屉菜单内展示「添加到主屏幕」按钮：
+            <ul>
+              <li>浏览器支持 <code>beforeinstallprompt</code>（如 Android Chrome / Edge）时，点击直接呼起系统原生安装弹窗；安装完成后自动隐藏入口。</li>
+              <li>浏览器不支持原生弹窗（如 iOS Safari 或内置浏览器）时，点击打开简洁步骤弹窗，区分 iOS Safari（点击底部分享图标 → 「添加到主屏幕」）与 Android / 通用浏览器菜单给出图文操作提示。</li>
+            </ul>
+          </li>
+        </ul>
       </section>
 
       <section id="interaction">
@@ -182,6 +214,8 @@
           <li>手机端默认隐藏左栏，抽屉可打开、关闭和选中菜单。内容区没有整页横向溢出。</li>
           <li>管理员与普通用户的菜单符合权限表。直达、刷新和浏览器前进后退时，选中态与路由一致。</li>
           <li>首页能展示 MariaDB、Redis 当前结果和失败提示。用户管理、系统配置、登录与退出流程回归通过。</li>
+          <li>全站 HTML 正确声明 <code>favicon.ico</code>、<code>icon.svg</code>、<code>apple-touch-icon.png</code>、<code>manifest.webmanifest</code> 与 <code>theme-color</code>，所有图标及 Manifest 返回 HTTP <code>200</code> 且渲染清晰无裁切。</li>
+          <li>导航栏左上角 <code>Brand</code> 同步展示新品牌图标；移动端抽屉菜单在非独立模式下显示「添加到主屏幕」按钮，点击可触发原生安装（支持时）或弹出分平台操作指引，在 <code>standalone</code> 模式下自动隐藏。</li>
         </ul>
       </section>
 

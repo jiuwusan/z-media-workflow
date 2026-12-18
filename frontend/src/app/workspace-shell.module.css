@@ -121,6 +121,50 @@
   margin-top: 12px;
 }
 
+.installSection {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.installGuide {
+  display: grid;
+  gap: 14px;
+}
+
+.installGuideHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+}
+
+.installGuideHeader p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.installGuideIcon {
+  flex-shrink: 0;
+  border-radius: 11px;
+  box-shadow: 0 4px 12px rgb(2 132 199 / 22%);
+}
+
+.installSteps {
+  margin: 0;
+  padding-inline-start: 20px;
+  display: grid;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
 @media (max-width: 767px) {
   .body {
     grid-template-columns: minmax(0, 1fr);

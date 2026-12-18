@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="20" y1="490" x2="492" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e3a8a" />
+      <stop offset="48%" stop-color="#0284c7" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+    <radialGradient id="glowTop" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(410 95) rotate(135) scale(340)">
+      <stop offset="0%" stop-color="#67e8f9" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="wave" x1="68" y1="256" x2="444" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe" />
+      <stop offset="38%" stop-color="#ffffff" />
+      <stop offset="72%" stop-color="#cffafe" />
+      <stop offset="100%" stop-color="#a5f3fc" />
+    </linearGradient>
+    <filter id="waveShadow" x="30" y="114" width="452" height="288" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#082f49" flood-opacity="0.34" />
+    </filter>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
+  <rect width="512" height="512" rx="116" fill="url(#glowTop)" />
+  <rect x="3" y="3" width="506" height="506" rx="113" stroke="#ffffff" stroke-opacity="0.2" stroke-width="6" />
+
+  <!-- Continuous flowing wave MW monogram -->
+  <path d="M52 308 Q154 216 256 260 T460 206" stroke="#67e8f9" stroke-opacity="0.2" stroke-width="18" stroke-linecap="round" />
+  <g filter="url(#waveShadow)">
+    <path d="M74 336 L98 184 C102 162 130 158 140 178 L174 252 L208 178 C218 158 246 162 250 184 L280 330 C284 352 312 354 322 334 L350 262 L378 334 C388 354 414 350 418 328 L438 176"
+      stroke="url(#wave)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
