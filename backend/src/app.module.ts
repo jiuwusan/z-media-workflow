@@ -11,9 +11,7 @@ import { RssMediaController } from './controller/rss-media.controller';
 import { RssController } from './controller/rss.controller';
 import { SetupController } from './controller/setup.controller';
 import { SystemConfigController } from './controller/system-config.controller';
-import { UserController } from './controller/user.controller';
 import { databaseOptions } from './database/database-options';
-import { AdminGuard } from './middleware/admin.guard';
 import { ApiExceptionFilter } from './middleware/api-exception.filter';
 import { ApiResponseInterceptor } from './middleware/api-response.interceptor';
 import { AuthGuard } from './middleware/auth.guard';
@@ -45,7 +43,6 @@ import { RssService } from './service/rss.service';
 import { SessionService } from './service/session.service';
 import { SetupService } from './service/setup.service';
 import { SystemConfigService } from './service/system-config.service';
-import { UserService } from './service/user.service';
 
 @Module({
   imports: [
@@ -56,9 +53,8 @@ import { UserService } from './service/user.service';
       manualInitialization: true,
     }),
   ],
-  controllers: [AuthController, HealthController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssMediaController, RssNotificationProbeController, RssController, SetupController, SystemConfigController, UserController],
+  controllers: [AuthController, HealthController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssMediaController, RssNotificationProbeController, RssController, SetupController, SystemConfigController],
   providers: [
-    AdminGuard,
     AuthService,
     DatabaseService,
     DeepSeekService,
@@ -87,7 +83,6 @@ import { UserService } from './service/user.service';
     SessionService,
     SetupService,
     SystemConfigService,
-    UserService,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
     { provide: APP_FILTER, useClass: ApiExceptionFilter },

@@ -1,11 +1,9 @@
-import { Body, Controller, Get, Header, Headers, Post, UseGuards } from '@nestjs/common';
-import { AdminGuard } from '../middleware/admin.guard';
+import { Body, Controller, Get, Header, Headers, Post } from '@nestjs/common';
 import { RssMediaCatalogService } from '../service/rss-media-catalog.service';
 import { RssMediaRecognitionService } from '../service/rss-media-recognition.service';
 import { requireJson } from '../util/http';
 
 @Controller('rss/download')
-@UseGuards(AdminGuard)
 export class RssMediaController {
   /** 注入字典查询和标题识别服务。 */
   constructor(private readonly catalog: RssMediaCatalogService, private readonly recognition: RssMediaRecognitionService) {}

@@ -1,5 +1,4 @@
-import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { AdminGuard } from '../middleware/admin.guard';
+import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { recognitionStatuses } from '../model/media-recognition.model';
 import { jellyfinId } from '../service/jellyfin.service';
 import { MediaRecognitionCompletionService } from '../service/media-recognition-completion.service';
@@ -21,7 +20,6 @@ function readItemId(value: string): string {
 }
 
 @Controller('media-recognition')
-@UseGuards(AdminGuard)
 export class MediaRecognitionController {
   /** 注入媒体识别及完成通知任务查询服务。 */
   constructor(private readonly recognition: MediaRecognitionService, private readonly completions: MediaRecognitionCompletionService) {}

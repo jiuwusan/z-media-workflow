@@ -20,31 +20,23 @@
 如果 Windows 上的 Next.js 构建在写入遥测配置时报告 `EXDEV`，可在当前 PowerShell 执行 `$env:NEXT_TELEMETRY_DISABLED = '1'` 后重新构建。
 
 本地执行 `pnpm --filter z-media-workflow-backend db:migrate` 应用待执行的 TypeORM 迁移。迁移命令默认使用 `z_media_workflow_develop`。
-`pnpm --filter z-media-workflow-backend db:revert` 回退最近一项迁移。回退创建用户表的迁移会删除该表及其中的用户记录。
+`pnpm --filter z-media-workflow-backend db:revert` 回退最近一项迁移。
 
 迁移文件采用 `13位毫秒时间戳_说明.ts` 命名，说明中的单词用下划线分隔。TypeORM 迁移类名使用相同的时间戳作为后缀。
 
-空库迁移完成后，打开首页会进入首次运行引导。填写用户名和密码即可创建管理员。新密码须为 8–128 个字符，至少包含一个英文字母和一个数字，符号可选。用户表已有记录后关闭引导，禁用和软删除的记录也计入。
+空库迁移完成后，打开首页会进入首次运行引导。填写用户名和密码即可创建唯一管理员，凭据以 `auth.admin` 键保存于 `system_configs` 表中（不在系统配置接口暴露）。新密码须为 8–128 个字符，至少包含一个英文字母和一个数字，符号可选。已保存 `auth.admin` 后关闭引导。
 
-创建管理员后进入登录页。登录会话存于 Redis，浏览器通过 HttpOnly Cookie 保持登录，单次会话有效期为 8 小时。会话 Cookie 使用 SameSite=Strict。`compose.env` 默认设置 `AUTH_COOKIE_SECURE=false`，支持通过 HTTP 和主机 IP 登录。仅通过 HTTPS 访问时可设为 `true`。未设置该变量时，后端在生产模式下启用 Secure 属性。
+创建管理员后进入登录页。登录会话存于 Redis，浏览器通过 HttpOnly Cookie `z_media_workflow_session` 保持登录，单次会话有效期为 8 小时。会话 Cookie 使用 SameSite=Strict。`compose.env` 默认设置 `AUTH_COOKIE_SECURE=false`，支持通过 HTTP 和主机 IP 登录。仅通过 HTTPS 访问时可设为 `true`。未设置该变量时，后端在生产模式下启用 Secure 属性。
 
-登录通过 MariaDB 校验账号密码。常规请求的会话鉴权仅查 Redis，用于核对会话、账号状态和版本。首次升级到此会话格式后，已有会话需要重新登录。Redis 会话服务不可用时返回业务码 `1503`。
+登录通过 MariaDB 校验 `system_configs.auth.admin` 凭据。常规请求的会话鉴权仅查 Redis，用于核对会话与版本。Redis 会话服务不可用时返回业务码 `1503`。
 
 | 接口 | 用途 |
 | --- | --- |
+| `GET /api/setup/status` | 查询系统是否已完成管理员初始化 |
+| `POST /api/setup/admin` | 未初始化时创建唯一管理员 |
 | `POST /api/auth/login` | 提交 JSON 格式的 `username` 和 `password` 登录 |
-| `GET /api/auth/me` | 获取当前会话对应的账号 |
+| `GET /api/auth/me` | 获取当前会话对应的管理员信息（`{ username }`） |
 | `POST /api/auth/logout` | 注销当前会话，需携带 `X-Media-Workflow-Request: 1` 请求头 |
-| `GET /api/users` | 管理员查看用户列表，返回 ID、用户名、角色、禁用和删除标记 |
-| `POST /api/users` | 管理员提交 JSON 格式的 `username`、`password` 和 `role`（`admin` 或 `user`）创建账号，需携带 `X-Media-Workflow-Request: 1` 请求头 |
-| `PATCH /api/users/:id/status` | 管理员提交 JSON 格式的布尔值 `disabled`，设为 `true` 禁用，设为 `false` 启用，需携带 `X-Media-Workflow-Request: 1` 请求头 |
-| `DELETE /api/users/:id` | 管理员软删除账号，需携带 `X-Media-Workflow-Request: 1` 请求头 |
-
-管理员登录后可从首页进入用户管理（`/admin/users`），查看账号状态并创建用户。重复用户名返回业务码 `1409`。
-
-禁用或软删除会使该账号的所有现有会话失效。重新启用后需要登录。管理员禁用或删除自己的账号时，接口返回业务码 `1403`。
-
-账号状态通过用户管理接口更新。禁用或删除时先在 Redis 撤销账号会话，再提交数据库变更。如果数据库变更回滚，已经撤销的会话仍然失效，可用账号重新登录后恢复访问。
 
 ## 系统配置
 

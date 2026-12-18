@@ -1,5 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Header, Headers, NotFoundException, Param, Post, Put, UseGuards } from '@nestjs/common';
-import { AdminGuard } from '../middleware/admin.guard';
+import { BadRequestException, Body, Controller, Get, Header, Headers, NotFoundException, Param, Post, Put } from '@nestjs/common';
 import { SystemConfigServiceName, isNotificationChannel } from '../model/system-config.entity';
 import { MessageNotificationService } from '../service/message-notification.service';
 import { SystemConfigService } from '../service/system-config.service';
@@ -81,7 +80,6 @@ function readConfig(service: SystemConfigServiceName, body?: ConfigBody): SaveSy
 }
 
 @Controller('system-config')
-@UseGuards(AdminGuard)
 export class SystemConfigController {
   /** 注入系统配置读写服务与消息通知聚合服务。 */
   constructor(

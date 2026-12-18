@@ -8,12 +8,10 @@ const { RssDownloadController } = require('../src/controller/rss-download.contro
 const { RssNotificationProbeController } = require('../src/controller/rss-notification-probe.controller.ts');
 const { RssDownloadCallbackController } = require('../src/controller/rss-download-callback.controller.ts');
 const { RssController } = require('../src/controller/rss.controller.ts');
-const { AdminGuard } = require('../src/middleware/admin.guard.ts');
 const { ApiExceptionFilter } = require('../src/middleware/api-exception.filter.ts');
 const { ApiHttpAdapter } = require('../src/middleware/api-http.adapter.ts');
 const { ApiResponseInterceptor } = require('../src/middleware/api-response.interceptor.ts');
 const { AuthGuard } = require('../src/middleware/auth.guard.ts');
-const { UserRole } = require('../src/model/user.entity.ts');
 const { RssMediaCatalogService } = require('../src/service/rss-media-catalog.service.ts');
 const { RssMediaRecognitionService } = require('../src/service/rss-media-recognition.service.ts');
 const { RssDownloadMatchService } = require('../src/service/rss-download-match.service.ts');
@@ -31,7 +29,6 @@ const { RedisService } = require('../src/service/redis.service.ts');
 const { detectRssCallbackHost } = require('../src/util/rss-notification.ts');
 
 const adminToken = 'a'.repeat(43);
-const userToken = 'u'.repeat(43);
 const feedUrl = 'https://example.org/feed.xml';
 const preferences = '/qbt/api/v2/app/preferences';
 const items = '/qbt/api/v2/rss/items?withData=true';
@@ -71,7 +68,6 @@ before(async () => {
         reschedule: async () => undefined,
         blockMedia: async id => ({ id, status: 'blocked', deletedRecords: 2, deletedTorrents: 1, remainingRecords: 0 }),
       } },
-      AdminGuard,
       { provide: RssDownloadPreferencesService, useValue: {
         read: async () => ({ enabled: false }), sources: async () => ({ feeds: [], categories: [] }),
         save: async body => body,
@@ -97,8 +93,7 @@ before(async () => {
         return notificationSettings;
       } } },
       { provide: SessionService, useValue: { findUser: async token => {
-        if (token === adminToken) return { role: UserRole.Admin };
-        if (token === userToken) return { role: UserRole.User };
+        if (token === adminToken) return { username: 'admin' };
         return null;
       } } },
       { provide: APP_GUARD, useClass: AuthGuard },
@@ -160,7 +155,6 @@ test('RSS requires a valid administrator session before contacting qBittorrent',
   mockUpstream((_req, res) => res.writeHead(500).end());
   assert.equal((await readRss()).code, 1401);
   assert.equal((await readRss('x'.repeat(43))).code, 1401);
-  assert.equal((await readRss(userToken)).code, 1403);
   assert.deepEqual(requests, []);
 });
 
@@ -172,7 +166,6 @@ test('RSS download endpoints enforce administrator access and only forward the s
   assert.deepEqual((await optionsResponse.json()).data, []);
 
   const body = { title: '炮神 S01E17', torrentURL: 'https://example.invalid/private' };
-  assert.equal((await writeRss('download/inspect', 'POST', body, { token: userToken })).code, 1403);
   assert.equal((await writeRss('download/inspect', 'POST', body, { verified: false })).code, 1403);
   assert.deepEqual(titlesInspected, []);
   const result = await writeRss('download/inspect', 'POST', body);
@@ -188,44 +181,35 @@ test('RSS preferences and preview use administrator and JSON request validation'
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual((await response.json()).data, { enabled: false });
   const input = { enabled: true };
-  assert.equal((await writeRss('download/preferences', 'PUT', input, { token: userToken })).code, 1403);
   assert.deepEqual((await writeRss('download/preferences', 'PUT', input)).data, input);
   assert.equal((await writeRss('download/preview', 'POST', { preferences: input }, { verified: false })).code, 1403);
   assert.deepEqual((await writeRss('download/preview', 'POST', { preferences: input })).data, { preferences: input });
   const id = 'ae7b923a-1a22-4d47-aa76-cad645773f4a';
   const retryRoute = 'download/queue/' + id + '/retry';
-  assert.equal((await writeRss(retryRoute, 'POST', {}, { token: userToken })).code, 1403);
   assert.equal((await writeRss('download/queue/1/retry', 'POST', {})).code, 1400);
   assert.deepEqual((await writeRss(retryRoute, 'POST', {})).data, { id, queueStatus: 'pending' });
-  assert.equal((await writeRss('download/queue/' + id + '/recheck', 'POST', {}, { token: userToken })).code, 1403);
   assert.deepEqual((await writeRss('download/queue/' + id + '/recheck', 'POST', {})).data, { id, replacement: null });
   const deleteRoute = 'download/queue/' + id;
-  assert.equal((await writeRss(deleteRoute, 'DELETE', {}, { token: userToken })).code, 1403);
   assert.equal((await writeRss(deleteRoute, 'DELETE', {}, { verified: false })).code, 1403);
   assert.deepEqual((await writeRss(deleteRoute, 'DELETE', {})).data, { id });
   const filesEndpoint = (await app.getUrl()) + '/api/rss/download/queue/' + id + '/files';
   const mediaEndpoint = (await app.getUrl()) + '/api/rss/download/media';
-  const userHeaders = { Cookie: 'z_media_workflow_session=' + userToken };
   const adminHeaders = { Cookie: 'z_media_workflow_session=' + adminToken };
-  assert.equal((await (await fetch(mediaEndpoint,{headers:userHeaders})).json()).code,1403);
+  assert.equal((await (await fetch(mediaEndpoint)).json()).code, 1401);
   assert.deepEqual((await (await fetch(mediaEndpoint,{headers:adminHeaders})).json()).data,{items:[{id:'media-fixture'}]});
-  assert.equal((await (await fetch(mediaEndpoint + '/' + id + '/records',{headers:userHeaders})).json()).code,1403);
   assert.equal((await (await fetch(mediaEndpoint + '/invalid/records',{headers:adminHeaders})).json()).code,1400);
   assert.deepEqual((await (await fetch(mediaEndpoint + '/' + id + '/records',{headers:adminHeaders})).json()).data,{items:[{mediaId:id}]});
   const retentionRoute = 'download/media/' + id + '/retention';
-  assert.equal((await writeRss(retentionRoute, 'PATCH', { keepForever: true }, { token: userToken })).code, 1403);
   assert.equal((await writeRss(retentionRoute, 'PATCH', { keepForever: true }, { verified: false })).code, 1403);
   assert.equal((await writeRss('download/media/invalid/retention', 'PATCH', { keepForever: true })).code, 1400);
   assert.deepEqual((await writeRss(retentionRoute, 'PATCH', { keepForever: true })).data, { id, status: 'keep_forever' });
   const blockRoute = 'download/media/' + id + '/block';
-  assert.equal((await writeRss(blockRoute, 'POST', {}, { token: userToken })).code, 1403);
   assert.equal((await writeRss(blockRoute, 'POST', {}, { verified: false })).code, 1403);
   assert.equal((await writeRss('download/media/invalid/block', 'POST', {})).code, 1400);
   assert.deepEqual((await writeRss(blockRoute, 'POST', {})).data, {
     id, status: 'blocked', deletedRecords: 2, deletedTorrents: 1, remainingRecords: 0,
   });
   const unblockRoute = 'download/media/' + id + '/block';
-  assert.equal((await writeRss(unblockRoute, 'DELETE', {}, { token: userToken })).code, 1403);
   assert.equal((await writeRss(unblockRoute, 'DELETE', {}, { verified: false })).code, 1403);
   assert.equal((await writeRss('download/media/invalid/block', 'DELETE', {})).code, 1400);
   assert.deepEqual((await writeRss(unblockRoute, 'DELETE', {})).data, { id, status: 'active' });
@@ -249,10 +233,8 @@ test('notification readback returns exact saved commands and switches only to an
     }));
     const url = (await app.getUrl()) + '/api/rss/download/notifications';
     const anonymous = await (await fetch(url)).json();
-    const ordinaryUser = await (await fetch(url, { headers: { Cookie: 'z_media_workflow_session=' + userToken } })).json();
     assert.equal(anonymous.code, 1401);
-    assert.equal(ordinaryUser.code, 1403);
-    assert.doesNotMatch(JSON.stringify([anonymous, ordinaryUser]), /hidden-argument|readback-fixture-token/);
+    assert.doesNotMatch(JSON.stringify(anonymous), /hidden-argument|readback-fixture-token/);
     assert.deepEqual(requests, []);
 
     const response = await fetch(url, { headers: { Cookie: 'z_media_workflow_session=' + adminToken } });
@@ -319,7 +301,6 @@ test('notification saves require admin, preserve foreign hooks and only patch th
     });
     const path = 'download/notifications';
     const auto = { autoConfigure: true };
-    assert.equal((await writeRss(path, 'PUT', auto, { token: userToken })).code, 1403);
     const blocked = await writeRss(path, 'PUT', auto);
     assert.match(blocked.message, /外部/);
     assert.equal(updates.length, 0);
@@ -459,7 +440,6 @@ test('RSS rejects invalid upstream data and reports network failure and timeout'
 test('RSS write endpoints enforce permissions, JSON, and field validation', async () => {
   mockUpstream((_req, res) => res.writeHead(500).end());
   const body = { url: feedUrl };
-  assert.equal((await writeRss('feeds', 'POST', body, { token: userToken })).code, 1403);
   assert.equal((await writeRss('feeds', 'POST', body, { verified: false })).code, 1403);
   assert.equal((await writeRss('feeds', 'POST', body, { contentType: 'text/plain' })).code, 1415);
   assert.equal((await writeRss('feeds', 'POST', { url: 'https:example.org' })).code, 1400);

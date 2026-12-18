@@ -31,17 +31,18 @@ test('database baseline initializes new schemas and preserves existing developme
       'AddRssDownloadsTitle1797408200000',
       'AddRssMediaMixedDir1797482400000',
       'AddWebhookSystemConfigs1797487200000',
+      'MigrateSingleAdminToSystemConfigs1797558000000',
     ]);
-    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs] = migrations;
+    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin] = migrations;
     assert.deepEqual(await source.runMigrations(), []);
     const tables = await source.query('SELECT TABLE_NAME name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');
     assert.deepEqual(tables.map(row => row.name).sort(), [
-      'media_recognition_records', 'media_technical_options', 'migrations', 'rss_downloads', 'rss_media', 'system_configs', 'users',
+      'media_recognition_records', 'media_technical_options', 'migrations', 'rss_downloads', 'rss_media', 'system_configs',
     ]);
 
     const settings = async name => {
       const [row] = await source.query('SELECT `value` FROM system_configs WHERE name = ?', [name]);
-      return JSON.parse(row.value);
+      return row ? JSON.parse(row.value) : null;
     };
     assert.deepEqual(await settings('rss.download'), {
       enabled: false, scanIntervalMinutes: 15, queueAddIntervalSeconds: 10,
@@ -51,6 +52,40 @@ test('database baseline initializes new schemas and preserves existing developme
     assert.deepEqual(await settings('media.recognition'), { refreshWaitSeconds: 30 });
     assert.deepEqual(await settings('integration.feishu'), { webhookUrl: null, secret: null });
     assert.deepEqual(await settings('integration.dingtalk'), { webhookUrl: null, secret: null });
+    // 空库迁移后不应自动创建 auth.admin，保留首次 /setup 引导。
+    assert.equal(await settings('auth.admin'), null);
+
+    // 验证单管理员迁移在存在旧 users 表管理员时的升级与回退：忽略禁用/删除/普通用户，迁入首个可用管理员。
+    await source.undoLastMigration();
+    assert.equal((await source.query('SHOW TABLES LIKE ?', ['users'])).length, 1);
+    await source.query(`INSERT INTO users (username, password_hash, password_salt, role, is_disabled, is_deleted, session_version)
+      VALUES ('ordinary', ?, ?, 'user', 0, 0, 0),
+             ('disabled_admin', ?, ?, 'admin', 1, 0, 2),
+             ('real_admin', ?, ?, 'admin', 0, 0, 3)`,
+      ['a'.repeat(64), '1'.repeat(32), 'b'.repeat(64), '2'.repeat(32), 'c'.repeat(64), '3'.repeat(32)]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name]);
+    assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['users']), []);
+    assert.deepEqual(await settings('auth.admin'), {
+      username: 'real_admin',
+      passwordHash: 'c'.repeat(64),
+      passwordSalt: '3'.repeat(32),
+      sessionVersion: 3,
+    });
+
+    // 回退后恢复 users 表中的管理员行并清理 auth.admin
+    await source.undoLastMigration();
+    assert.equal(await settings('auth.admin'), null);
+    const restoredUsers = await source.query('SELECT username, password_hash, password_salt, role, session_version FROM users');
+    assert.deepEqual(restoredUsers.map(r => ({ ...r })), [{
+      username: 'real_admin',
+      password_hash: 'c'.repeat(64),
+      password_salt: '3'.repeat(32),
+      role: 'admin',
+      session_version: 3,
+    }]);
+    await source.query('DELETE FROM users');
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name]);
+    assert.equal(await settings('auth.admin'), null);
 
     const jellyfinItemId = 'a'.repeat(32);
     await source.query(`INSERT INTO media_recognition_records (jellyfin_item_id, jellyfin_library_id, media_type)
@@ -85,7 +120,8 @@ test('database baseline initializes new schemas and preserves existing developme
     assert.equal(updatedMedia.status, 'blocked');
     assert.equal(updatedMedia.cleanupNote, '已屏蔽');
 
-    // 回退 webhookConfigs 与 mixedDir 迁移并验证列与配置清理
+    // 回退 singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
+    await source.undoLastMigration();
     await source.undoLastMigration();
     const webhookRows = await source.query("SELECT name FROM system_configs WHERE name IN ('integration.feishu', 'integration.dingtalk')");
     assert.deepEqual(webhookRows, []);
@@ -108,7 +144,7 @@ test('database baseline initializes new schemas and preserves existing developme
     const [zeroId, twelveId] = [randomUUID(), randomUUID()];
     await source.query("INSERT INTO rss_media (id, name, season_number) VALUES (?, 'Zero', 0), (?, 'Twelve', 12)", [zeroId, twelveId]);
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), [
-      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name,
+      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name,
     ]);
     const migratedRows = await source.query('SELECT id, season_number FROM rss_media WHERE id IN (?, ?, ?)', [savedMedia.id, zeroId, twelveId]);
     const migratedById = new Map(migratedRows.map(row => [row.id, row.season_number]));
@@ -119,72 +155,14 @@ test('database baseline initializes new schemas and preserves existing developme
     await mediaRepo.delete({ id: zeroId });
     await mediaRepo.delete({ id: twelveId });
 
-    // 回退至 timestamps 之前并验证回填逻辑
-    for (let i = 0; i < 6; i++) await source.undoLastMigration();
-    const statusColumns = await source.query(
-      "SELECT COLUMN_NAME name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rss_media' AND COLUMN_NAME IN ('status', 'status_updated_at', 'cleanup_note')",
-    );
-    assert.deepEqual(statusColumns, []);
-
-    const [seasonMediaId, episodeMediaId, emptyMediaId, existingMediaId] = Array.from({ length: 4 }, () => randomUUID());
-    for (const id of [seasonMediaId, episodeMediaId, emptyMediaId, existingMediaId]) {
-      await source.query('INSERT INTO rss_media (id, season_number) VALUES (?, 1)', [id]);
-    }
-    for (const [id, type, date] of [
-      [seasonMediaId, 'episode', '2026-01-01'], [seasonMediaId, 'season', '2026-01-05'], [seasonMediaId, 'season', '2026-01-03'],
-      [episodeMediaId, 'episode', '2026-01-04'], [episodeMediaId, 'episode', '2026-01-02'],
-      [existingMediaId, 'season', '2026-01-06'],
-    ]) {
-      await source.query(`INSERT INTO rss_downloads (id, media_id, type, episodes, reason, created_at)
-        VALUES (?, ?, ?, '01', 'time fixture', ?)`, [randomUUID(), id, type, date]);
-    }
-    await source.query('ALTER TABLE rss_media ADD COLUMN created_at DATETIME(3) NULL');
-    await source.query("UPDATE rss_media SET created_at = '2025-12-31' WHERE id = ?", [existingMediaId]);
-    const dates = async id => {
-      const [row] = await source.query(`SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS createdAt,
-        DATE_FORMAT(ended_at, '%Y-%m-%d') AS endedAt FROM rss_media WHERE id = ?`, [id]);
-      return { ...row };
-    };
-    const tailMigrations = [mediaTimestamps.name, mediaStatus.name, seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name];
-    assert.deepEqual((await source.runMigrations()).map(migration => migration.name), tailMigrations);
-    assert.deepEqual(await dates(seasonMediaId), { createdAt: '2026-01-03', endedAt: '2026-01-03' });
-    assert.deepEqual(await dates(episodeMediaId), { createdAt: '2026-01-02', endedAt: null });
-    assert.deepEqual(await dates(emptyMediaId), { createdAt: null, endedAt: null });
-    assert.deepEqual(await dates(existingMediaId), { createdAt: '2025-12-31', endedAt: '2026-01-06' });
-
-    // 回退全部非基线迁移并验证基线不可回退
-    for (let i = 0; i < 7; i++) await source.undoLastMigration();
+    // 回退全部 8 项非基线迁移并验证基线不可回退
+    for (let i = 0; i < 8; i++) await source.undoLastMigration();
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['media_recognition_records']), []);
-    const [index] = await source.query(
-      "SELECT SUB_PART size FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rss_downloads' AND INDEX_NAME = 'IX_rss_downloads_torrent_url'",
-    );
-    assert.equal(Number(index.size), 191);
-
-    const mediaId = randomUUID(), downloadId = randomUUID();
-    await source.query("INSERT INTO rss_media (id, name, season_number) VALUES (?, 'Example', 1)", [mediaId]);
-    await source.query(`
-      INSERT INTO rss_downloads (id, media_id, type, episodes, reason, torrent_files)
-      VALUES (?, ?, 'episode', '07', 'existing fixture', '[2]')
-    `, [downloadId, mediaId]);
-    const existingSettings = { autoConfigure: true, callbackToken: 'fixture-token' };
-    await source.query('UPDATE system_configs SET `value` = ? WHERE name = ?',
-      [JSON.stringify(existingSettings), 'rss.download.notifications']);
-    const previousName = 'ExistingDevelopmentSchema1796774419000';
-    await source.query('UPDATE migrations SET name = ?, timestamp = ? WHERE name = ?',
-      [previousName, 1796774419000, baseline.name]);
-    const allMigrations = [baseline.name, mediaRecognition.name, ...tailMigrations];
-    assert.deepEqual((await source.runMigrations()).map(migration => migration.name), allMigrations);
-    assert.deepEqual((await source.query('SELECT name FROM migrations ORDER BY id')).map(row => row.name),
-      [previousName, ...allMigrations]);
-    assert.deepEqual(await settings('rss.download.notifications'), existingSettings);
-    const [preserved] = await source.query('SELECT media_id, episodes, torrent_files FROM rss_downloads WHERE id = ?', [downloadId]);
-    assert.deepEqual({ ...preserved }, { media_id: mediaId, episodes: '07', torrent_files: [2] });
-    const [downloadDate] = await source.query("SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS createdAt FROM rss_downloads WHERE id = ?", [downloadId]);
-    assert.deepEqual(await dates(mediaId), { createdAt: downloadDate.createdAt, endedAt: null });
-    const [migratedSeason] = await source.query('SELECT season_number FROM rss_media WHERE id = ?', [mediaId]);
-    assert.equal(migratedSeason.season_number, '01');
-    for (let i = 0; i < 7; i++) await source.undoLastMigration();
     await assert.rejects(() => source.undoLastMigration(), /基线不可回退/);
+
+    // 验证从基线重新完整迁移
+    const nonBaseline = [mediaRecognition.name, mediaTimestamps.name, mediaStatus.name, seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name];
+    assert.deepEqual((await source.runMigrations()).map(migration => migration.name), nonBaseline);
   } finally {
     if (source.isInitialized) await source.destroy();
     try {

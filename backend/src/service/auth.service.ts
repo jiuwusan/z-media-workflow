@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { HttpException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ApiCode } from '../model/api-response.model';
-import { User } from '../model/user.entity';
+import { SystemConfig } from '../model/system-config.entity';
+import { adminConfigName, readAdminCredentials } from '../util/auth-request';
 import type { AuthUser } from '../util/auth-request';
 import { verifyPassword } from '../util/password';
 import { DatabaseService } from './database.service';
@@ -10,53 +11,48 @@ import { SessionService } from './session.service';
 
 const dummyCredentials = { passwordHash: '0'.repeat(64), passwordSalt: '0'.repeat(32) };
 
-/** 生成 Redis 键所需的摘要，避免在 Redis 中存储浏览器会话令牌。 */
+/** 生成 Redis 键所需的摘要，避免在 Redis 中直接暴露尝试过的用户名。 */
 function digest(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
 @Injectable()
 export class AuthService {
-  /** 注入账号查询、限流和会话管理依赖。 */
+  /** 注入数据库、限流与会话管理服务。 */
   constructor(
     private readonly database: DatabaseService,
     private readonly redis: RedisService,
     private readonly sessions: SessionService,
   ) {}
 
-  /** 校验账号密码，创建新的限时会话并撤销当前浏览器提交的旧会话。 */
+  /** 校验 system_configs.auth.admin 凭据，签发限时会话并撤销当前浏览器提交的旧会话。 */
   async login(username: string, password: string, previousToken?: string) {
-    const users = await this.database.getRepository(User);
-    const user = await users.findOne({
-      where: { username },
-      select: {
-        id: true, username: true, role: true, isDisabled: true, isDeleted: true,
-        passwordHash: true, passwordSalt: true, sessionVersion: true,
-      },
-    });
-    // 查到账号后按账号 ID 限流，避免通过修改用户名大小写绕过。
-    const account = user ? `id:${user.id}` : `name:${digest(username.toLowerCase())}`;
-    const rateKey = `auth:login:${account}`;
+    const configs = await this.database.getRepository(SystemConfig);
+    const row = await configs.findOneBy({ name: adminConfigName });
+    const admin = readAdminCredentials(row?.value);
+    const matchedName = admin !== null && admin.username.toLowerCase() === username.toLowerCase();
+    // 命中管理员用户名（忽略大小写）时统一归入管理员限流桶，避免通过变换大小写绕过。
+    const rateKey = matchedName ? 'auth:login:admin' : `auth:login:name:${digest(username.toLowerCase())}`;
     await this.recordAttempt(rateKey);
 
-    // 不存在的账号也执行密码派生，使两种失败的处理流程一致。
-    const valid = await verifyPassword(password, user ?? dummyCredentials);
-    if (!user || !valid || user.isDisabled || user.isDeleted) {
+    // 未初始化或用户名不匹配时仍执行密码派生，保持失败耗时一致。
+    const valid = await verifyPassword(password, admin ?? dummyCredentials);
+    if (!admin || admin.username !== username || !valid) {
       throw new UnauthorizedException({ code: ApiCode.InvalidCredentials, message: '账号或密码错误' });
     }
 
     return this.database.transaction(async manager => {
-      // 密码验证后重新锁定并核对账号版本，避免与禁用、启用或删除并发时签发旧会话。
-      const current = await manager.getRepository(User).findOne({
-        where: { id: user.id, sessionVersion: user.sessionVersion, isDisabled: false, isDeleted: false },
-        select: { id: true, username: true, role: true },
+      // 密码校验后加行锁复核凭据版本，避免与凭据更新并发时签发旧版本会话。
+      const locked = await manager.getRepository(SystemConfig).findOne({
+        where: { name: adminConfigName },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!current) {
+      const current = readAdminCredentials(locked?.value);
+      if (!current || current.username !== admin.username || current.sessionVersion !== admin.sessionVersion) {
         throw new UnauthorizedException({ code: ApiCode.InvalidCredentials, message: '账号或密码错误' });
       }
-      const identity: AuthUser = { id: current.id, username: current.username, role: current.role };
-      const token = await this.sessions.issue(identity, user.sessionVersion, rateKey, previousToken);
+      const identity: AuthUser = { username: current.username };
+      const token = await this.sessions.issue(identity, current.sessionVersion, rateKey, previousToken);
       return { user: identity, token };
     });
   }
@@ -66,7 +62,7 @@ export class AuthService {
     await this.sessions.revokeToken(token);
   }
 
-  /** 限制账号在 15 分钟内的登录尝试次数。 */
+  /** 限制 15 分钟内的登录尝试次数。 */
   private async recordAttempt(key: string): Promise<void> {
     if (await this.redis.incrementWithExpiry(key, 900) > 10) {
       throw new HttpException('尝试次数过多，请稍后再试', HttpStatus.TOO_MANY_REQUESTS);

@@ -1,22 +1,42 @@
 import { ConflictException, Injectable } from '@nestjs/common';
-import { UserRole } from '../model/user.entity';
-import { UserService } from './user.service';
+import { QueryFailedError } from 'typeorm';
+import { SystemConfig } from '../model/system-config.entity';
+import { adminConfigName, readAdminCredentials } from '../util/auth-request';
+import { hashPassword } from '../util/password';
+import { DatabaseService } from './database.service';
 
 @Injectable()
 export class SetupService {
-  /** 注入负责查询和创建账号的用户服务。 */
-  constructor(private readonly users: UserService) {}
+  /** 注入数据库服务，以 system_configs.auth.admin 作为唯一初始化依据。 */
+  constructor(private readonly database: DatabaseService) {}
 
-  /** 用户表已有任何记录即视为已初始化，禁用和软删除的记录也计入。 */
+  /** 判断 system_configs 中是否已保存有效的单管理员凭据。 */
   async status() {
-    const initialized = await this.users.hasUsers();
-    return { initialized };
+    const configs = await this.database.getRepository(SystemConfig);
+    const row = await configs.findOneBy({ name: adminConfigName });
+    return { initialized: readAdminCredentials(row?.value) !== null };
   }
 
-  /** 在用户表为空时创建管理员，并发通过空表检查的请求可各自创建。 */
+  /** 在未初始化时原子写入唯一管理员凭据；利用主键唯一约束防止并发重复初始化。 */
   async createAdmin(username: string, password: string) {
-    if (await this.users.hasUsers()) throw new ConflictException('系统已完成初始化');
-    await this.users.create(username, password, UserRole.Admin);
+    const configs = await this.database.getRepository(SystemConfig);
+    const existing = await configs.findOneBy({ name: adminConfigName });
+    if (readAdminCredentials(existing?.value) !== null) {
+      throw new ConflictException('系统已完成初始化');
+    }
+
+    const credentials = await hashPassword(password);
+    try {
+      await configs.insert({
+        name: adminConfigName,
+        value: { username, ...credentials, sessionVersion: 0 },
+      });
+    } catch (error) {
+      if (error instanceof QueryFailedError && (error.driverError as { code?: string }).code === 'ER_DUP_ENTRY') {
+        throw new ConflictException('系统已完成初始化');
+      }
+      throw error;
+    }
 
     return { initialized: true };
   }

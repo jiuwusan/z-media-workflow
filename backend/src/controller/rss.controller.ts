@@ -1,5 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Patch, Post, UseGuards } from '@nestjs/common';
-import { AdminGuard } from '../middleware/admin.guard';
+import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Patch, Post } from '@nestjs/common';
 import { RssService } from '../service/rss.service';
 import { requireJson } from '../util/http';
 
@@ -21,7 +20,6 @@ function readFeedUrl(value: unknown): string {
 }
 
 @Controller('rss')
-@UseGuards(AdminGuard)
 export class RssController {
   /** 注入 qBittorrent RSS 读取服务。 */
   constructor(private readonly rss: RssService) {}

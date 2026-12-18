@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录鉴权需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17263a;
+      --muted: #52647a;
+      --line: #d9e2ec;
+      --accent: #124d74;
+      --tint: #eef5f9;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fa;
+      font: 16px/1.72 system-ui, "Microsoft YaHei", sans-serif;
+    }
+    .document { max-width: 980px; margin: 28px auto; background: var(--paper); }
+    header { padding: 34px 48px 30px; background: var(--tint); border-top: 6px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .9rem; }
+    h1 { margin: .48rem 0 .52rem; font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.23; }
+    nav { display: flex; flex-wrap: wrap; gap: .35rem 1.15rem; padding: 16px 48px; border-bottom: 1px solid var(--line); }
+    nav a { color: var(--accent); text-underline-offset: .22em; }
+    main { padding: 0 48px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.36rem; margin: 0 0 .6rem; }
+    p, ul, ol { margin: .55rem 0 .9rem; }
+    ul, ol { padding-inline-start: 1.55rem; }
+    li + li { margin-top: .34rem; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .94rem; }
+    caption { text-align: left; color: var(--muted); margin-bottom: .35rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .55rem .7rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--tint); }
+    tbody th { font-weight: 620; }
+    code { color: var(--accent); font-size: .93em; }
+    .rule { margin: 1rem 0; padding: .6rem .9rem; background: var(--tint); border-left: 3px solid var(--accent); }
+    @media (max-width: 620px) {
+      .document { margin: 0; }
+      header, nav, main { padding-inline: 18px; }
+      header { padding-block: 22px; }
+      th, td { padding: .4rem .5rem; }
+    }
+    @media print {
+      @page { margin: 14mm; }
+      body, .document { background: white; margin: 0; }
+      header, nav, main { padding-inline: 0; }
+      header { padding-block: 12px; }
+      nav { display: none; }
+      h2 { break-after: avoid; }
+      tr { break-inside: avoid; }
+      thead { display: table-header-group; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-18</p>
+      <h1>登录鉴权（单管理员模式）</h1>
+      <p>系统采用单管理员模式，不再维护多用户表与用户管理页面。唯一管理员凭据保存在 <code>system_configs</code> 表的 <code>auth.admin</code> 键中，前端沿用同源 <code>/api</code> 转发，由 NestJS 后端完成初始化、登录、退出与会话校验。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#bootstrap">首次运行</a>
+      <a href="#storage">管理员数据存储</a>
+      <a href="#session">登录鉴权</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="bootstrap">
+        <h2>首次运行</h2>
+        <ol>
+          <li>系统尚未初始化（<code>system_configs</code> 中不存在 <code>auth.admin</code> 配置）时，访问应用自动进入 <code>/setup</code> 首次引导页。</li>
+          <li>填写用户名（1–64 个字符）和初始密码（8–128 个字符，至少包含一个英文字母和一个数字，符号可选）后提交，由后端原子写入 <code>system_configs.auth.admin</code>。</li>
+          <li>创建成功后跳转至 <code>/login</code> 登录页。已存在 <code>auth.admin</code> 后关闭初始化入口，并发或重复提交统一返回业务码 <code>1409</code>。</li>
+        </ol>
+        <p class="rule"><strong>升级迁移兼容：</strong> 从多用户版本升级时，数据库迁移自动将原 <code>users</code> 表中首个可用管理员的凭据转存到 <code>system_configs.auth.admin</code> 并删除 <code>users</code> 表，原密码保持有效且无需重新初始化。</p>
+      </section>
+
+      <section id="storage">
+        <h2>管理员数据存储</h2>
+        <p>单管理员凭据以 JSON 形式保存在 <code>system_configs</code> 表的 <code>name = 'auth.admin'</code> 记录中，该键不在系统配置管理接口（<code>/api/system-config</code>）暴露。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">字段</th><th scope="col">规则</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>username</code></th><td>唯一管理员登录名，长度 1–64 个字符，去除首尾空白。</td></tr>
+              <tr><th scope="row"><code>passwordHash</code></th><td>由密码和随机盐派生的 64 位十六进制 <code>scrypt</code> 哈希，不向任何接口明文返回。</td></tr>
+              <tr><th scope="row"><code>passwordSalt</code></th><td>32 位十六进制随机盐，与密码哈希一起保存，仅用于后端登录校验。</td></tr>
+              <tr><th scope="row"><code>sessionVersion</code></th><td>非负整数会话版本号，默认 <code>0</code>；凭据变更时递增即可立即使旧会话失效。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="session">
+        <h2>登录、退出和接口鉴权</h2>
+        <ul>
+          <li>登录页提交用户名与密码。登录校验直接读取 MariaDB 中的 <code>auth.admin</code> 并使用常量时间比对，15 分钟内连续失败超过 10 次返回 <code>1429</code>。账号或密码错误返回业务码 <code>2401</code>。</li>
+          <li>校验通过后在 Redis 建立 8 小时限时会话，浏览器通过 HttpOnly、SameSite=Strict 的 Cookie <code>z_media_workflow_session</code> 携带令牌。默认部署设置 <code>AUTH_COOKIE_SECURE=false</code>，支持通过局域网 HTTP 访问。</li>
+          <li>退出后注销当前 Redis 会话并清除浏览器 Cookie，返回登录页。</li>
+          <li>所有受保护接口统一由全局 <code>AuthGuard</code> 仅查 Redis 核对会话与 <code>sessionVersion</code>，不再区分多角色。未登录或会话失效返回 <code>1401</code> 并由前端跳转登录；非 <code>GET</code>/<code>HEAD</code>/<code>OPTIONS</code> 写请求须携带 <code>X-Media-Workflow-Request: 1</code>，缺少时返回 <code>1403</code>。</li>
+          <li><code>/api/auth/me</code> 返回当前管理员公开信息 <code>{ username }</code>。</li>
+          <li>登录、初始化检查、健康检查及 qBittorrent 回调探测/接收接口按各自规则放行；其余业务接口均需已登录会话。</li>
+        </ul>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">空库首次启动</th><td>自动跳转 <code>/setup</code>，创建管理员写入 <code>system_configs.auth.admin</code> 后进入 <code>/login</code>。</td></tr>
+              <tr><th scope="row">重复或并发初始化</th><td>已有 <code>auth.admin</code> 后 <code>/setup</code> 关闭，重复调用 <code>POST /api/setup/admin</code> 返回业务码 <code>1409</code>。</td></tr>
+              <tr><th scope="row">旧库平滑迁移</th><td>已有 <code>users</code> 管理员的库执行迁移后，原账号密码转入 <code>auth.admin</code>、<code>users</code> 表删除，原凭据可直接登录。</td></tr>
+              <tr><th scope="row">登录、鉴权与退出</th><td>正确凭据登录并设置 <code>z_media_workflow_session</code>；错误凭据返回 <code>2401</code>；未登录或退出后访问业务接口返回 <code>1401</code>；缺少 <code>X-Media-Workflow-Request: 1</code> 的写请求返回 <code>1403</code>。</td></tr>
+              <tr><th scope="row">多用户入口移除</th><td>侧栏无「用户管理」，访问 <code>/admin/users</code> 返回 404，<code>/api/users</code> 返回 <code>1404</code>，<code>/api/system-config</code> 不泄露 <code>auth.admin</code>。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

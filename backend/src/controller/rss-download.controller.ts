@@ -1,5 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Param, ParseUUIDPipe, Patch, Post, Put, UseGuards } from '@nestjs/common';
-import { AdminGuard } from '../middleware/admin.guard';
+import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
 import { RssDownloadMatchService } from '../service/rss-download-match.service';
 import { RssDownloadPreferencesService } from '../service/rss-download-preferences.service';
 import { RssDownloadQueueService } from '../service/rss-download-queue.service';
@@ -9,7 +8,6 @@ import { RssNotificationService } from '../service/rss-notification.service';
 import { requireJson } from '../util/http';
 
 @Controller('rss/download')
-@UseGuards(AdminGuard)
 export class RssDownloadController {
   /** 注入全局偏好、匹配预览和队列服务。 */
   constructor(

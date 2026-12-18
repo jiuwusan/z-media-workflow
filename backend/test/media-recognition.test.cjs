@@ -9,7 +9,6 @@ const { createConnection } = require('mysql2/promise');
 const { DataSource } = require('typeorm');
 const { MediaRecognitionController } = require('../src/controller/media-recognition.controller');
 const { databaseOptions } = require('../src/database/database-options');
-const { AdminGuard } = require('../src/middleware/admin.guard');
 const { ApiExceptionFilter } = require('../src/middleware/api-exception.filter');
 const { ApiHttpAdapter } = require('../src/middleware/api-http.adapter');
 const { ApiResponseInterceptor } = require('../src/middleware/api-response.interceptor');
@@ -31,7 +30,6 @@ const { completionDueKey, completionHistoryKey, completionJobsKey, manualDueKey,
 const movieLibraryId = 'a'.repeat(32);
 const seriesLibraryId = 'b'.repeat(32);
 const adminToken = 'a'.repeat(43);
-const userToken = 'u'.repeat(43);
 const id = number => number.toString(16).padStart(32, '0');
 const boundary = '2026-12-11T14:20:00.1230001Z';
 const movieCollection = 'A.Chinese.Ghost.Story.1-3.1987-1991';
@@ -359,11 +357,11 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
 
   class TestModule {}
   Module({ controllers: [MediaRecognitionController], providers: [
-    MediaRecognitionService, MediaRecognitionMatcherService, DeepSeekService, JellyfinService, SystemConfigService, AdminGuard,
+    MediaRecognitionService, MediaRecognitionMatcherService, DeepSeekService, JellyfinService, SystemConfigService,
     { provide: MediaRecognitionCompletionService, useValue: { recent: async () => ({ items: [] }) } },
     { provide: DatabaseService, useValue: new DatabaseService(dataSource) },
     { provide: RedisService, useValue: redis },
-    { provide: SessionService, useValue: { findUser: async token => token === adminToken ? { role: 'admin' } : { role: 'user' } } },
+    { provide: SessionService, useValue: { findUser: async token => token === adminToken ? { username: 'admin' } : null } },
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
     { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
@@ -404,8 +402,8 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
   }
 
   assert.equal((await api('libraries', 'GET', null)).code, 1401);
-  assert.equal((await api('completions', 'GET', userToken)).code, 1403);
-  assert.equal((await api(path, 'POST', userToken)).code, 1403);
+  assert.equal((await api('completions', 'GET', null)).code, 1401);
+  assert.equal((await api(path, 'POST', null)).code, 1401);
   assert.equal((await api('libraries/not-a-guid/check', 'POST')).code, 1400);
   assert.deepEqual((await api('libraries')).data.items.map(x => x.mediaType), ['movie', 'series']);
   assert.deepEqual((await api('settings')).data, { refreshWaitSeconds: 30 });
@@ -653,7 +651,7 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
 
   const identifyPath = number => `libraries/${movieLibraryId}/records/${id(number)}/identify`;
   const path63 = identifyPath(63);
-  assert.equal((await api(path63, 'GET', userToken)).code, 1403);
+  assert.equal((await api(path63, 'GET', null)).code, 1401);
   const fields = await api(path63);
   assert.equal(fields.code, 200);
   assert.deepEqual(fields.data, { name: '远山', nameEn: 'Distant Hills', year: 2024 });

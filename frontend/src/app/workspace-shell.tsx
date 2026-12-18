@@ -1,6 +1,6 @@
 'use client';
 
-import { DownloadOutlined, HomeOutlined, LogoutOutlined, MenuOutlined, SettingOutlined, TeamOutlined, UserOutlined, VideoCameraOutlined, WifiOutlined } from '@ant-design/icons';
+import { DownloadOutlined, HomeOutlined, LogoutOutlined, MenuOutlined, SettingOutlined, UserOutlined, VideoCameraOutlined, WifiOutlined } from '@ant-design/icons';
 import { Alert, Button, Drawer, Spin, Tag } from 'antd';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -11,54 +11,49 @@ import { useSetupStatus } from './setup/setup-status';
 import { SiteHeader } from './site-header';
 import styles from './workspace-shell.module.css';
 
-type SignedInUser = { id: number; username: string; role: 'admin' | 'user' };
+type SignedInUser = { username: string };
 
 const menuGroups = [
   {
     label: '概览',
     items: [
-      { href: '/', label: '首页', icon: HomeOutlined, access: 'all' },
+      { href: '/', label: '首页', icon: HomeOutlined },
     ],
   },
   {
     label: '媒体与订阅',
     items: [
-      { href: '/admin/rss', label: 'RSS 管理', icon: WifiOutlined, access: 'admin' },
-      { href: '/admin/rss-download', label: 'RSS 下载', icon: DownloadOutlined, access: 'admin' },
-      { href: '/admin/media-recognition', label: '媒体识别', icon: VideoCameraOutlined, access: 'admin' },
+      { href: '/admin/rss', label: 'RSS 管理', icon: WifiOutlined },
+      { href: '/admin/rss-download', label: 'RSS 下载', icon: DownloadOutlined },
+      { href: '/admin/media-recognition', label: '媒体识别', icon: VideoCameraOutlined },
     ],
   },
   {
     label: '系统管理',
     items: [
-      { href: '/admin/system-config', label: '系统配置', icon: SettingOutlined, access: 'admin' },
-      { href: '/admin/users', label: '用户管理', icon: TeamOutlined, access: 'admin' },
+      { href: '/admin/system-config', label: '系统配置', icon: SettingOutlined },
     ],
   },
 ] as const;
 
-/** 在桌面侧栏和手机抽屉显示相同的角色菜单。 */
-function WorkspaceMenu({ role, onNavigate }: { role: SignedInUser['role']; onNavigate?: () => void }) {
+/** 在桌面侧栏和手机抽屉显示统一的工作区菜单。 */
+function WorkspaceMenu({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   return (
     <nav className={styles.menu} aria-label="主菜单">
-      {menuGroups.map(group => {
-        const visibleItems = group.items.filter(item => item.access === 'all' || role === 'admin');
-        if (!visibleItems.length) return null;
-        return (
-          <div key={group.label} className={styles.menuGroup}>
-            {role === 'admin' && <p className={styles.menuGroupLabel}>{group.label}</p>}
-            {visibleItems.map(({ href, label, icon: Icon }) => {
-              const current = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`));
-              return (
-                <Link key={href} href={href} aria-current={current ? 'page' : undefined} onNavigate={onNavigate}>
-                  <Icon aria-hidden="true" /><span>{label}</span>
-                </Link>
-              );
-            })}
-          </div>
-        );
-      })}
+      {menuGroups.map(group => (
+        <div key={group.label} className={styles.menuGroup}>
+          <p className={styles.menuGroupLabel}>{group.label}</p>
+          {group.items.map(({ href, label, icon: Icon }) => {
+            const current = pathname === href || (href !== '/' && pathname.startsWith(`${href}/`));
+            return (
+              <Link key={href} href={href} aria-current={current ? 'page' : undefined} onNavigate={onNavigate}>
+                <Icon aria-hidden="true" /><span>{label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      ))}
     </nav>
   );
 }
@@ -152,8 +147,8 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       <div className={styles.accountBadge}>
         <UserOutlined aria-hidden="true" />
         <span className={styles.accountName}>{user.username}</span>
-        <Tag color={user.role === 'admin' ? 'blue' : 'default'} bordered={false} className={styles.roleTag}>
-          {user.role === 'admin' ? '管理员' : '普通用户'}
+        <Tag color="blue" variant="filled" className={styles.roleTag}>
+          管理员
         </Tag>
       </div>
       <Button
@@ -183,7 +178,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         actions={<div className={styles.desktopAccount}>{account}</div>}
       />
       <div className={styles.body}>
-        <aside className={styles.sidebar}><WorkspaceMenu role={user.role} /></aside>
+        <aside className={styles.sidebar}><WorkspaceMenu /></aside>
         <div className={styles.content}>
           {error && <Alert className={styles.notice} type="error" title={error} />}
           {children}
@@ -198,7 +193,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
         focusable={{ focusTriggerAfterClose: true, trap: true }}
         footer={<div className={styles.mobileAccount}>{account}</div>}
       >
-        <WorkspaceMenu role={user.role} onNavigate={() => setMenuOpen(false)} />
+        <WorkspaceMenu onNavigate={() => setMenuOpen(false)} />
         {error && <Alert className={styles.mobileNotice} type="error" title={error} />}
       </Drawer>
     </div>
