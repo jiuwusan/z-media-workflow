@@ -171,6 +171,7 @@
         <p>为桌面浏览器标签页、书签栏、导航栏品牌徽标以及 iOS / Android 移动端主屏幕提供统一的品牌视觉与原生级启动体验。所有图标与 Manifest 均为公开静态资源，未登录（<code>/login</code>、<code>/setup</code>）与已登录页面均可正常访问。</p>
         <h3>1. 品牌图标视觉与资产清单</h3>
         <p>图标以靛蓝到海青多段渐变圆角矩形为底（<code>#1e3a8a → #0284c7 → #06b6d4</code>，辅以青色高光），主体由一笔连体的波浪形「MW」（Media Workflow）徽标与背景流光波形曲线融合构成，兼具媒体波形与自动化工作流连线意象，在 <code>16×16</code> 浏览器标签页与 <code>180×180</code> / <code>512×512</code> 手机主屏幕均保持高辨识度。左上角导航栏 <code>Brand</code> 徽标同步替换为同一矢量图标。</p>
+        <p>全站界面采用基于图标三段色派生的<strong>「晴空流光浅色」</strong>主题：顶栏上沿设 <code>3px</code> 靛蓝至海青品牌渐变光带，主画布以 <code>#f3f8fd</code> 叠加极淡青蓝微光，内容卡片采用冷青细边（<code>#d6e7f5</code>）玻璃白卡，侧栏与手机抽屉的当前路由采用品牌蓝青淡渐变与左侧 <code>3px</code> 竖条高亮，主按钮与页签下划线采用品牌海蓝至明青渐变。</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th scope="col">路径</th><th scope="col">尺寸与规格</th><th scope="col">用途</th></tr></thead>
@@ -180,7 +181,7 @@
               <tr><th scope="row"><code>/apple-touch-icon.png</code></th><td><code>180×180</code> 不透明全铺渐变底</td><td>iOS / iPadOS Safari 添加到主屏幕（避免系统圆角裁切出现黑边）</td></tr>
               <tr><th scope="row"><code>/icon-192.png</code>、<code>/icon-512.png</code></th><td><code>192×192</code>、<code>512×512</code>（<code>purpose: any</code>）</td><td>Android / 桌面 PWA 标准安装图标与启动画面</td></tr>
               <tr><th scope="row"><code>/icon-maskable-512.png</code></th><td><code>512×512</code> 留白安全区（<code>purpose: maskable</code>）</td><td>Android 自适应圆形/方圆形图标裁切不截断主体</td></tr>
-              <tr><th scope="row"><code>/manifest.webmanifest</code></th><td>Web App Manifest（<code>display: standalone</code>）</td><td>声明名称 <code>Z Media Workflow</code>、简称 <code>Z Media</code>、主题色 <code>#ffffff</code>（与白色顶栏衔接）与启动背景色 <code>#f4f7fb</code></td></tr>
+              <tr><th scope="row"><code>/manifest.webmanifest</code></th><td>Web App Manifest（<code>display: standalone</code>）</td><td>声明名称 <code>Z Media Workflow</code>、简称 <code>Z Media</code>、主题色 <code>#ffffff</code>（与白色顶栏衔接）与启动背景色 <code>#f3f8fd</code></td></tr>
             </tbody>
           </table>
         </div>

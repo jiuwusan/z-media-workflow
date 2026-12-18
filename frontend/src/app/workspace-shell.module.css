@@ -12,17 +12,17 @@
 .body {
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
-  min-height: calc(100dvh - 61px);
+  min-height: calc(100dvh - 64px);
 }
 
 .sidebar {
   position: sticky;
-  top: 61px;
-  height: calc(100dvh - 61px);
+  top: 64px;
+  height: calc(100dvh - 64px);
   overflow-y: auto;
   padding: 20px 14px;
   border-right: 1px solid var(--line);
-  background: var(--surface);
+  background: linear-gradient(180deg, #fff 0%, #f6fbff 100%);
 }
 
 .content {
@@ -63,14 +63,15 @@
 }
 
 .menu a:hover {
-  background: var(--surface-subtle);
+  background: rgb(2 132 199 / 6%);
   color: var(--ink);
 }
 
 .menu a[aria-current="page"] {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: linear-gradient(90deg, rgb(2 132 199 / 13%) 0%, rgb(6 182 212 / 9%) 100%);
+  color: var(--accent-hover);
   font-weight: 650;
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .account {
@@ -91,9 +92,9 @@
   align-items: center;
   gap: 7px;
   padding: 4px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-card);
   border-radius: 999px;
-  background: var(--surface-subtle);
+  background: #f0f9ff;
   color: var(--ink);
   font-size: 13px;
 }
