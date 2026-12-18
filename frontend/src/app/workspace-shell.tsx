@@ -148,7 +148,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       <div className={styles.accountBadge}>
         <UserOutlined aria-hidden="true" />
         <span className={styles.accountName}>{user.username}</span>
-        <Tag color="blue" variant="filled" className={styles.roleTag}>
+        <Tag color="processing" variant="filled" className={styles.roleTag}>
           管理员
         </Tag>
       </div>

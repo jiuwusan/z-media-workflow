@@ -415,7 +415,7 @@ export default function RssDownloadPage() {
           <div className={styles.headingTags}>
             <Tag color={settings.enabled ? 'green' : undefined}>{settings.enabled ? '自动下载已开启' : '自动下载已关闭'}</Tag>
             {settings.retentionCleanupEnabled && (
-              <Tag color="blue">完结保留 {settings.retentionDays ?? 60} 天 · 每日 {settings.retentionCheckTime ?? '03:00'} 清理</Tag>
+              <Tag color="processing">完结保留 {settings.retentionDays ?? 60} 天 · 每日 {settings.retentionCheckTime ?? '03:00'} 清理</Tag>
             )}
           </div>
         )}
@@ -572,7 +572,7 @@ export default function RssDownloadPage() {
         {files?.error ? <Alert type="error" showIcon title={files.error} />
           : files?.items ? <List dataSource={files.items} rowKey="index" locale={{emptyText:'暂无可核对的文件'}}
             renderItem={file => <List.Item><div className={styles.file}><span>{file.name}</span>
-              <Tag color={file.priority > 0 ? 'blue' : undefined}>{file.priority > 0 ? '选中' : '跳过'}</Tag></div></List.Item>} />
+              <Tag color={file.priority > 0 ? 'processing' : undefined}>{file.priority > 0 ? '选中' : '跳过'}</Tag></div></List.Item>} />
             : <Spin />}
       </Modal>
       <Modal open={inspectOpen} title="识别 RSS 标题" okText="识别" cancelText="取消" confirmLoading={inspecting}
@@ -790,7 +790,7 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
         return <List.Item><Collapse size="small" className={styles.entry} items={[{
           key:record.id,
           label:<span className={styles.entryTitle}>{record.displayName ?? record.rssName ?? '手动添加'}
-            <Tag color={isSeason ? 'blue' : undefined}>{isSeason ? '全集' : '分集'}</Tag>
+            <Tag color={isSeason ? 'processing' : undefined}>{isSeason ? '全集' : '分集'}</Tag>
             {record.replacement?.status !== 'removed' && <Tag>{downloadStatus[status]}</Tag>}
             {record.replacement && <Tag color={record.replacement.status === 'verified' ? 'green' : undefined}>{replacementStatus[record.replacement.status]}</Tag>}</span>,
           extra:record.createdAt ? <time className={styles.recordTime} dateTime={record.createdAt}>{downloadTime(record.createdAt)}</time> : undefined,

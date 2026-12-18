@@ -64,7 +64,7 @@ export function RssMediaParameters({ options, edits, saving, onEdit, onSave, onI
                 <div className={styles.parameterGroupHeader} data-empty={entries.length === 0}>
                   <h3>{label}</h3>
                   {entries.length > 0 ? (
-                    <Tag bordered={false} color={enabledCount > 0 ? 'blue' : 'default'}>
+                    <Tag bordered={false} color={enabledCount > 0 ? 'processing' : 'default'}>
                       已启用 {enabledCount} / {entries.length}
                     </Tag>
                   ) : (
