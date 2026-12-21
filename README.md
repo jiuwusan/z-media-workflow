@@ -26,7 +26,7 @@
 
 空库迁移完成后，打开首页会进入首次运行引导。填写用户名和密码即可创建唯一管理员，凭据以 `auth.admin` 键保存于 `system_configs` 表中（不在系统配置接口暴露）。新密码须为 8–128 个字符，至少包含一个英文字母和一个数字，符号可选。已保存 `auth.admin` 后关闭引导。
 
-创建管理员后进入登录页。登录会话存于 Redis，浏览器通过 HttpOnly Cookie `z_media_workflow_session` 保持登录，单次会话有效期为 8 小时。会话 Cookie 使用 SameSite=Strict。`compose.env` 默认设置 `AUTH_COOKIE_SECURE=false`，支持通过 HTTP 和主机 IP 登录。仅通过 HTTPS 访问时可设为 `true`。未设置该变量时，后端在生产模式下启用 Secure 属性。
+创建管理员后进入登录页。登录会话存于 Redis，浏览器通过 HttpOnly、SameSite=Strict 的 Cookie `z_media_workflow_session` 保持登录。会话有效期为 30 天，剩余不超过 7 天时，受保护接口会签发有效期为 30 天的新令牌并立即作废旧令牌。退出直接撤销当前会话。并发携带刚被替换的旧令牌会收到 `1410`，前端等待新 Cookie 后会短暂重试。`compose.env` 默认设置 `AUTH_COOKIE_SECURE=false`，支持通过 HTTP 和主机 IP 登录。仅通过 HTTPS 访问时可设为 `true`。未设置该变量时，后端在生产模式下启用 Secure 属性。
 
 登录通过 MariaDB 校验 `system_configs.auth.admin` 凭据。常规请求的会话鉴权仅查 Redis，用于核对会话与版本。Redis 会话服务不可用时返回业务码 `1503`。
 
@@ -64,6 +64,7 @@
 | `1403` | 无权执行该操作 |
 | `1404` | 接口或资源不存在 |
 | `1409` | 操作冲突 |
+| `1410` | 会话令牌刚被换发，请携带新 Cookie 重试 |
 | `1415` | 请求内容类型不受支持 |
 | `1429` | 请求次数过多 |
 | `1500` | 服务器内部错误 |

@@ -21,6 +21,7 @@ function createMemoryRedis() {
       return next;
     },
     evaluate: async (script, keys, args = []) => {
+      if (script.includes("return redis.call('DEL', KEYS[1])")) return Number(store.delete(keys[0]));
       if (script.includes("redis.call('SET', KEYS[2], ARGV[2])")) {
         const [sessionKey, accountKey, ...clearKeys] = keys;
         if ((store.get(accountKey) ?? '') !== args[0]) return 0;
@@ -40,7 +41,7 @@ function createMemoryRedis() {
       const account = store.get(accountKey);
       const prefix = `${match[1]}:${match[2]}:`;
       if (!account || !account.startsWith(prefix)) return false;
-      return account.slice(prefix.length);
+      return [account.slice(prefix.length), 0];
     },
   };
 }
@@ -103,22 +104,22 @@ test('AuthService and SessionService authenticate against system_configs.auth.ad
   const first = await auth.login('owner', 'OwnerPass123');
   assert.deepEqual(first.user, { username: 'owner' });
   assert.match(first.token, /^[A-Za-z0-9_-]{43}$/);
-  assert.deepEqual(await sessions.findUser(first.token), { username: 'owner' });
+  assert.deepEqual((await sessions.authenticate(first.token, false)).user, { username: 'owner' });
 
   // 携带旧令牌重新登录会撤销旧令牌并保留新令牌有效
   const second = await auth.login('owner', 'OwnerPass123', first.token);
-  assert.equal(await sessions.findUser(first.token), null);
-  assert.deepEqual(await sessions.findUser(second.token), { username: 'owner' });
+  assert.equal(await sessions.authenticate(first.token, false), null);
+  assert.deepEqual((await sessions.authenticate(second.token, false)).user, { username: 'owner' });
 
   // 退出仅撤销当前令牌
   await auth.logout(second.token);
-  assert.equal(await sessions.findUser(second.token), null);
+  assert.equal(await sessions.authenticate(second.token, false), null);
 
   // revokeAll 立即吊销所有已有会话
   const third = await auth.login('owner', 'OwnerPass123');
-  assert.deepEqual(await sessions.findUser(third.token), { username: 'owner' });
+  assert.deepEqual((await sessions.authenticate(third.token, false)).user, { username: 'owner' });
   await sessions.revokeAll();
-  assert.equal(await sessions.findUser(third.token), null);
+  assert.equal(await sessions.authenticate(third.token, false), null);
 
   // 15 分钟内失败超过 10 次触发 429 限流
   for (let i = 0; i < 10; i++) {

@@ -2,7 +2,8 @@ import type { CookieOptions, Request } from 'express';
 import { isJsonObject } from './rss-items';
 
 export const sessionCookie = 'z_media_workflow_session';
-export const sessionSeconds = 8 * 60 * 60;
+export const sessionSeconds = 30 * 24 * 60 * 60;
+export const sessionRenewalMilliseconds = 7 * 24 * 60 * 60 * 1000;
 export const adminConfigName = 'auth.admin';
 
 /** 单管理员保存在 system_configs 中的完整凭据结构。 */

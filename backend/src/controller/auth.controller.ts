@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Header, Headers, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { Public } from '../middleware/public-route';
+import { Public, SkipSessionRenewal } from '../middleware/public-route';
 import { AuthService } from '../service/auth.service';
 import { readSessionToken, sessionCookie, sessionCookieOptions, sessionSeconds } from '../util/auth-request';
 import type { AuthRequest } from '../util/auth-request';
@@ -43,6 +43,7 @@ export class AuthController {
   }
 
   /** 删除当前服务端会话并清除浏览器 Cookie。 */
+  @SkipSessionRenewal(true)
   @Post('logout')
   @Header('Cache-Control', 'no-store')
   async logout(@Req() request: AuthRequest, @Res({ passthrough: true }) response: Response) {

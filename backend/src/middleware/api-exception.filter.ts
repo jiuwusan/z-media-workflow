@@ -10,6 +10,7 @@ const businessCodes = new Map([
   [HttpStatus.FORBIDDEN, ApiCode.Forbidden],
   [HttpStatus.NOT_FOUND, ApiCode.NotFound],
   [HttpStatus.CONFLICT, ApiCode.Conflict],
+  [HttpStatus.GONE, ApiCode.SessionReplaced],
   [HttpStatus.UNSUPPORTED_MEDIA_TYPE, ApiCode.UnsupportedMediaType],
   [HttpStatus.TOO_MANY_REQUESTS, ApiCode.TooManyRequests],
   [HttpStatus.SERVICE_UNAVAILABLE, ApiCode.Unavailable],

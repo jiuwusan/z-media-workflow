@@ -92,8 +92,8 @@ before(async () => {
         notificationSettings = await change(notificationSettings);
         return notificationSettings;
       } } },
-      { provide: SessionService, useValue: { findUser: async token => {
-        if (token === adminToken) return { username: 'admin' };
+      { provide: SessionService, useValue: { authenticate: async token => {
+        if (token === adminToken) return { user: { username: 'admin' } };
         return null;
       } } },
       { provide: APP_GUARD, useClass: AuthGuard },

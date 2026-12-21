@@ -361,7 +361,7 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
     { provide: MediaRecognitionCompletionService, useValue: { recent: async () => ({ items: [] }) } },
     { provide: DatabaseService, useValue: new DatabaseService(dataSource) },
     { provide: RedisService, useValue: redis },
-    { provide: SessionService, useValue: { findUser: async token => token === adminToken ? { username: 'admin' } : null } },
+    { provide: SessionService, useValue: { authenticate: async token => token === adminToken ? { user: { username: 'admin' } } : null } },
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_FILTER, useClass: ApiExceptionFilter },
     { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },

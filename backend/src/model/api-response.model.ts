@@ -6,6 +6,7 @@ export enum ApiCode {
   Forbidden = 1403,
   NotFound = 1404,
   Conflict = 1409,
+  SessionReplaced = 1410,
   UnsupportedMediaType = 1415,
   TooManyRequests = 1429,
   InternalError = 1500,

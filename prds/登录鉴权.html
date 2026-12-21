@@ -107,7 +107,8 @@
         <h2>登录、退出和接口鉴权</h2>
         <ul>
           <li>登录页提交用户名与密码。登录校验直接读取 MariaDB 中的 <code>auth.admin</code> 并使用常量时间比对，15 分钟内连续失败超过 10 次返回 <code>1429</code>。账号或密码错误返回业务码 <code>2401</code>。</li>
-          <li>校验通过后在 Redis 建立 8 小时限时会话，浏览器通过 HttpOnly、SameSite=Strict 的 Cookie <code>z_media_workflow_session</code> 携带令牌。默认部署设置 <code>AUTH_COOKIE_SECURE=false</code>，支持通过局域网 HTTP 访问。</li>
+          <li>校验通过后在 Redis 建立 30 天会话，浏览器通过 HttpOnly、SameSite=Strict 的 Cookie <code>z_media_workflow_session</code> 携带令牌。默认部署设置 <code>AUTH_COOKIE_SECURE=false</code>，支持通过局域网 HTTP 访问。</li>
+          <li>受保护请求发现会话剩余不超过 7 天时，以新 Cookie 换发 30 天令牌并立即作废旧令牌。旧令牌的并发请求返回 <code>1410</code>，浏览器收到新 Cookie 后可重试。退出直接撤销会话。</li>
           <li>退出后注销当前 Redis 会话并清除浏览器 Cookie，返回登录页。</li>
           <li>所有受保护接口统一由全局 <code>AuthGuard</code> 仅查 Redis 核对会话与 <code>sessionVersion</code>，不再区分多角色。未登录或会话失效返回 <code>1401</code> 并由前端跳转登录；非 <code>GET</code>/<code>HEAD</code>/<code>OPTIONS</code> 写请求须携带 <code>X-Media-Workflow-Request: 1</code>，缺少时返回 <code>1403</code>。</li>
           <li><code>/api/auth/me</code> 返回当前管理员公开信息 <code>{ username }</code>。</li>
@@ -117,6 +118,7 @@
 
       <section id="acceptance">
         <h2>验收标准</h2>
+        <p>验证会话剩余超过 7 天时照常访问，恰好剩余 7 天时签发新令牌，过期后要求登录。同一旧令牌并发请求只能收到一份新 Cookie，旧令牌无法授权。</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>

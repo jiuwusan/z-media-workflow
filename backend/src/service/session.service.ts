@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { sessionSeconds } from '../util/auth-request';
+import { GoneException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { sessionRenewalMilliseconds, sessionSeconds } from '../util/auth-request';
 import type { AuthUser } from '../util/auth-request';
 import { RedisService } from './redis.service';
 
@@ -8,12 +8,21 @@ import { RedisService } from './redis.service';
 const readIdentity = `
 local session = redis.call('GET', KEYS[1])
 if not session then return false end
+if session == 'replaced' then return 2 end
 local version, generation = string.match(session, '^(%d+):(%x+)$')
 if not version then return false end
 local account = redis.call('GET', KEYS[2])
 local prefix = version .. ':' .. generation .. ':'
 if not account or string.sub(account, 1, #prefix) ~= prefix then return false end
-return string.sub(account, #prefix + 1)
+local identity = string.sub(account, #prefix + 1)
+if ARGV[1] == '' then return {identity, 0} end
+local remaining = redis.call('PTTL', KEYS[1])
+if remaining < 0 then return false end
+if remaining > tonumber(ARGV[1]) then return {identity, 0} end
+-- 校验和换发在同一脚本执行。旧键只保留短暂的冲突标记，不再用于鉴权。
+redis.call('SET', KEYS[3], session, 'EX', ARGV[2])
+redis.call('SET', KEYS[1], 'replaced', 'EX', 30)
+return {identity, 1}
 `;
 
 const issueSession = `
@@ -22,6 +31,11 @@ redis.call('SET', KEYS[2], ARGV[2])
 redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[4])
 redis.call('DEL', unpack(KEYS, 3))
 return 1
+`;
+
+const revokeSession = `
+if redis.call('GET', KEYS[1]) == 'replaced' then return 2 end
+return redis.call('DEL', KEYS[1])
 `;
 
 /** 管理 Redis 中的单管理员鉴权状态和限时会话。 */
@@ -53,10 +67,18 @@ export class SessionService {
     return token;
   }
 
-  /** 一次 Redis 调用核对会话与当前会话版本，并读取公开身份字段。 */
-  async findUser(token: string): Promise<AuthUser | null> {
-    const user = await this.redis.evaluate(readIdentity, [this.sessionKey(token), this.accountKey]);
-    return typeof user === 'string' ? JSON.parse(user) as AuthUser : null;
+  /** 核对会话及账号状态，在续期窗口内原子替换令牌。 */
+  async authenticate(token: string, allowRenewal: boolean): Promise<{ user: AuthUser; replacement?: string } | 'replaced' | null> {
+    const replacement = allowRenewal ? randomBytes(32).toString('base64url') : undefined;
+    const keys = [this.sessionKey(token), this.accountKey];
+    if (replacement) keys.push(this.sessionKey(replacement));
+    const result = await this.redis.evaluate(readIdentity, keys, [
+      replacement ? String(sessionRenewalMilliseconds) : '',
+      String(sessionSeconds),
+    ]);
+    if (result === 2) return 'replaced';
+    if (!Array.isArray(result) || typeof result[0] !== 'string') return null;
+    return { user: JSON.parse(result[0]) as AuthUser, replacement: result[1] === 1 ? replacement : undefined };
   }
 
   /** 写入不可用标记，立即撤销全部已有会话。 */
@@ -66,7 +88,9 @@ export class SessionService {
 
   /** 删除单个会话，使其无法继续使用。 */
   async revokeToken(token: string): Promise<void> {
-    await this.redis.delete(this.sessionKey(token));
+    // 若换发抢先完成，要求浏览器用新 Cookie 重试注销。
+    const result = await this.redis.evaluate(revokeSession, [this.sessionKey(token)]);
+    if (result === 2) throw new GoneException('会话已换发，请重试');
   }
 
   /** 使用令牌摘要生成业务键，避免在 Redis 保存浏览器令牌。 */
