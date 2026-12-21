@@ -81,6 +81,99 @@ test('only explicit, unambiguous later-season markers relax the series title mat
   assert.equal(matcher.matchLaterSeason('Crash II', [original, other]).candidate, null);
 });
 
+test('single-candidate fallbacks run after both regular queries and prefer an exact name over an exact year', async () => {
+  const library = { id: movieLibraryId, mediaType: 'movie' };
+  const matcher = new MediaRecognitionMatcherService({ json: async () => ({ index: null, reason: '未选中候选' }) });
+  matcher.parse = async () => ({ nameZh: '海边影院', nameEn: 'Seaside Cinema', year: 2024 });
+  const service = new MediaRecognitionService({}, {}, {}, {}, matcher);
+  service.saveTask = async () => {};
+  const candidate = (name, year, id) => ({ name, year, providerIds: { Tmdb: id }, raw: {} });
+  const yearOnly = candidate('另一家影院', 2024, '1');
+  const nameOnly = candidate('Ｓｅａｓｉｄｅ Cinema', 2023, '2');
+  const identify = (chinese, english) => service.identify(library, {
+    candidates: async (_library, _id, name) => name === '海边影院' ? chinese : english,
+  }, {}, id(21), 'Seaside.Cinema.2024');
+
+  assert.equal((await identify([yearOnly], [])).matchMethod, 'yearOnly');
+  const sameName = await identify([yearOnly], [nameOnly]);
+  assert.equal(sameName.matchMethod, 'nameOnly');
+  assert.equal(sameName.parsedName, 'Seaside Cinema');
+  assert.equal(sameName.candidate, nameOnly);
+  assert.equal((await identify([yearOnly], [candidate('Seaside Cinema', 2024, '3')])).matchMethod, 'exact');
+  assert.equal((await identify([yearOnly], [{ ...yearOnly }])).matchMethod, 'yearOnly');
+  const conflicting = await identify([yearOnly], [candidate('Other Cinema', 2024, '4')]);
+  assert.equal(conflicting.status, 'retry');
+  assert.match(conflicting.message, /不同作品/u);
+  assert.equal((await identify([yearOnly, candidate('另一条', 2023, '5')], [])).status, 'retry');
+  assert.equal((await identify([], [{ ...nameOnly, year: null }])).status, 'retry');
+  assert.equal((await identify([candidate('另一条', 2023, '5')], [])).status, 'retry');
+
+  const laterSeason = await service.identify({ ...library, mediaType: 'series' }, {
+    candidates: async () => [yearOnly],
+  }, {}, id(22), 'Seaside.Cinema.S02.2024');
+  assert.equal(laterSeason.status, 'retry');
+});
+
+test('recognized media can search and confirm a replacement, with stale results rejected before staging', async () => {
+  const oldCandidate = { name: '旧候选', year: 2023, providerIds: { Tmdb: '1' } };
+  const newCandidate = { name: '正确候选', year: 2024, providerIds: { Tmdb: '2' }, raw: {} };
+  const itemId = id(21);
+  const record = { status: 'recognized', sourceName: 'Title.2024', mediaType: 'movie', selectedCandidate: oldCandidate,
+    lastAttemptAt: new Date(1000), jellyfinLibraryId: movieLibraryId, jellyfinItemId: itemId };
+  const repository = {
+    findOneBy: async () => ({ ...record }),
+    update: async (criteria, changes) => {
+      assert.equal(criteria.status, record.status);
+      Object.assign(record, changes);
+      return { affected: 1 };
+    },
+    find: async () => record.status === 'confirming' ? [{ ...record }] : [],
+  };
+  let job;
+  let applied;
+  const client = {
+    mediaPaths: async () => new Map([[itemId, '/movies/Title.2024.mkv']]),
+    candidates: async () => [newCandidate],
+    apply: async (_id, candidate) => { applied = candidate; },
+    mediaProviderIds: async () => new Map([[itemId, applied.providerIds]]),
+  };
+  const cache = new Map();
+  const redis = {
+    evaluate: async (script, _keys, args) => {
+      if (script.includes('HSET')) job = JSON.parse(args[1]);
+      return 1;
+    },
+    get: async key => cache.get(key),
+    set: async (key, value) => cache.set(key, value),
+    delete: async key => cache.delete(key),
+  };
+  const service = new MediaRecognitionService({ connect: async () => client }, { getRepository: async () => repository }, redis, {},
+    { cachedTitle: async () => ({ nameZh: '解析片名', nameEn: 'Title', year: 2024 }) });
+  service.claimManualLock = async () => 'lease';
+  service.releaseManualLock = async () => {};
+  service.saveTask = async () => {};
+  assert.deepEqual(await service.manualFields(movieLibraryId, itemId), { name: '旧候选', year: 2023, nameEn: 'Title' });
+  const stale = await service.searchManually(movieLibraryId, itemId, '正确候选', 2024);
+  assert.equal(record.status, 'recognized');
+  assert.equal(record.selectedCandidate, oldCandidate);
+  record.lastAttemptAt = new Date(2000);
+  await assert.rejects(service.confirmManually(movieLibraryId, itemId, stale.searchId, 0), /重新查找候选/u);
+  assert.equal(job, undefined);
+
+  const fresh = await service.searchManually(movieLibraryId, itemId, '正确候选', 2024);
+  assert.deepEqual(await service.confirmManually(movieLibraryId, itemId, fresh.searchId, 0), { status: 'processing' });
+  assert.equal(record.selectedCandidate, oldCandidate);
+  await assert.rejects(service.manualFields(movieLibraryId, itemId), /暂不可手动识别/u);
+  await service.applyManualJob(movieLibraryId, itemId, job, 'lock', 'lease');
+  assert.equal(record.status, 'confirming');
+  assert.deepEqual(applied, newCandidate);
+  const task = { id: 'check', recognized: 0 };
+  await service.confirmPending({ id: movieLibraryId }, client, task, new Date());
+  assert.equal(record.status, 'recognized');
+  assert.equal(record.matchMethod, 'manual');
+  assert.equal(record.selectedCandidate.name, '正确候选');
+});
+
 test('series title parsing requests and caches a two-digit season with names and year', async () => {
   const values = new Map();
   const requests = [];

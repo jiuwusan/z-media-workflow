@@ -20,6 +20,7 @@ const titleCacheTtlSeconds = 30 * 24 * 60 * 60;
 
 type MediaTitle = { nameZh: string | null; nameEn: string | null; year: number | null; seasonNumber?: string | null };
 type Match = { candidate: JellyfinCandidate; method: 'exact' | 'title' | 'ai'; message: string } | { candidate: null; message: string };
+type SingleCandidateMatch = { candidate: JellyfinCandidate; method: 'nameOnly' | 'yearOnly'; name: string };
 
 /** 只归一化宽窄字符、大小写及空白，保留片名中的标点和其他有效差异。 */
 function comparableName(name: string): string {
@@ -114,6 +115,17 @@ export class MediaRecognitionMatcherService {
       comparableName(name) === title || (typeof raw.OriginalTitle === 'string' && comparableName(raw.OriginalTitle) === title));
     if (matches.length === 1) return { candidate: matches[0], method: 'title', message: '片名或原名唯一匹配' };
     return { candidate: null, message: matches.length ? 'Jellyfin 返回多部同名剧集' : '没有与片名或原名完全一致的剧集候选' };
+  }
+
+  /** 只记录片名或年份其中一项完全匹配的单候选，交给调用方在常规匹配结束后取舍。 */
+  matchSingleCandidate(name: string, year: number | null, candidates: JellyfinCandidate[]): SingleCandidateMatch | null {
+    if (candidates.length !== 1 || year === null) return null;
+    const [candidate] = candidates;
+    if (candidate.year === null) return null;
+    const sameName = comparableName(name) === comparableName(candidate.name);
+    const sameYear = year === candidate.year;
+    if (sameName === sameYear) return null;
+    return { candidate, method: sameName ? 'nameOnly' : 'yearOnly', name };
   }
 
   /** 唯一完全匹配时直接选中，其余情况只接受 AI 对本轮候选编号的判定。 */

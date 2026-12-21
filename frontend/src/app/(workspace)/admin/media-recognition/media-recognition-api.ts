@@ -21,7 +21,7 @@ export type RecognitionRecord = {
   parsedName: string | null;
   parsedYear: number | null;
   selectedCandidate: { name: string; year: number | null; providerIds: Record<string, string> } | null;
-  matchMethod: 'exact' | 'title' | 'ai' | 'manual' | null;
+  matchMethod: 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | null;
   status: 'pending' | 'processing' | 'confirming' | 'retry' | 'recognized' | 'removed';
   message: string | null;
   lastAttemptAt: string | null;

@@ -76,7 +76,7 @@ export class MediaRecognitionController {
     return this.recognition.clearRemoved(readLibraryId(libraryId));
   }
 
-  /** 读取待重试条目的手动查询默认值。 */
+  /** 读取待重试或已识别条目的手动查询默认值。 */
   @Get('libraries/:libraryId/records/:itemId/identify')
   @Header('Cache-Control', 'no-store')
   manualFields(@Param('libraryId') libraryId: string, @Param('itemId') itemId: string) {

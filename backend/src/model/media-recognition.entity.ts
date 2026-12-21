@@ -33,9 +33,9 @@ export class MediaRecognitionRecord {
   @Column({ name: 'selected_candidate', type: 'simple-json', nullable: true })
   selectedCandidate!: { name: string; year: number | null; providerIds: Record<string, string> } | null;
 
-  /** 区分片名和年份匹配、后续季片名匹配、AI 判定和手动确认。 */
+  /** 区分常规匹配、单候选片名或年份兜底及手动确认。 */
   @Column({ name: 'match_method', type: 'varchar', length: 8, nullable: true })
-  matchMethod!: 'exact' | 'title' | 'ai' | 'manual' | null;
+  matchMethod!: 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | null;
 
   /** 区分待处理、识别中、待确认、待重试、已识别和已移除。 */
   @Column({ type: 'varchar', length: 16, default: 'pending' })

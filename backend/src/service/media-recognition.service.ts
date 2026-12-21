@@ -19,8 +19,10 @@ const confirmationTimeoutMs = 20 * 60 * 1_000;
 const retryCooldownMs = 24 * 60 * 60 * 1_000;
 const leaseMs = '60000';
 const manualSearchTtlSeconds = 600;
-type ManualSearch = { name: string; year: number | null; path: string | null; candidates: JellyfinCandidate[] };
-type ManualJob = Omit<ManualSearch, 'candidates'> & { candidate: JellyfinCandidate };
+type ManualJob = { name: string; year: number | null; path: string | null; candidate: JellyfinCandidate };
+type ManualSearch = Omit<ManualJob, 'candidate'> & {
+  candidates: JellyfinCandidate[]; status: 'retry' | 'recognized'; lastAttemptAt: string | null;
+};
 const beginCheck = `
 if not redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[3]) then return 0 end
 redis.call('SET', KEYS[2], ARGV[2])
@@ -183,24 +185,29 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 回填已有解析结果，缓存缺失时使用最近一次保存的查询条件。 */
+  /** 已识别时回填当前作品，待重试时采用已有解析结果或上次查询条件。 */
   async manualFields(libraryId: string, itemId: string) {
     const { record } = await this.manualRecord(libraryId, itemId);
     const title = record.sourceName ? await this.matcher.cachedTitle(record.sourceName, record.mediaType) : undefined;
+    if (record.status === 'recognized' && record.selectedCandidate) {
+      const { name, year } = record.selectedCandidate;
+      return { name, year, nameEn: title?.nameEn ?? null };
+    }
     return { name: title?.nameZh ?? title?.nameEn ?? record.parsedName, nameEn: title?.nameEn ?? null,
       year: title ? title.year : record.parsedYear };
   }
 
   /** 查询指定条目的候选并短期保存原始 Jellyfin 对象。 */
   async searchManually(libraryId: string, itemId: string, name: string, year: number | null) {
-    const { record } = await this.manualRecord(libraryId, itemId);
+    const { record, status } = await this.manualRecord(libraryId, itemId);
     const client = await this.jellyfin.connect();
     const paths = await client.mediaPaths([itemId]);
     if (!paths.has(itemId)) throw new NotFoundException('Jellyfin 已移除此条目');
     const candidates = await client.candidates(record, itemId, name, year);
     if (!candidates.length) return { searchId: null, items: [] };
     const searchId = randomUUID();
-    const snapshot: ManualSearch = { name, year, path: paths.get(itemId) ?? null, candidates };
+    const snapshot: ManualSearch = { name, year, path: paths.get(itemId) ?? null, candidates, status,
+      lastAttemptAt: record.lastAttemptAt?.toISOString() ?? null };
     await this.redis.set(this.manualKey(libraryId, itemId, searchId), JSON.stringify(snapshot), manualSearchTtlSeconds);
     return {
       searchId,
@@ -216,11 +223,14 @@ export class MediaRecognitionService {
     const token = await this.claimManualLock(lock);
     if (!token) throw new ConflictException('该媒体库正在处理识别，请稍后确认');
     try {
-      const { repository } = await this.manualRecord(libraryId, itemId);
+      const { repository, record, status } = await this.manualRecord(libraryId, itemId);
       const key = this.manualKey(libraryId, itemId, searchId);
       const raw = await this.redis.get(key);
       if (!raw) throw new ConflictException('候选结果已失效，请重新查找');
       const snapshot = JSON.parse(raw) as ManualSearch;
+      if (snapshot.status !== status || snapshot.lastAttemptAt !== (record.lastAttemptAt?.toISOString() ?? null)) {
+        throw new ConflictException('媒体识别记录已更新，请重新查找候选');
+      }
       const candidate = snapshot.candidates[candidateIndex];
       if (!candidate) throw new BadRequestException('请选择本次查询中的候选');
       const member = manualRecognitionMember(libraryId, itemId);
@@ -233,7 +243,7 @@ export class MediaRecognitionService {
       `, [completionJobsKey, manualDueKey, lock], [token, JSON.stringify(job), String(Date.now()), member]) !== 1) {
         throw new ConflictException('该媒体库正在处理识别，请稍后确认');
       }
-      const criteria = { jellyfinLibraryId: libraryId, jellyfinItemId: itemId, status: 'retry' as const };
+      const criteria = { jellyfinLibraryId: libraryId, jellyfinItemId: itemId, status, lastAttemptAt: record.lastAttemptAt ?? IsNull() };
       const result = await repository.update(criteria, {
         parsedName: snapshot.name, parsedYear: snapshot.year, lastAttemptAt: new Date(),
         matchMethod: 'manual', status: 'processing', message: '等待提交至 Jellyfin',
@@ -346,13 +356,14 @@ export class MediaRecognitionService {
       [key], [token]).catch(() => this.logger.warn('手动识别锁将按租约过期'));
   }
 
-  /** 将操作限定在所选库中仍处于待重试状态的条目。 */
+  /** 手动选择适用于所选库中待重试或已识别的条目。 */
   private async manualRecord(libraryId: string, itemId: string) {
     const repository = await this.database.getRepository(MediaRecognitionRecord);
     const record = await repository.findOneBy({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
     if (!record) throw new NotFoundException('媒体识别记录不存在');
-    if (record.status !== 'retry') throw new ConflictException('当前记录已不在待重试状态');
-    return { repository, record };
+    const { status } = record;
+    if (status !== 'retry' && status !== 'recognized') throw new ConflictException('当前记录暂不可手动识别');
+    return { repository, record, status };
   }
 
   /** 候选快照仅能用于生成它的条目和查询。 */
@@ -585,7 +596,7 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 按中文、英文顺序查找可提交的候选，匹配失败时给出原因。 */
+  /** 按中文、英文顺序尝试常规匹配，再考虑单候选兜底。 */
   private async identify(library: RecognitionLibrary, client: JellyfinClient, task: RecognitionCheck, id: string, original: string | null) {
     const fields = { parsedName: null as string | null, parsedYear: null as number | null,
       selectedCandidate: null as MediaRecognitionRecord['selectedCandidate'], matchMethod: null as MediaRecognitionRecord['matchMethod'] };
@@ -596,6 +607,7 @@ export class MediaRecognitionService {
       const laterSeason = library.mediaType === 'series' && isLaterSeason(original, seasonNumber);
       const queries = [{ name: nameZh, language: '中文' }, { name: nameEn, language: '英文' }];
       const failures: Array<{ language: string; reason: string }> = [];
+      const fallback: NonNullable<ReturnType<MediaRecognitionMatcherService['matchSingleCandidate']>>[] = [];
       for (const { name, language } of queries) {
         if (!name || name === fields.parsedName) continue;
         fields.parsedName = name;
@@ -606,9 +618,20 @@ export class MediaRecognitionService {
           : await this.matcher.match({ name, year }, library.mediaType, candidates);
         if (!match.candidate) {
           failures.push({ language, reason: match.message });
+          if (!laterSeason) {
+            const single = this.matcher.matchSingleCandidate(name, year, candidates);
+            if (single) fallback.push(single);
+          }
           continue;
         }
         return { ...fields, status: 'submit' as const, candidate: match.candidate, matchMethod: match.method };
+      }
+      const best = fallback.find(match => match.method === 'nameOnly') ?? fallback[0];
+      if (best) {
+        if (fallback.some(match => match.method === best.method && !matchesProviderIds(best.candidate.providerIds, match.candidate.providerIds))) {
+          return { ...fields, status: 'retry' as const, message: '中文和英文查询的单候选指向不同作品' };
+        }
+        return { ...fields, parsedName: best.name, status: 'submit' as const, candidate: best.candidate, matchMethod: best.method };
       }
       const message = failures.length > 1
         ? failures.map(({ language, reason }) => `${language}：${reason.slice(0, 120)}`).join('；')

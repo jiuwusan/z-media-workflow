@@ -121,13 +121,14 @@
             <tbody>
               <tr><th scope="row">电影、S01 或季号未知</th><td>唯一片名和年份完全匹配时直接选中。候选年份优先取 <code>ProductionYear</code>，缺失时取 <code>PremiereDate</code> 中的年份。缺少年份、名称有差异或候选有歧义时，沿用现有 AI 判定规则，从本轮候选中选择证据充分的一项。</td></tr>
               <tr><th scope="row">明确为 S02 或更高季</th><td>用已解析的中文或英文片名比对候选名称及 Jellyfin 提供的原名。唯一匹配时允许目录年份与整剧首播年份不同。年份保留供人工核对。自动选择只确认作品身份，本地季号用于判断是否适用后续季规则。</td></tr>
-              <tr><th scope="row">同名或模糊匹配</th><td>有多部同名剧或者只有模糊匹配时，保留「待重试」。单凭季号、年份或候选返回顺序无法确认作品。例如只识别到英文名 <code>Crash</code>，而 Jellyfin 返回多部同名剧时，应保留待重试。</td></tr>
+              <tr><th scope="row">单候选兜底</th><td>电影、S01 或季号未知的剧集，在中英文查询都未通过常规规则后，若某次查询只返回一条候选，且查询与候选的年份均已知，可以按片名完全匹配、年份不同选中。其次允许按年份完全匹配、片名不同选中。同优先级的候选指向不同作品时保留「待重试」。</td></tr>
+              <tr><th scope="row">同名或模糊匹配</th><td>无法按上述规则确认作品时，保留「待重试」。例如只识别到英文名 <code>Crash</code>，而 Jellyfin 返回多部同名剧时，应保留待重试。</td></tr>
             </tbody>
           </table>
         </div>
         <p>选中候选前无需调用外部季详情接口。候选是否收录目标季不在本轮自动选择中验证。提交后的回查继续比对候选与 Jellyfin 条目的外部影视数据库 ID。</p>
         <h3>手动选择与提交</h3>
-        <p>管理员可从本轮查询结果手动选择候选并确认，适用于自动识别无法判定的条目。手动和自动识别都由后台异步提交 Jellyfin 原始候选，保存所选候选并更新最近尝试时间，然后进入「待确认」。Jellyfin 明确拒绝时立即转为「待重试」并记录原因。接口成功响应、请求超时或连接断开时均等待后续回查。</p>
+        <p>管理员可从本轮查询结果手动选择候选并确认，适用于待重试和已识别的条目。打开抽屉、查找候选或取消时保留当前结果。手动和自动识别都由后台异步提交 Jellyfin 原始候选，保存所选候选并更新最近尝试时间，然后进入「待确认」。Jellyfin 明确拒绝时立即转为「待重试」并记录原因。接口成功响应、请求超时或连接断开时均等待后续回查。</p>
         <h3>在下一轮检查确认提交结果</h3>
         <ol>
           <li>下载完成通知触发的检查和页面「主动检查」都按该库已登记的条目 ID 回查此前进入「待确认」的记录。回查独立于媒体库增量游标，复用本次候选，无需调用 AI、重复提交或启动独立轮询。</li>
@@ -153,7 +154,7 @@
               <tr><th scope="row">查询片名<code>parsedName</code></th><td>保存最终用于识别的查询片名。自动识别可由中文回退到英文，手动确认时保存管理员输入的片名。</td><td>海边电影院</td></tr>
               <tr><th scope="row">解析年份<code>parsedYear</code></th><td>保存用于检索和比对的发行年份，无法确定时留空。</td><td>2024 或空</td></tr>
               <tr><th scope="row">选中候选<code>selectedCandidate</code></th><td>记录实际提交的候选片名、年份和外部标识，供结果展示和失败追查。</td><td>海边电影院 · 2024 · TMDb <code>123456</code></td></tr>
-              <tr><th scope="row">选中方式<code>matchMethod</code></th><td>记录片名和年份完全匹配、后续季片名或原名唯一匹配、AI 判定或手动确认。详情抽屉的「判定方式」显示对应依据。</td><td><code>exact</code>、<code>title</code>、<code>ai</code> 或 <code>manual</code></td></tr>
+              <tr><th scope="row">选中方式<code>matchMethod</code></th><td>记录片名和年份完全匹配、后续季片名或原名唯一匹配、AI 判定、单候选片名完全匹配、单候选年份完全匹配或手动确认。详情抽屉的「判定方式」显示对应依据。</td><td><code>exact</code>、<code>title</code>、<code>ai</code>、<code>nameOnly</code>、<code>yearOnly</code> 或 <code>manual</code></td></tr>
               <tr><th scope="row">状态<code>status</code></th><td>区分待处理、识别中、待确认、待重试、已识别和已移除。「识别中」包含候选匹配和排队提交，「待确认」表示请求已发出、等待检查确认。</td><td><code>pending</code>、<code>processing</code>、<code>confirming</code>、<code>retry</code>、<code>recognized</code>、<code>removed</code></td></tr>
               <tr><th scope="row">处理说明<code>message</code></th><td>保存最近的匹配理由或失败原因，供页面展示。</td><td>年份缺失且候选无法区分</td></tr>
               <tr><th scope="row">最近尝试时间<code>lastAttemptAt</code></th><td>识别开始时写入，发出 Jellyfin 请求时更新为实际提交时间。「待确认」从该时间起算 20 分钟，「待重试」在下载完成通知检查中从该时间起算 24 小时冷却（主动检查跳过冷却）。</td><td><time datetime="2026-12-11T14:19:00+08:00">2026-12-11 14:19</time></td></tr>
@@ -202,7 +203,7 @@
         <h2>页面设计</h2>
         <p>管理员从主菜单进入「媒体识别」<code>/admin/media-recognition</code>。媒体库加载后默认选中列表中的第一个库，并读取该库最近一次检查状态和分页识别记录。切换媒体库时读取新选中库的数据。由管理员点击「主动检查」发起检查，检查过程中自动更新进度和结果。</p>
         <p>「状态」默认为「全部」。「全部」视图先展示待处理、识别中、待确认和待重试记录，其次展示已识别记录，最后展示已移除记录。同组内按首次登记时间倒序，登记时间相同的条目顺序由数据库决定。选择单个状态时按首次登记时间倒序。服务端支持按状态与可选 <code>keyword</code>（不区分大小写模糊匹配原始名称、解析片名及选中候选，自动转义 <code>%</code>/<code>_</code>/<code>\</code>，上限 200 字）组合筛选、排序再分页，并同步返回当前媒体库的已移除总数 <code>removedTotal</code>。切换状态或提交/清空搜索回到第一页，切换媒体库恢复「全部」并清空搜索词。待确认记录的详情显示「已向 Jellyfin 提交识别，等待下次检查确认」。在「识别记录」标题行右侧依次提供搜索框、「状态」筛选与「清理已移除」按钮（存在已移除记录时显示数量，无记录或正在检查时禁用），二次确认后物理删除当前媒体库全部 <code>removed</code> 状态的识别记录并刷新列表。</p>
-        <p>待重试记录的操作栏显示「识别」。点击后打开右侧抽屉，优先回填 AI 已解析的中文名和年份，片名、年份与「查找候选」按钮在顶部紧凑排成一行（英文名可一键填入片名输入框，名称和年份均可编辑，年份可留空）。点击「查找候选」后，由 Jellyfin 返回片名、年份、外部数据库 ID 及原始海报地址（<code>posterUrl</code>）；候选以海报墙网格展示（桌面 3 列、手机 2 列），上方由前端直接加载 2:3 海报（携带 <code>no-referrer</code> 与懒加载，无海报时显示「暂无海报」，加载失败时显示「海报加载失败」），左下角展示年份角标、右上角展示选中标记，下方展示片名与外部数据库 ID，抽屉底部同步汇总当前选中项。选中一项后点击「确认识别」。本系统接收任务后立即关闭抽屉，列表显示「识别中」，随后短暂刷新记录以显示提交结果。「待确认」详情显示提交时间和已有的 Jellyfin 响应说明，列表在媒体库检查更新后刷新状态。搜索条件变更后需要重新查找候选。</p>
+        <p>待重试及已识别记录的操作栏显示「识别」。点击后打开右侧抽屉，待重试时优先回填 AI 已解析的中文名和年份，已识别时回填当前所选作品的片名和年份。片名、年份与「查找候选」按钮在顶部紧凑排成一行（英文名可一键填入片名输入框，名称和年份均可编辑，年份可留空）。点击「查找候选」后，由 Jellyfin 返回片名、年份、外部数据库 ID 及原始海报地址（<code>posterUrl</code>）；候选以海报墙网格展示（桌面 3 列、手机 2 列），上方由前端直接加载 2:3 海报（携带 <code>no-referrer</code> 与懒加载，无海报时显示「暂无海报」，加载失败时显示「海报加载失败」），左下角展示年份角标、右上角展示选中标记，下方展示片名与外部数据库 ID，抽屉底部同步汇总当前选中项。选中一项后点击「确认识别」。本系统接收任务后立即关闭抽屉，列表显示「识别中」，随后短暂刷新记录以显示提交结果。「待确认」详情显示提交时间和已有的 Jellyfin 响应说明，列表在媒体库检查更新后刷新状态。搜索条件变更后需要重新查找候选。</p>
         <h3>桌面端</h3>
         <figure class="mock">
           <div class="mock-top"><strong>Z Media Workflow</strong></div>
@@ -215,7 +216,7 @@
                 <div class="mock-row"><strong>最近检查</strong><span class="badge">等待检查 · 30 秒</span></div>
                 <div class="mock-row"><strong>识别记录</strong><span><span class="control">搜索片名或原始名称</span> <span class="control">状态 · 全部 ▾</span> <span class="control">清理已移除 (2)</span></span></div>
                 <table><thead><tr><th scope="col">媒体</th><th scope="col">匹配结果</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
-                  <tbody><tr><th scope="row">海边电影院</th><td>海边电影院 · 2024</td><td>已识别</td><td>查看详情</td></tr><tr><th scope="row">午夜剧场</th><td>候选同名，年份不明确</td><td>待重试</td><td>识别 · 查看详情</td></tr><tr><th scope="row">山间来信</th><td>等待下次检查确认</td><td>待确认</td><td>查看详情</td></tr></tbody>
+                  <tbody><tr><th scope="row">海边电影院</th><td>海边电影院 · 2024</td><td>已识别</td><td>识别 · 查看详情</td></tr><tr><th scope="row">午夜剧场</th><td>候选同名，年份不明确</td><td>待重试</td><td>识别 · 查看详情</td></tr><tr><th scope="row">山间来信</th><td>等待下次检查确认</td><td>待确认</td><td>查看详情</td></tr></tbody>
                 </table>
               </div>
             </div>
@@ -269,7 +270,7 @@
         <p>管理员接口包括 <code>GET /api/media-recognition/libraries</code>、<code>POST /api/media-recognition/libraries/:libraryId/check</code>、<code>GET /api/media-recognition/libraries/:libraryId/check</code>、<code>GET /api/media-recognition/libraries/:libraryId/records</code>、<code>DELETE /api/media-recognition/libraries/:libraryId/records/removed</code> 和 <code>GET /api/media-recognition/settings</code>、<code>PUT /api/media-recognition/settings</code>。主动检查先分页登记条目，再按 ID 核对待识别和待重试条目的当前路径，逐条识别并提交。每轮对同一条目只尝试一次，任务结果包含新登记、已识别、待重试和移除数。<code>GET /api/media-recognition/completions</code> 可查询最近结束的完成通知任务和失败原因，包括保存目录未匹配到媒体库的任务；<code>DELETE .../records/removed</code> 在库级识别锁保护下物理删除指定媒体库中全部 <code>removed</code> 记录并返回 <code>{ deleted }</code>。</p>
         <h3>手动识别扩展</h3>
         <ol>
-          <li>在记录路由 <code>/api/media-recognition/libraries/:libraryId/records/:itemId/identify</code> 增加 <code>GET</code> 回填条件、<code>POST /search</code> 查询候选（原样透传 <code>ImageUrl</code> 作为 <code>posterUrl</code> 返回）和 <code>POST /confirm</code> 入队。候选在 Redis 临时保存 10 分钟，与媒体库、条目和查询 ID 绑定。入队保存已选候选并返回「识别中」。后台发出 Jellyfin 请求后进入「待确认」，与自动识别共用确认规则。</li>
+          <li>在记录路由 <code>/api/media-recognition/libraries/:libraryId/records/:itemId/identify</code> 增加 <code>GET</code> 回填条件、<code>POST /search</code> 查询候选（原样透传 <code>ImageUrl</code> 作为 <code>posterUrl</code> 返回）和 <code>POST /confirm</code> 入队。三项操作均支持待重试与已识别记录。候选在 Redis 临时保存 10 分钟，与媒体库、条目、查询 ID 和查询时的记录状态及尝试时间绑定。记录更新后需重新查询。入队保存已选候选并返回「识别中」。后台发出 Jellyfin 请求后进入「待确认」，与自动识别共用确认规则。</li>
           <li>实现桌面和手机抽屉、编辑与搜索、单选候选、确认后关闭抽屉和列表自动刷新。用隔离接口测试验证慢响应与入队解耦、队列可续办、候选过期、重复提交及与后台检查互斥。</li>
         </ol>
         <p>管理员可立即手动确认或通过「主动检查」跳过 24 小时冷却立即重试。下载完成通知触发的自动检查继续遵守 24 小时重试间隔。手动提交更新最近尝试时间，保留最近一次实际关联的库级检查任务 ID。</p>
@@ -313,7 +314,8 @@
               <tr><th scope="row">异步提交与失败</th><td>发出请求后进入「待确认」，后续条目可继续处理。明确拒绝立即进入「待重试」，HTTP 成功、请求超时或连接断开时等待回查。重复通知及主动检查重叠时，同一条目不并行提交。</td></tr>
               <tr><th scope="row">回查与确认时限</th><td>提交后第 10 分钟检查且 ID 未匹配时保留「待确认」。第 25 分钟才首次检查时，匹配仍转为「已识别」，ID 未匹配或条目无法读取则转为「待重试」并记录原因。外部 ID 存在冲突时不确认。如果期间没有触发检查，状态保持「待确认」。</td></tr>
               <tr><th scope="row">重试间隔</th><td>记录进入「待重试」后，下载完成通知触发的检查在距离上次尝试不足 24 小时时跳过该条目并保留原任务 ID，计满 24 小时后的第一轮检查可再次识别；管理员发起的「主动检查」跳过 24 小时门禁，立即重试待重试条目（本轮刚从丢失的手动任务恢复的条目当轮不覆盖），新登记条目照常处理。</td></tr>
-              <tr><th scope="row">手动识别</th><td>待重试记录可回填并修改片名和年份。查找候选后，有海报的候选由前端直接加载接口返回的 2:3 原始海报链接（<code>no-referrer</code>），缺少海报显示「暂无海报」，图片加载失败显示「海报加载失败」，均不影响选择。确认本轮候选后，本系统接收任务即关闭抽屉并显示「识别中」，提交后显示「待确认」。状态筛选和详情可查看待确认记录，后续检查更新结果。同库提交互斥，过期或其他条目的候选无法入队。</td></tr>
+              <tr><th scope="row">单候选兜底</th><td>中文兜底候选不抢占英文常规匹配。两种兜底均可用时，片名完全匹配优先。两次查询在同一优先级指向不同作品、匹配项不完全一致、年份缺失或某次查询有多条候选时，该查询不产生可提交的兜底结果。后续季继续使用片名或原名唯一匹配。</td></tr>
+              <tr><th scope="row">手动识别</th><td>待重试及已识别记录均可回填并修改片名和年份。已识别记录打开抽屉时显示当前作品，查询和取消不会改写识别结果。查找候选后，有海报的候选由前端直接加载接口返回的 2:3 原始海报链接（<code>no-referrer</code>），缺少海报显示「暂无海报」，图片加载失败显示「海报加载失败」，均不影响选择。确认本轮候选后，本系统接收任务即关闭抽屉并显示「识别中」，提交后显示「待确认」。状态筛选和详情可查看待确认记录，后续检查更新结果。同库提交互斥，过期或其他条目的候选无法入队。</td></tr>
               <tr><th scope="row">手动任务优先</th><td>当手动确认和下载完成通知同时到期时，共用的执行器先领取手动任务。已有任务在运行时，新任务等待下一次领取。手动结果写回识别记录，完成通知历史继续只记录下载完成通知的处理结果。</td></tr>
               <tr><th scope="row">片名解析缓存</th><td>同名电影移动到新目录后，即使生成新条目 ID，也复用有效期内的缓存。电影和剧集的同名条目使用各自的 v2 缓存。仅有旧键时，自动识别重新解析并写入新键，旧键自然过期。已缓存的季号 <code>null</code> 可复用到过期。原始名称变化、缓存缺失或缓存过期时重新解析。两个片名均为空、AI 超时或报错时不写入缓存。缓存命中后仍重新查询候选，读取不延长有效期。</td></tr>
               <tr><th scope="row">任务关联</th><td>首次识别和重试均写入本轮任务 ID。第二轮重试的条目关联第二轮任务，已识别且跳过的条目仍关联原任务。尚未开始识别时任务 ID 为空。</td></tr>

@@ -16,7 +16,8 @@ const recordStatus: Record<RecognitionRecord['status'], string> = {
   pending: '待处理', processing: '识别中', confirming: '待确认', retry: '待重试', recognized: '已识别', removed: '已移除',
 };
 const matchMethods: Record<NonNullable<RecognitionRecord['matchMethod']>, string> = {
-  exact: '片名与年份完全匹配', title: '片名或原名唯一匹配', ai: 'AI 判定', manual: '手动确认',
+  exact: '片名与年份完全匹配', title: '片名或原名唯一匹配', ai: 'AI 判定',
+  nameOnly: '单候选，片名完全匹配', yearOnly: '单候选，年份完全匹配', manual: '手动确认',
 };
 type RecordStatusFilter = 'all' | RecognitionRecord['status'];
 const recordStatusOptions = [
@@ -196,7 +197,7 @@ function LibraryCheck({ libraryId, selector }: { libraryId: string; selector: Re
   /** 关闭已接收任务的抽屉，并切换到能看到识别进度的列表。 */
   function manualQueued() {
     setManualRecord(undefined);
-    if (status === 'retry') filterRecords('all');
+    if (status === 'retry' || status === 'recognized') filterRecords('all');
     setReload(value => value + 1);
   }
 
@@ -341,7 +342,8 @@ function RecordsTable({ items, onOpen, onIdentify }: {
         record.message || (record.parsedName ? [record.parsedName, record.parsedYear].filter(Boolean).join(' · ') : '-')}</td>
       <td><RecordStatus record={record} /></td>
       <td className={styles.recordAction}>
-        {record.status === 'retry' && <Button type="link" size="small" onClick={() => onIdentify(record)}>识别</Button>}
+        {(record.status === 'retry' || record.status === 'recognized') &&
+          <Button type="link" size="small" onClick={() => onIdentify(record)}>识别</Button>}
         <Button type="link" size="small" onClick={() => onOpen(record)}>查看详情</Button>
       </td>
     </tr>)}</tbody>
