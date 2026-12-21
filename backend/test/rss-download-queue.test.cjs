@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const { QBittorrentDownloadClient } = require('../src/service/qbittorrent-download.service.ts');
 const { RssDownloadQueueService } = require('../src/service/rss-download-queue.service.ts');
 const { RssDownloadSyncService } = require('../src/service/rss-download-sync.service.ts');
-const { episodeSaveDirectoryName, planEpisodeDirectoryRename, planTorrentFiles, hasExpectedFilePriorities } = require('../src/util/rss-download-files.ts');
+const { episodeSaveDirectoryName, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles, hasExpectedFilePriorities } = require('../src/util/rss-download-files.ts');
 const { manualTorrentSelection } = require('../src/util/rss-torrent-sync.ts');
 
 function file(index, name, priority = 1) { return { index, name, priority }; }
@@ -808,12 +808,12 @@ test('episode torrent renames root folder first, waits for torrent info confirma
   assert.deepEqual(h.requests.map(r => r.action), ['add', 'renameFolder', 'filePrio', 'filePrio', 'addTags', 'deleteTags', 'start']);
 });
 
-test('season torrent keeps its original folder without calling renameFolder or renameFile', async t => {
+test('season torrent keeps its original folder when the media is not marked ended', async t => {
   const h = await queueHarness(t);
-  const oldRoot = '家在澳门.Here.We.Belong.S01.2026.1080p.WEB-DL-HHWEB';
+  const oldRoot = 'Here.We.Belong.S01.2026.1080p.WEB-DL-HHWEB';
   h.row.type = 'season';
   h.row.episodes = '';
-  h.row.media = { id: 'media', name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
+  h.row.media = { id: 'media', name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, isEnded: false };
   h.torrent.category = 'seasons';
   h.torrent.save_path = '/MediasVol3/series';
   h.torrent.content_path = `/MediasVol3/series/${oldRoot}`;
@@ -825,6 +825,61 @@ test('season torrent keeps its original folder without calling renameFolder or r
   assert.deepEqual(h.row.torrentFiles, [0, 1]);
   assert.equal(h.requests.some(r => r.action === 'renameFolder' || r.action === 'renameFile'), false);
   assert.deepEqual(h.files.map(entry => entry.name), [`${oldRoot}/家在澳门.S01E01.mp4`, `${oldRoot}/家在澳门.S01E02.mp4`]);
+});
+
+for (const { name, nameZh, release, oldPrefix, releaseYear } of [
+  { name: 'Against the Blade of Honour', nameZh: '圆月弯刀', releaseYear: 1997, oldPrefix: '',
+    release: 'Against.the.Blade.of.Honour.S01.1997.1080p.MyTVSuper.WEB-DL.H.265.AAC2.0-HHWEB' },
+  { name: 'The Sect of Blood and Iron', nameZh: '铁血大旗门', releaseYear: 1989, oldPrefix: '[旧剧名].',
+    release: 'The.Sect.of.Blood.and.Iron.S01.1989.1080p.MyTVSuper.WEB-DL.H.265.AAC2.0-HHWEB' },
+]) {
+  test(`ended RSS season ${nameZh} keeps the release name and starts only after both paths agree`, async t => {
+    const h = await queueHarness(t);
+    const oldRoot = oldPrefix + release;
+    const newRoot = `${nameZh}.${release}`;
+    h.row.type = 'season';
+    h.row.episodes = '';
+    h.row.media = { id: 'media', name, nameZh, seasonNumber: '01', releaseYear, isEnded: true };
+    h.torrent.category = 'seasons';
+    h.torrent.save_path = '/media/series';
+    h.torrent.download_path = '/media/incomplete';
+    h.torrent.content_path = `/media/incomplete/${oldRoot}`;
+    h.files.splice(0, h.files.length, file(0, `${oldRoot}/S01E01.mkv`), file(1, `${oldRoot}/S01E02.mkv`));
+    h.remote.deferRenameApply = true;
+
+    await h.queue.runOnce();
+    h.callback();
+    await h.next();
+    assert.deepEqual(h.requests.slice(1), [{ action: 'renameFolder', hash: h.torrent.hash, oldPath: oldRoot, newPath: newRoot }]);
+    assert.match(h.jobs.get(h.row.id).message, /全集保存目录/);
+
+    h.remote.pendingRename();
+    h.torrent.content_path = `/media/incomplete/${oldRoot}`;
+    await h.next();
+    assert.deepEqual(h.requests.map(request => request.action), ['add', 'renameFolder']);
+
+    h.torrent.content_path = `/media/incomplete/${newRoot}`;
+    await h.next();
+    assert.deepEqual(h.row.torrentFiles, [0, 1]);
+    assert.deepEqual(h.files.map(entry => entry.name), [`${newRoot}/S01E01.mkv`, `${newRoot}/S01E02.mkv`]);
+    assert.deepEqual(h.requests.map(request => request.action),
+      ['add', 'renameFolder', 'filePrio', 'addTags', 'deleteTags', 'start']);
+  });
+}
+
+test('season directory planning is idempotent and skips ambiguous prefixes or flat torrents', () => {
+  const media = { name: 'The Sect of Blood and Iron', nameZh: '铁血大旗门' };
+  const release = 'The.Sect.of.Blood.and.Iron.S01.1989.1080p.MyTVSuper.WEB-DL.H.265.AAC2.0-HHWEB';
+  const inspect = root => planSeasonDirectoryRename({ savePath: '/series', contentPath: `/series/${root}` },
+    [file(0, `${root}/S01E01.mkv`)], media);
+  assert.deepEqual(inspect(release),
+    { status: 'rename', kind: 'folder', oldPath: release, newPath: `铁血大旗门.${release}` });
+  assert.deepEqual(inspect(`铁血大旗门.${release}`), { status: 'aligned', root: `铁血大旗门.${release}` });
+  assert.deepEqual(inspect(`［铁血大旗门］ ${release}`), { status: 'aligned', root: `［铁血大旗门］ ${release}` });
+  assert.deepEqual(inspect(`舊劇名.${release}`),
+    { status: 'rename', kind: 'folder', oldPath: `舊劇名.${release}`, newPath: `铁血大旗门.${release}` });
+  assert.equal(inspect('其他作品.Unrelated.S01.1989').status, 'skip');
+  assert.equal(planSeasonDirectoryRename({ savePath: '/series', contentPath: '/series' }, [file(0, 'S01E01.mkv')], media).status, 'skip');
 });
 
 test('episode torrent falls back to original folder and continues file selection when qBittorrent rejects rename with 409', async t => {

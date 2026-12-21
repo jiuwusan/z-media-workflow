@@ -11,6 +11,12 @@ export type EpisodeDirectoryRenamePlan =
   | { status: 'rename'; kind: 'folder'; oldPath: string; newPath: string }
   | { status: 'rename'; kind: 'files'; entries: Array<{ oldPath: string; newPath: string }> };
 
+type SeasonDirectoryRenamePlan =
+  | { status: 'skip'; reason: string }
+  | { status: 'wait' }
+  | { status: 'aligned'; root: string }
+  | Extract<EpisodeDirectoryRenamePlan, { kind: 'folder' }>;
+
 /** 清洗目录名中的路径非法字符与空白，统一折叠为单点分隔并去除首尾点号。 */
 function sanitizeDirectorySegment(value: string | null | undefined): string {
   if (!value) return '';
@@ -19,6 +25,52 @@ function sanitizeDirectorySegment(value: string | null | undefined): string {
     .replace(/\.{2,}/gu, '.')
     .replace(/^\.+|\.+$/gu, '');
   return cleaned === '.' || cleaned === '..' ? '' : cleaned;
+}
+
+/** 仅在种子有独立顶层目录时补齐全集中文前缀，保留原发布名和所有子路径。 */
+export function planSeasonDirectoryRename(
+  torrent: Pick<QBittorrentQueueTorrent, 'savePath' | 'downloadPath' | 'contentPath'>,
+  files: QBittorrentQueueFile[],
+  media: Pick<RssMedia, 'name' | 'nameZh'>,
+): SeasonDirectoryRenamePlan {
+  const nameZh = sanitizeDirectorySegment(media.nameZh);
+  if (!nameZh) return { status: 'skip', reason: '媒体没有可用的中文名' };
+  const paths = files.map(file => file.name.replaceAll('\\', '/'));
+  const root = paths[0]?.split('/')[0];
+  if (!root || root === '.' || root === '..' || !paths.every(path => path.startsWith(root + '/'))) {
+    return { status: 'skip', reason: '种子没有独立的单一顶层目录' };
+  }
+
+  const normalizePath = (path: string | undefined) => path?.replaceAll('\\', '/').replace(/\/+$/u, '');
+  const content = normalizePath(torrent.contentPath);
+  if (!content || ![torrent.savePath, torrent.downloadPath].some(path => path && content === `${normalizePath(path)}/${root}`)) {
+    return { status: 'wait' };
+  }
+
+  const comparable = (value: string) => value.normalize('NFKC').replace(/[\s._-]+/gu, '.').toLowerCase();
+  const expected = comparable(nameZh);
+  const current = comparable(root);
+  const bracketed = /^\[([^\]]+)\]/u.exec(root.normalize('NFKC'));
+  if (current === expected || current.startsWith(expected + '.') || bracketed && comparable(bracketed[1]) === expected) {
+    return { status: 'aligned', root };
+  }
+
+  let release = root;
+  if (!/^[a-z0-9]/iu.test(root)) {
+    // 以入库的英文片名确认旧中文名与原发布名的分界，只替换能明确识别的前缀。
+    const oldPrefix = /^(?:[\[［][^\]］]+[\]］][\s._-]*|[\p{Script=Han}][^a-z0-9]*[\s._-]+)(?=[a-z0-9])/iu.exec(root)?.[0];
+    const nameEn = comparable(media.name ?? '');
+    const suffix = oldPrefix ? root.slice(oldPrefix.length) : '';
+    if (!oldPrefix || !/\p{Script=Han}/u.test(oldPrefix) || !nameEn || !comparable(suffix).startsWith(nameEn + '.')) {
+      return { status: 'skip', reason: '无法明确区分目录的中文前缀与原发布名' };
+    }
+    release = suffix;
+  }
+  const newPath = `${nameZh}.${release}`;
+  if (Buffer.byteLength(newPath, 'utf8') > 255 || /[\u0000-\u001f\u007f/:*?"<>|\\]/u.test(newPath)) {
+    return { status: 'skip', reason: '目标目录名过长或含非法字符' };
+  }
+  return { status: 'rename', kind: 'folder', oldPath: root, newPath };
 }
 
 /** 基于 rss_media 实时生成分集统一保存目录名，格式为 {name_zh}.{name}.S{season}.{release_year}.Mixed。 */

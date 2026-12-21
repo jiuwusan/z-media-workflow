@@ -9,7 +9,7 @@ import { RssMedia } from '../model/rss-media.entity';
 import type { RssMediaStatus } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
-import { episodeSaveDirectoryName, hasExpectedFilePriorities, planEpisodeDirectoryRename, planTorrentFiles } from '../util/rss-download-files';
+import { episodeSaveDirectoryName, hasExpectedFilePriorities, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles } from '../util/rss-download-files';
 import { hasRssTorrent } from '../util/rss-download-match';
 import { isJsonObject } from '../util/rss-items';
 import { ownsRssTorrent, rssQueuePhase, runnableRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
@@ -329,11 +329,15 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       return this.finish(repository, row, lease, observedTorrentStatus(activeTorrent, files, row.torrentFiles) ?? 'added', null);
     }
 
-    // 分集任务在确定需要下载的文件清单前，优先读取并固化 rss_media.mixed_dir，统一保存目录并重查种子信息确认变更生效；全集保持原目录。
-    if (row.type === 'episode' && !row.torrentFiles) {
-      const targetDir = await this.resolveEpisodeMixedDir(row.media, lease);
-      if (targetDir) {
-        const renamePlan = planEpisodeDirectoryRename(activeTorrent, files, targetDir);
+    // 选集前统一分集目录，或为已完结的全集补齐中文前缀。两种改名均须回读确认。
+    if (!row.torrentFiles) {
+      const isSeason = row.type === 'season';
+      const targetDir = !isSeason ? await this.resolveEpisodeMixedDir(row.media, lease) : null;
+      const renamePlan = targetDir ? planEpisodeDirectoryRename(activeTorrent, files, targetDir)
+        : isSeason && row.media.isEnded ? planSeasonDirectoryRename(activeTorrent, files, row.media) : null;
+      if (renamePlan) {
+        const directoryLabel = isSeason ? '全集保存目录' : '分集保存目录';
+        const waiting = '等待 qBittorrent 更新' + directoryLabel;
         if (renamePlan.status === 'rename') {
           let rejected = false;
           try {
@@ -349,7 +353,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
           } catch (error) {
             if (error instanceof QBittorrentRenameRejected) {
               rejected = true;
-              this.logger.warn(`分集保存目录重命名被 qBittorrent 拒绝（${row.id} -> ${targetDir}），降级保留原目录`);
+              this.logger.warn(`${directoryLabel}重命名被 qBittorrent 拒绝（${row.id}），降级保留原目录`);
             } else {
               throw error;
             }
@@ -357,18 +361,23 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
           if (!rejected) {
             const [reloaded] = await qb.torrents({ hashes: activeTorrent.hash });
             if (!reloaded || !ownsRssTorrent(row, reloaded)) {
-              return this.deferFileReadiness(repository, row, lease, '等待 qBittorrent 更新分集保存目录');
+              return this.deferFileReadiness(repository, row, lease, waiting);
             }
             const reloadedFiles = await qb.files(reloaded.hash);
+            const seasonReadback = targetDir ? null : planSeasonDirectoryRename(reloaded, reloadedFiles, row.media);
+            const verified = targetDir ? planEpisodeDirectoryRename(reloaded, reloadedFiles, targetDir).status === 'aligned'
+              : renamePlan.kind === 'folder' && seasonReadback?.status === 'aligned' && seasonReadback.root === renamePlan.newPath;
             if (!reloadedFiles.length || !stoppedState.test(reloaded.state)
-                || planEpisodeDirectoryRename(reloaded, reloadedFiles, targetDir).status !== 'aligned') {
-              return this.deferFileReadiness(repository, row, lease, '等待 qBittorrent 更新分集保存目录');
+                || !verified) {
+              return this.deferFileReadiness(repository, row, lease, waiting);
             }
             activeTorrent = reloaded;
             files = reloadedFiles;
           }
         } else if (renamePlan.status === 'wait') {
-          return this.deferFileReadiness(repository, row, lease, '等待 qBittorrent 更新分集保存目录');
+          return this.deferFileReadiness(repository, row, lease, waiting);
+        } else if (renamePlan.status === 'skip') {
+          this.logger.warn(`保留${directoryLabel}（${row.id}）：${renamePlan.reason}`);
         }
       }
     }
