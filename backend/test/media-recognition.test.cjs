@@ -24,6 +24,7 @@ const { MediaRecognitionService } = require('../src/service/media-recognition.se
 const { RedisService } = require('../src/service/redis.service');
 const { SessionService } = require('../src/service/session.service');
 const { SystemConfigService } = require('../src/service/system-config.service');
+const { WorkflowNotificationService } = require('../src/service/workflow-notification.service');
 const { completionDueKey, completionHistoryKey, completionJobsKey, manualDueKey, manualRecognitionMember,
   scheduleMediaCompletion } = require('../src/util/media-completion-queue');
 
@@ -451,6 +452,7 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
   class TestModule {}
   Module({ controllers: [MediaRecognitionController], providers: [
     MediaRecognitionService, MediaRecognitionMatcherService, DeepSeekService, JellyfinService, SystemConfigService,
+    { provide: WorkflowNotificationService, useValue: { report: async () => {} } },
     { provide: MediaRecognitionCompletionService, useValue: { recent: async () => ({ items: [] }) } },
     { provide: DatabaseService, useValue: new DatabaseService(dataSource) },
     { provide: RedisService, useValue: redis },

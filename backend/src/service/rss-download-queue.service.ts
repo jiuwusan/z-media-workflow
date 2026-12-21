@@ -23,6 +23,7 @@ import { RssQueueDeliveryService } from './rss-queue-delivery.service';
 import { rssFileCheckIntervalMs } from './rss-redis-queue.service';
 import type { RssQueueLease } from './rss-redis-queue.service';
 import { SystemConfigService } from './system-config.service';
+import { rssAddAlertDelayMs, rssAddUnconfirmedReason, WorkflowNotificationService } from './workflow-notification.service';
 
 const pollDelay = 2000;
 const retryDelay = 5000;
@@ -50,6 +51,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     private readonly qbittorrent: QBittorrentDownloadService,
     private readonly replacements: RssReplacementCacheService,
     private readonly delivery: RssQueueDeliveryService,
+    private readonly alerts?: WorkflowNotificationService,
   ) {}
 
   /** 启用 Redis 执行器后才定时领取任务。 */
@@ -485,6 +487,8 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     const available = await this.delivery.queue.reserveAddition(lease, settings.queueAddIntervalSeconds * 1000);
     if (available !== 0) return { delayMs: available > 0 ? Math.max(1, available - Date.now()) : retryDelay };
     await this.save(repository, row, lease, { status: 'submitting' });
+    await this.alerts?.report({ kind: 'download', id: row.id, subject: row.media?.nameZh || row.media?.name || row.title || row.id,
+      reason: rssAddUnconfirmedReason, awaitingAdd: true }, rssAddAlertDelayMs);
     let hash: string | null = null;
     try {
       await this.confirmLease(lease);
@@ -536,6 +540,10 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
   private async finish(repository: DownloadRepository, row: RssMediaRecord, lease: RssQueueLease,
     status: RssMediaRecord['status'], message: string | null): Promise<WorkResult> {
     await this.save(repository, row, lease, { status, message });
+    if ((status === 'failed' || status === 'needs_review') && message) {
+      await this.alerts?.report({ kind: 'download', id: row.id,
+        subject: row.media?.nameZh || row.media?.name || row.title || row.id, reason: message });
+    }
     return { delayMs: 0 };
   }
 

@@ -43,6 +43,7 @@ import { RssService } from './service/rss.service';
 import { SessionService } from './service/session.service';
 import { SetupService } from './service/setup.service';
 import { SystemConfigService } from './service/system-config.service';
+import { WorkflowNotificationService } from './service/workflow-notification.service';
 
 @Module({
   imports: [
@@ -83,6 +84,7 @@ import { SystemConfigService } from './service/system-config.service';
     SessionService,
     SetupService,
     SystemConfigService,
+    WorkflowNotificationService,
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
     { provide: APP_FILTER, useClass: ApiExceptionFilter },

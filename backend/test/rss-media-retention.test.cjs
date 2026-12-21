@@ -49,6 +49,7 @@ function createHarness({
     update: async ({ id }, patch) => {
       const target = media.get(id);
       if (target) Object.assign(target, patch);
+      return { affected: target ? 1 : 0 };
     },
   };
 

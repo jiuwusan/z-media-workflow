@@ -36,6 +36,7 @@ export type MediaCompletionJob = {
   torrentHash: string;
   receivedAt: number;
   attempts: number;
+  subject?: string;
   libraryId?: string;
   savePath?: string;
   contentPath?: string;

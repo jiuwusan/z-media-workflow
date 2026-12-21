@@ -24,6 +24,7 @@ import { RssDownloadPreferencesService } from './rss-download-preferences.servic
 import { RssQueueDeliveryService } from './rss-queue-delivery.service';
 import { RssReplacementCacheService } from './rss-replacement-cache.service';
 import { SystemConfigService } from './system-config.service';
+import { WorkflowNotificationService } from './workflow-notification.service';
 
 const configRetryDelayMs = 60_000;
 const maxCleanupNoteLength = 255;
@@ -53,6 +54,7 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
     private readonly jellyfin: JellyfinService,
     private readonly replacements: RssReplacementCacheService,
     private readonly delivery: RssQueueDeliveryService,
+    private readonly alerts?: WorkflowNotificationService,
   ) {}
 
   /** 启动后按持久化配置排定下一次每日清理检查，避免白天重启立即删文件。 */
@@ -105,6 +107,7 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
           library = result.library;
         } catch {
           this.logger.warn('单部完结剧集到期清理暂不可用，将在下次巡检重试');
+          await this.saveCleanupNote(mediaRepo, media, '到期清理暂不可用，将在下次巡检重试', false).catch(() => undefined);
         }
       }
       return true;
@@ -259,7 +262,7 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
           currentQb = await this.qbittorrent.connect();
           currentLibrary = await currentQb.torrents();
         } catch {
-          await this.saveCleanupNote(mediaRepo, media, 'qBittorrent 暂不可用，将在下次巡检重试');
+          await this.saveCleanupNote(mediaRepo, media, 'qBittorrent 暂不可用，将在下次巡检重试', false);
           return { qb: currentQb, library: currentLibrary };
         }
       }
@@ -281,9 +284,10 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
 
       for (const { record, task } of presentTargets) {
         this.collectRefreshPaths(pathsToRefresh, task);
-        await currentQb.deleteTorrentWithFiles(task.hash);
-        const remaining = await currentQb.torrents({ hashes: task.hash });
-        if (remaining.length) {
+        try {
+          await currentQb.deleteTorrentWithFiles(task.hash);
+          if ((await currentQb.torrents({ hashes: task.hash })).length) throw new Error('任务仍存在');
+        } catch {
           await this.saveCleanupNote(mediaRepo, media, 'qBittorrent 未能确认任务移除，将在下次巡检重试');
           return { qb: currentQb, library: currentLibrary };
         }
@@ -294,9 +298,10 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
 
     const jellyfinNote = await this.cleanupJellyfinMedia(media, pathsToRefresh);
     // 保留 isEnded=true 与 endedAt，防止后续 RSS 扫描重新抓回同一季。
-    await mediaRepo.update({ id: media.id }, {
+    const saved = await mediaRepo.update({ id: media.id }, {
       status: 'cleaned', statusUpdatedAt: now, cleanupNote: truncateNote(jellyfinNote),
     });
+    if (saved.affected === 1 && jellyfinNote) await this.reportCleanup(media, jellyfinNote);
     return { qb: currentQb, library: currentLibrary };
   }
 
@@ -572,11 +577,21 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
   }
 
   /** 仅在提示文本实际变化时落库，减少无意义写操作。 */
-  private async saveCleanupNote(mediaRepo: Repository<RssMedia>, media: RssMedia, note: string): Promise<void> {
+  private async saveCleanupNote(mediaRepo: Repository<RssMedia>, media: RssMedia, note: string, immediate = true): Promise<void> {
     const next = truncateNote(note);
-    if (media.cleanupNote === next) return;
-    await mediaRepo.update({ id: media.id }, { cleanupNote: next });
-    media.cleanupNote = next;
+    const repeated = media.cleanupNote === next;
+    if (!repeated) {
+      const saved = await mediaRepo.update({ id: media.id }, { cleanupNote: next });
+      if (saved.affected !== 1) return;
+      media.cleanupNote = next;
+    }
+    if (immediate || repeated) await this.reportCleanup(media, next ?? note);
+  }
+
+  /** 到期清理的异常按剧季登记，管理员手动屏蔽继续以页面操作结果为准。 */
+  private async reportCleanup(media: RssMedia, reason: string) {
+    const name = media.nameZh || media.name || media.id;
+    await this.alerts?.report({ kind: 'retention', id: media.id, subject: `${name}（S${media.seasonNumber}）`, reason });
   }
 
   /** 执行一轮每日定时巡检，并在结束后重新排定次日检查时刻。 */

@@ -14,8 +14,10 @@ import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
 import { RssDownloadPreferencesService } from './rss-download-preferences.service';
 import { RssReplacementCacheService } from './rss-replacement-cache.service';
 import { SystemConfigService } from './system-config.service';
+import { WorkflowNotificationService } from './workflow-notification.service';
 
 const pollDelay = 60000;
+const replacementUnavailableReason = '整季核对暂不可用，将在下一轮重试';
 const complete = /^(?:uploading|stalledUP|queuedUP|forcedUP|stoppedUP|pausedUP)$/u;
 type EpisodeStatus = Extract<RssReplacementState, { kind: 'episode' }>['status'];
 
@@ -37,6 +39,7 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     private readonly preferences: RssDownloadPreferencesService,
     private readonly qbittorrent: QBittorrentDownloadService,
     private readonly replacements: RssReplacementCacheService,
+    private readonly alerts?: WorkflowNotificationService,
   ) {}
 
   /** 启动整季核对轮询。 */
@@ -56,12 +59,14 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
         relations: { media: true },
       });
       if (!seasons.length) return true;
-      const qb = await this.qbittorrent.connect();
+      let qb: QBittorrentDownloadClient | undefined;
       for (const season of seasons) {
         if (this.stopped) break;
+        let states: Map<string, RssReplacementState> | undefined;
         try {
           if (!season.mediaId || !season.torrentHash) continue;
-          const states = await this.replacements.getMany([season.id]);
+          states = await this.replacements.getMany([season.id]);
+          qb ??= await this.qbittorrent.connect();
           const [task] = await qb.torrents({ hashes: season.torrentHash });
           if (!task || !ownsRssTorrent(season, task) || await repository.countBy({ torrentHash: task.hash }) !== 1) {
             await this.save(states, season, { kind: 'season', status: 'review', reason: '无法确认整季任务归属' });
@@ -86,7 +91,10 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
             await this.cleanEpisode(repository, states, qb, season, old);
           }
         } catch {
-          this.logger.warn('整季核对暂不可用，将在下一轮重试');
+          this.logger.warn(replacementUnavailableReason);
+          if (states && this.alerts) {
+            await this.save(states, season, { kind: 'season', status: 'waiting', reason: replacementUnavailableReason }).catch(() => undefined);
+          }
         }
       }
       return true;
@@ -116,7 +124,7 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     season: RssMediaRecord, old: RssMediaRecord,
   ) {
     const mark = (status: EpisodeStatus, reason: string, submitted?: boolean) =>
-      this.save(states, old, { kind: 'episode', seasonId: season.id, status, reason, submitted });
+      this.save(states, old, { kind: 'episode', seasonId: season.id, status, reason, submitted }, season);
     const previousState = states.get(old.id);
     const previous = previousState?.kind === 'episode' ? previousState : null;
     try {
@@ -163,6 +171,10 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
       if (storageSnapshot(pair(fresh)) !== storageSnapshot([target, whole]) || !stillComplete(old) || !stillComplete(season)) {
         return await mark('waiting', '核对期间任务或路径发生变化，等待重新检查');
       }
+      if (previous?.seasonId === season.id && previous.status === 'deleting' && previous.submitted
+          && Date.now() - Date.parse(previous.updatedAt) >= pollDelay) {
+        await this.reportCleanup(season, old, 'qBittorrent 已受理删除，复查仍未确认旧任务移除');
+      }
       await mark('deleting', '已核对旧任务，正在等待 qBittorrent 确认删除');
       await qb.deleteTorrentWithFiles(target.hash);
       await mark('deleting', 'qBittorrent 已受理删除请求，等待结果', true);
@@ -175,8 +187,11 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
       const current = state?.kind === 'episode' ? state : null;
       if (current?.status === 'removed' && current.submitted) {
         this.logger.warn('旧分集记录清理暂不可用，将在下一轮重试');
+        await this.reportCleanup(season, old, 'qBittorrent 已移除旧任务，但下载记录清理未完成');
       } else if (current?.status === 'deleting' || current?.status === 'failed') {
-        await mark('failed', '无法确认清理结果，下一轮将重新核对任务', current.submitted);
+        const reason = '无法确认清理结果，下一轮将重新核对任务';
+        await mark('failed', reason, current.submitted);
+        if (previous?.seasonId === season.id && previous.status === 'failed') await this.reportCleanup(season, old, reason);
       } else {
         await mark('waiting', '清理检查暂不可用，保留旧任务');
       }
@@ -193,12 +208,27 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
   private async save(
     states: Map<string, RssReplacementState>, record: RssMediaRecord,
     state: Omit<Extract<RssReplacementState, { kind: 'season' }>, 'updatedAt'> | Omit<Extract<RssReplacementState, { kind: 'episode' }>, 'updatedAt'>,
+    season = record,
   ) {
     const previous = states.get(record.id);
-    if (previous && Object.entries(state).every(([key, value]) => Reflect.get(previous, key) === value)) return;
-    const replacementState = { ...state, updatedAt: new Date().toISOString() };
-    await this.replacements.save(record.id, replacementState);
-    states.set(record.id, replacementState);
+    const unchanged = previous && Object.entries(state).every(([key, value]) => Reflect.get(previous, key) === value);
+    if (!unchanged) {
+      const replacementState = { ...state, updatedAt: new Date().toISOString() };
+      await this.replacements.save(record.id, replacementState);
+      states.set(record.id, replacementState);
+    }
+    const persisted = unchanged && Date.now() - Date.parse(previous.updatedAt) >= pollDelay;
+    const review = state.kind === 'season' ? state.status === 'review' || state.reason === replacementUnavailableReason && persisted
+      : state.status === 'retained' || state.status === 'removed' && !state.submitted
+        || (state.status === 'failed' || state.status === 'deleting') && persisted;
+    if (review) await this.reportCleanup(season, record, state.reason);
+  }
+
+  /** 同一剧季的旧任务异常进入同一组，保留每条任务的集号和原因。 */
+  private async reportCleanup(season: RssMediaRecord, record: RssMediaRecord, reason: string) {
+    const title = season.media?.nameZh || season.media?.name || season.title || season.id;
+    const episode = record.type === 'episode' && record.episodes ? `（第 ${record.episodes} 集）` : '';
+    await this.alerts?.report({ kind: 'replacement', id: record.id, group: season.id, subject: title + episode, reason });
   }
 
   /** 一轮结束后再调度，避免同进程内重叠核对。 */

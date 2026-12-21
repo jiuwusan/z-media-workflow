@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
 
 export const rssCallbackPath = '/api/rss/download/callback';
+export const rssNotificationConfigName = 'rss.download.notifications';
 export const rssCallbackProbePath = rssCallbackPath + '/probe';
 export const rssCallbackProofHeader = 'X-Media-Workflow-Notification-Proof';
 export type NotificationEvent = 'added' | 'completed';

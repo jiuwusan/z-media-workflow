@@ -153,6 +153,21 @@
         <p>Z Media Workflow 的管理员从「系统配置」保存 z-webhook 服务地址和该项目的 API Key。<code>MessageNotificationService.notify()</code> 统一请求 <code>POST /api/v1/notify</code>，渠道由 z-webhook 决定。收到失败或超时后保留当前投递路径。</p>
         <p>管理接口使用既有管理员会话和写请求头。通过 <code>PUT /api/system-config/webhook</code> 保存 <code>baseUrl</code> 和 <code>apiKey</code>，通过 <code>POST /api/system-config/webhook/test</code> 发送测试消息。清空地址后清除本项目保存的通知 Key，暂停发送。</p>
         <p>已存在的旧渠道存储记录不参与配置读取和投递，两个独立配置入口和直接投递接口均移除。</p>
+        <h3 id="workflow-notifications">生产业务通知</h3>
+        <p>通知包含作品、原因和处理入口，通过已有的 z-webhook 配置投递。手动配置 RSS 回调时优先使用其中的工具箱地址，其他情况使用部署环境的 <code>RSS_QBIT_CALLBACK_ORIGIN</code>。没有可用地址时展示页面导航和站内路径。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">事件</th><th scope="col">触发条件</th><th scope="col">处理入口</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">RSS 下载待处理</th><td>下载记录进入失败或待核对。提交后 12 分钟仍未绑定种子哈希时也提醒，发送前复查记录状态。补偿先转入待核对时可提前发送同一条提醒。</td><td>RSS 下载 → 下载记录</td></tr>
+              <tr><th scope="row">下载完成后未能入库</th><td>完成回调处理重试耗尽，或系统已登记的下载任务无法唯一匹配 Jellyfin 媒体库。其他目录正常跳过。</td><td>媒体识别 → 完成通知记录</td></tr>
+              <tr><th scope="row">媒体识别待重试</th><td>识别失败、提交被拒或确认超时后，等待当前媒体库的检查释放执行锁，将仍处于待重试且原因未变化的作品按库汇总。</td><td>媒体识别 → 识别记录 → 待重试</td></tr>
+              <tr><th scope="row">自动清理异常</th><td>整季替换无法确认归属、路径或删除结果，或到期清理受阻、部分完成。暂时无法连接 qBittorrent 的到期清理需在后续巡检仍遇到同一原因后才提醒。</td><td>RSS 下载 → 下载记录</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>通知由独立的 Redis 队列投递。同一业务、同一任务、同一原因只领取一次，投递失败或部分成功时记录日志，下载和识别继续执行。新增成功、正常下载进度和常规扫描留在业务页。未配置通知服务时暂停投递。</p>
+        <p>本地使用独立 Redis 和回环地址的模拟 webhook 验收。覆盖相同原因重复入队、后续新增原因、跨媒体库分组、回调已补齐时取消提醒，以及四类提醒的文案和处理入口。</p>
       </section>
 
       <section id="design">
@@ -257,7 +272,7 @@
           <li>管理员能保存基础服务和通知服务配置，刷新后配置保留。其他角色直接访问管理接口会被拒绝。</li>
           <li>通知服务 Key 仅在后端使用，读取配置不返回原值。管理员可保留或替换 Key。</li>
           <li>真实基础服务地址与密钥可用时显示「就绪」，异常时显示「无法访问」及原因。点击「发送测试消息」后反馈 z-webhook 返回的逐渠道结果。</li>
-          <li>业务通知只调用 z-webhook，未保存连接时跳过。已有的旧渠道配置不触发读取或发信。</li>
+          <li>业务通知只调用 z-webhook，未保存连接时暂停投递。已有的旧渠道配置不触发读取或发信。</li>
           <li>DeepSeek 的默认模型使用下拉框，选项与接口返回的列表一致。所选模型可保存，已选模型从列表移除时提示重新选择。</li>
         </ul>
       </section>

@@ -6,13 +6,14 @@ import type { FindOptionsWhere, Repository } from 'typeorm';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
 import { defaultRefreshWaitSeconds, mediaRecognitionConfigName } from '../model/media-recognition.model';
 import type { JellyfinMedia, MediaCompletionJob, RecognitionCheck, RecognitionLibrary, RecognitionProgress, RecognitionStatus } from '../model/media-recognition.model';
-import { completionJobsKey, manualDueKey, manualRecognitionMember } from '../util/media-completion-queue';
+import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
 import type { JellyfinCandidate, JellyfinClient } from './jellyfin.service';
 import { isLaterSeason, MediaRecognitionMatcherService } from './media-recognition-matcher.service';
 import { RedisService } from './redis.service';
 import { SystemConfigService } from './system-config.service';
+import { WorkflowNotificationService } from './workflow-notification.service';
 
 const pageSize = 50;
 const confirmationTimeoutMs = 20 * 60 * 1_000;
@@ -66,7 +67,8 @@ export class MediaRecognitionService {
 
   /** 注入共享配置、连接、Jellyfin 接口和识别判定服务。 */
   constructor(private readonly jellyfin: JellyfinService, private readonly database: DatabaseService,
-    private readonly redis: RedisService, private readonly configs: SystemConfigService, private readonly matcher: MediaRecognitionMatcherService) {}
+    private readonly redis: RedisService, private readonly configs: SystemConfigService, private readonly matcher: MediaRecognitionMatcherService,
+    private readonly alerts?: WorkflowNotificationService) {}
 
   /** 列出主动检查支持的电影库和剧集库。 */
   async libraries() {
@@ -300,8 +302,9 @@ export class MediaRecognitionService {
         previouslyApplied = matchesProviderIds(previousIds, actualIds) && matchesProviderIds(job.candidate.providerIds, actualIds);
       }
     } catch (error) {
-      const reason = error instanceof Error ? error.message : '手动识别提交失败';
-      await repository.update(criteria, { lastAttemptAt, status: 'retry', matchMethod: null, message: reason.slice(0, 255) });
+      const reason = (error instanceof Error ? error.message : '手动识别提交失败').slice(0, 255);
+      const saved = await repository.update(criteria, { lastAttemptAt, status: 'retry', matchMethod: null, message: reason });
+      if (saved.affected === 1) await this.reportRetry(libraryId, itemId, job.name, reason);
       return;
     }
     if (await this.redis.evaluate("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end",
@@ -321,8 +324,9 @@ export class MediaRecognitionService {
 
   /** 先保存待确认记录再发起请求，避免进程中断后重复提交同一候选。 */
   private async submitCandidate(repository: Repository<MediaRecognitionRecord>,
-    criteria: FindOptionsWhere<MediaRecognitionRecord> & { jellyfinItemId: string }, client: JellyfinClient,
+    criteria: FindOptionsWhere<MediaRecognitionRecord> & { jellyfinItemId: string; jellyfinLibraryId: string }, client: JellyfinClient,
     candidate: JellyfinCandidate, fields: Pick<MediaRecognitionRecord, 'parsedName' | 'parsedYear' | 'matchMethod'>,
+    libraryName?: string,
   ) {
     const lastAttemptAt = new Date();
     const { name, year, providerIds } = candidate;
@@ -336,10 +340,19 @@ export class MediaRecognitionService {
     void client.apply(criteria.jellyfinItemId, candidate).catch(async error => {
       const rejected = error instanceof JellyfinHttpError && error.upstreamStatus >= 400 && error.upstreamStatus < 500
         && ![408, 429].includes(error.upstreamStatus);
-      await repository.update({ ...criteria, status: 'confirming', lastAttemptAt }, rejected
+      const updated = await repository.update({ ...criteria, status: 'confirming', lastAttemptAt }, rejected
         ? { status: 'retry', message: error.message }
         : { message: 'Jellyfin 请求结果未确认，等待下次检查' });
+      if (rejected && updated.affected === 1) {
+        await this.reportRetry(criteria.jellyfinLibraryId, criteria.jellyfinItemId, fields.parsedName || name, error.message, libraryName);
+      }
     }).catch(() => this.logger.warn('Jellyfin 提交结果暂未写入媒体识别记录'));
+  }
+
+  /** 只有写入待重试后才登记通知，按媒体库合并不同作品。 */
+  private async reportRetry(libraryId: string, itemId: string, name: string | null, reason: string, libraryName?: string) {
+    await this.alerts?.report({ kind: 'recognition', id: itemId, subject: name || itemId, reason,
+      group: libraryId, groupName: libraryName });
   }
 
   /** 获取与主动检查、完成通知共用的库级租约。 */
@@ -413,7 +426,7 @@ export class MediaRecognitionService {
       await this.saveTask(task);
       const rows = await repository.find({
         where: after ? { ...scope, jellyfinItemId: MoreThan(after) } : scope,
-        select: { jellyfinItemId: true, lastAttemptAt: true, selectedCandidate: true },
+        select: { jellyfinItemId: true, lastAttemptAt: true, selectedCandidate: true, parsedName: true, sourceName: true },
         order: { jellyfinItemId: 'ASC' }, take: pageSize,
       });
       if (!rows.length) return;
@@ -431,7 +444,10 @@ export class MediaRecognitionService {
         } else if (row.lastAttemptAt && now.getTime() - row.lastAttemptAt.getTime() >= confirmationTimeoutMs) {
           const message = providerIds?.has(row.jellyfinItemId) ? '确认超时，Jellyfin 条目未匹配本次候选' : '确认超时，暂无法读取 Jellyfin 条目';
           const saved = await repository.update(criteria, { status: 'retry', lastTaskId: task.id, message });
-          if (saved.affected === 1) task.retry++;
+          if (saved.affected === 1) {
+            task.retry++;
+            await this.reportRetry(library.id, row.jellyfinItemId, row.parsedName || row.sourceName, message, library.name);
+          }
         }
       }
       after = rows.at(-1)?.jellyfinItemId;
@@ -504,16 +520,23 @@ export class MediaRecognitionService {
   private async recognizePending(library: RecognitionLibrary, client: JellyfinClient, task: RecognitionCheck, focus: string[]) {
     const repository = await this.database.getRepository(MediaRecognitionRecord);
     const stagedCriteria = { jellyfinLibraryId: library.id, status: 'processing' as const, matchMethod: 'manual' as const };
-    const staged = await repository.find({ where: stagedCriteria, select: { jellyfinItemId: true } });
+    const staged = await repository.find({ where: stagedCriteria, select: { jellyfinItemId: true, parsedName: true, sourceName: true } });
     const stagedJobs = staged.length
       ? await this.redis.evaluate("return redis.call('HMGET', KEYS[1], unpack(ARGV))", [completionJobsKey],
         staged.map(row => manualRecognitionMember(library.id, row.jellyfinItemId))) as Array<string | null>
       : [];
     const lost = staged.filter((_row, index) => stagedJobs[index] === null).map(row => row.jellyfinItemId);
     if (lost.length) {
-      await repository.update({ ...stagedCriteria, jellyfinItemId: In(lost) }, {
-        status: 'retry', matchMethod: null, lastAttemptAt: new Date(), message: '手动识别任务已丢失，请重新查找候选',
+      const message = '手动识别任务已丢失，请重新查找候选';
+      const updated = await repository.update({ ...stagedCriteria, jellyfinItemId: In(lost) }, {
+        status: 'retry', matchMethod: null, lastAttemptAt: new Date(), message,
       });
+      if (updated.affected && this.alerts) {
+        const lostIds = new Set(lost);
+        for (const row of staged.filter(row => lostIds.has(row.jellyfinItemId))) {
+          await this.reportRetry(library.id, row.jellyfinItemId, row.parsedName || row.sourceName, message, library.name);
+        }
+      }
     }
     const skipLost = new Set(lost);
     const retryBefore = new Date(Date.now() - retryCooldownMs);
@@ -588,10 +611,13 @@ export class MediaRecognitionService {
       const attempt = { ...criteria, status: 'processing' as const, lastTaskId: task.id };
       if (result.status === 'submit') {
         const { candidate, parsedName, parsedYear, matchMethod } = result;
-        await this.submitCandidate(repository, attempt, client, candidate, { parsedName, parsedYear, matchMethod });
+        await this.submitCandidate(repository, attempt, client, candidate, { parsedName, parsedYear, matchMethod }, library.name);
       } else {
         const saved = await repository.update(attempt, result);
-        if (saved.affected === 1) task.retry++;
+        if (saved.affected === 1) {
+          task.retry++;
+          await this.reportRetry(library.id, id, result.parsedName || original, result.message, library.name);
+        }
       }
     }
   }
@@ -652,6 +678,6 @@ export class MediaRecognitionService {
 
   /** 返回单库的执行锁、最近任务和增量游标业务键。 */
   private keys(id: string) {
-    return ['lock:', 'task:', 'progress:'].map(kind => 'media-recognition:' + kind + id);
+    return [mediaRecognitionLibraryLock(id), 'media-recognition:task:' + id, 'media-recognition:progress:' + id];
   }
 }

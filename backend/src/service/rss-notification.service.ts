@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
-import { buildRssHook, describeRssHook, rssCallbackOrigin, rssCallbackPath, rssCallbackProbePath, rssCallbackProofHeader, rssNotificationKeys } from '../util/rss-notification';
+import { buildRssHook, describeRssHook, rssCallbackOrigin, rssCallbackPath, rssCallbackProbePath, rssCallbackProofHeader, rssNotificationKeys, rssNotificationConfigName as settingName } from '../util/rss-notification';
 import type { NotificationEvent, RssNotificationPreferences } from '../util/rss-notification';
 import { isJsonObject } from '../util/rss-items';
 import { DatabaseService } from './database.service';
@@ -9,7 +9,6 @@ import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
 import { RedisService } from './redis.service';
 import { SystemConfigService } from './system-config.service';
 
-const settingName = 'rss.download.notifications';
 const receiptPrefix = 'rss-download:notifications:last:';
 const events = ['added', 'completed'] as const;
 

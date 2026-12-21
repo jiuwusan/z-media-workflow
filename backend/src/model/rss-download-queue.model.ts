@@ -7,6 +7,7 @@ export type RssQueuePhase = 'ready' | 'awaiting_add' | 'files' | 'starting';
 /** qBittorrent 中可用于确认当前下载任务的字段。 */
 export interface QBittorrentQueueTorrent {
   hash: string;
+  name?: string;
   state: string;
   category: string;
   tags: string[];

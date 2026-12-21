@@ -22,6 +22,7 @@ import { RssDownloadReplacementService } from './rss-download-replacement.servic
 import { RssMediaRecognitionService } from './rss-media-recognition.service';
 import { RssQueueDeliveryService } from './rss-queue-delivery.service';
 import { SystemConfigService } from './system-config.service';
+import { rssAddUnconfirmedReason, WorkflowNotificationService } from './workflow-notification.service';
 
 const manualKey = 'rss-download:manual-import';
 const eventKey = 'rss-download:callback-inbox';
@@ -47,6 +48,7 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
     private readonly delivery: RssQueueDeliveryService,
     private readonly recognition: RssMediaRecognitionService,
     private readonly replacement: RssDownloadReplacementService,
+    private readonly alerts?: WorkflowNotificationService,
   ) {}
 
   /** 启动回调消费和按配置执行的定时补偿。 */
@@ -211,8 +213,10 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
     const probes = await this.delivery.queue.countProbe(row.id);
     const needsReview = probes >= 12 || tasks.length > 1;
     if (needsReview) {
-      await repository.update({ id: row.id }, { status: 'needs_review',
-        message: '无法确认 qBittorrent 添加结果' });
+      const saved = await repository.update({ id: row.id }, { status: 'needs_review', message: rssAddUnconfirmedReason });
+      if (saved.affected === 1 && row.source === 'rss') {
+        await this.alerts?.report({ kind: 'download', id: row.id, subject: row.title || row.id, reason: rssAddUnconfirmedReason });
+      }
       await this.delivery.queue.discard(row.id);
     }
   }

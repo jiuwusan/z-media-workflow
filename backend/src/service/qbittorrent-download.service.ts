@@ -64,7 +64,8 @@ export class QBittorrentDownloadClient {
       }
       const progress = typeof item.progress === 'number' && item.progress >= 0 && item.progress <= 1 ? item.progress : null;
       return { hash: item.hash.toLowerCase(), state: item.state, category: item.category, tags: item.tags.split(',').map(tag => tag.trim()).filter(Boolean),
-        progress, contentPath: typeof item.content_path === 'string' ? item.content_path : undefined,
+        progress, ...(typeof item.name === 'string' ? { name: item.name } : {}),
+        contentPath: typeof item.content_path === 'string' ? item.content_path : undefined,
         savePath: typeof item.save_path === 'string' ? item.save_path : undefined,
         downloadPath: typeof item.download_path === 'string' ? item.download_path : undefined };
     });

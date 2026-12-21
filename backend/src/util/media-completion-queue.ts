@@ -4,6 +4,11 @@ export const manualDueKey = 'media-recognition:completion:manual-due';
 export const completionHistoryKey = 'media-recognition:completion:history';
 export const completionDoneKey = 'media-recognition:completion:done:';
 
+/** 库级任务共用的 Redis 执行锁。 */
+export function mediaRecognitionLibraryLock(libraryId: string): string {
+  return 'media-recognition:lock:' + libraryId;
+}
+
 /** 区分条目级手动提交和以种子哈希为标识的完成通知。 */
 export function manualRecognitionMember(libraryId: string, itemId: string): string {
   return `manual:${libraryId}:${itemId}`;

@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
 import type { JellyfinMedia, MediaCompletionJob, RecognitionLibrary } from '../model/media-recognition.model';
+import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { completedContentPath, libraryForSavePath, mediaPathContains, relatedMediaPath } from '../util/media-completion-path';
 import { completionDoneKey, completionDueKey, completionHistoryKey, completionJobsKey, finishMediaCompletion, manualDueKey,
   nextMediaCompletion, scheduleMediaCompletion } from '../util/media-completion-queue';
@@ -10,6 +11,7 @@ import type { JellyfinClient } from './jellyfin.service';
 import { MediaRecognitionService } from './media-recognition.service';
 import { QBittorrentDownloadService } from './qbittorrent-download.service';
 import { RedisService } from './redis.service';
+import { WorkflowNotificationService } from './workflow-notification.service';
 
 const queueKeys = [completionJobsKey, completionDueKey];
 const pollMs = 2_000;
@@ -26,7 +28,7 @@ export class MediaRecognitionCompletionService implements OnApplicationBootstrap
   /** 复用共享连接、下载客户端和媒体识别任务。 */
   constructor(private readonly redis: RedisService, private readonly database: DatabaseService,
     private readonly qbittorrent: QBittorrentDownloadService, private readonly jellyfin: JellyfinService,
-    private readonly recognition: MediaRecognitionService) {}
+    private readonly recognition: MediaRecognitionService, private readonly alerts?: WorkflowNotificationService) {}
 
   /** 启动独立于 RSS 自动下载开关的媒体识别队列。 */
   onApplicationBootstrap(): void { this.schedule(); }
@@ -72,6 +74,9 @@ export class MediaRecognitionCompletionService implements OnApplicationBootstrap
   private async refresh(job: MediaCompletionJob) {
     const qb = await this.qbittorrent.connect();
     const [torrent] = await qb.torrents({ hashes: job.torrentHash });
+    if (torrent?.hash === job.torrentHash) {
+      job.subject = torrent.name?.trim() || torrent.contentPath?.split(/[/\\]/u).filter(Boolean).at(-1);
+    }
     if (!torrent || torrent.hash !== job.torrentHash || torrent.progress !== 1 || !torrent.savePath?.trim()) {
       throw new ServiceUnavailableException('尚未查到下载完成的任务或保存目录');
     }
@@ -129,6 +134,15 @@ export class MediaRecognitionCompletionService implements OnApplicationBootstrap
     await this.redis.evaluate(finishMediaCompletion, [...queueKeys, completionHistoryKey, completionDoneKey + job.torrentHash],
       [job.torrentHash, JSON.stringify({ ...job, status, message, finishedAt: new Date().toISOString() })]);
     if (status === 'failed' && message) await this.recognition.markCompletionFailed(job, message).catch(() => undefined);
+    if (this.alerts && status !== 'completed' && message) {
+      const row = await this.database.getRepository(RssMediaRecord).then(repository => repository.findOne({
+        where: { torrentHash: job.torrentHash }, relations: { media: true },
+      })).catch(() => null);
+      if (status === 'failed' || row) {
+        await this.alerts.report({ kind: 'import', id: job.torrentHash,
+          subject: row?.media?.nameZh || row?.media?.name || row?.title || job.subject || job.torrentHash, reason: message });
+      }
+    }
   }
 
   /** 定期领取到期任务，Redis 暂不可用时保留下一轮重试。 */
