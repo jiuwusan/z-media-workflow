@@ -1,4 +1,8 @@
 import type { DataSourceOptions } from 'typeorm';
+import { JellyfinSubscriptionFeedback } from '../model/jellyfin-subscription-feedback.entity';
+import { JellyfinSubscriptionVersion } from '../model/jellyfin-subscription-version.entity';
+import { JellyfinSubscription } from '../model/jellyfin-subscription.entity';
+import { JellyfinUser } from '../model/jellyfin-user.entity';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
 import { MediaTechnicalOption } from '../model/media-technical-option.entity';
 import { InitializeSchema1796774420000 } from '../model/migrations/1796774420000_initialize_schema';
@@ -10,6 +14,7 @@ import { AddRssDownloadsTitle1797408200000 } from '../model/migrations/179740820
 import { AddRssMediaMixedDir1797482400000 } from '../model/migrations/1797482400000_add_rss_media_mixed_dir';
 import { AddWebhookSystemConfigs1797487200000 } from '../model/migrations/1797487200000_add_webhook_system_configs';
 import { MigrateSingleAdminToSystemConfigs1797558000000 } from '../model/migrations/1797558000000_migrate_single_admin_to_system_configs';
+import { CreateJellyfinSubscriptions1797938100000 } from '../model/migrations/1797938100000_create_jellyfin_subscriptions';
 import { RssMedia } from '../model/rss-media.entity';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { SystemConfig } from '../model/system-config.entity';
@@ -26,12 +31,15 @@ export function databaseOptions(): DataSourceOptions {
     database: process.env.MARIADB_DATABASE,
     poolSize: 5,
     connectTimeout: 2000,
-    entities: [SystemConfig, MediaTechnicalOption, RssMedia, RssMediaRecord, MediaRecognitionRecord],
+    entities: [
+      SystemConfig, MediaTechnicalOption, RssMedia, RssMediaRecord, MediaRecognitionRecord,
+      JellyfinUser, JellyfinSubscription, JellyfinSubscriptionVersion, JellyfinSubscriptionFeedback,
+    ],
     migrations: [
       InitializeSchema1796774420000, CreateMediaRecognitionRecords1797004800000, AddRssMediaTimestamps1797177600000,
       AddRssMediaStatus1797382800000, ChangeRssMediaSeasonNumberToList1797406200000,
       AddRssDownloadsTitle1797408200000, AddRssMediaMixedDir1797482400000, AddWebhookSystemConfigs1797487200000,
-      MigrateSingleAdminToSystemConfigs1797558000000,
+      MigrateSingleAdminToSystemConfigs1797558000000, CreateJellyfinSubscriptions1797938100000,
     ],
     // MariaDB 的建表等 DDL 会隐式提交，表结构变更通过显式迁移管理。
     migrationsTransactionMode: 'none',

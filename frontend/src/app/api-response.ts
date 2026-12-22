@@ -6,6 +6,9 @@ export const ApiCode = {
   Conflict: 1409,
   SessionReplaced: 1410,
   Unavailable: 1503,
+  InvalidCredentials: 2401,
+  SubscriptionDisabled: 2410,
+  ClientVersionTooOld: 2426,
 } as const;
 
 type ApiResponse<T> = {

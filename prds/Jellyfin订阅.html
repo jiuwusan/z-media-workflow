@@ -1,0 +1,733 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jellyfin 订阅管理需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #0f172a;
+      --muted: #4b617a;
+      --line: #d6e7f5;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --cyan: #06b6d4;
+      --indigo: #1e3a8a;
+      --tint: #f0f9ff;
+      --subtle: #f5fbff;
+      --paper: #ffffff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f3f8fd;
+      font: 15px/1.72 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    .document {
+      max-width: 1040px;
+      margin: 28px auto;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px -16px rgba(2, 132, 199, .18);
+    }
+    header {
+      padding: 34px 44px 28px;
+      background: linear-gradient(135deg, #f0f9ff 0%, #e0f7fa 100%);
+      border-top: 5px solid var(--accent);
+      border-bottom: 1px solid var(--line);
+    }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .88rem; }
+    h1 { margin: .42rem 0 .55rem; font-size: clamp(1.75rem, 3.5vw, 2.3rem); line-height: 1.24; letter-spacing: -.02em; }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .45rem 1.25rem;
+      padding: 14px 44px;
+      border-bottom: 1px solid var(--line);
+      background: var(--paper);
+    }
+    nav a { color: var(--accent-dark); text-decoration: none; font-weight: 550; font-size: .93rem; }
+    nav a:hover { text-decoration: underline; }
+    main { padding: 0 44px 44px; }
+    section { margin-top: 34px; }
+    h2 {
+      font-size: 1.28rem;
+      margin: 0 0 .7rem;
+      padding-bottom: .4rem;
+      border-bottom: 1px solid var(--line);
+    }
+    h3 { font-size: 1.05rem; margin: 1.3rem 0 .45rem; color: var(--ink); }
+    p, ul, ol { margin: .5rem 0 .85rem; }
+    ul, ol { padding-inline-start: 1.45rem; }
+    li + li { margin-top: .32rem; }
+    code {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--tint);
+      color: var(--accent-dark);
+      font-size: .89em;
+    }
+    pre {
+      margin: .7rem 0 1rem;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--subtle);
+      overflow-x: auto;
+      font-size: .85rem;
+      line-height: 1.55;
+    }
+    pre code { padding: 0; background: none; color: var(--ink); }
+    .note {
+      margin: 1rem 0;
+      padding: .75rem 1rem;
+      background: var(--tint);
+      border-left: 3px solid var(--accent);
+      border-radius: 0 10px 10px 0;
+    }
+    .warn {
+      margin: 1rem 0;
+      padding: .75rem 1rem;
+      background: #fffbeb;
+      border-left: 3px solid #d97706;
+      border-radius: 0 10px 10px 0;
+      color: #78350f;
+    }
+    .table-wrap { overflow-x: auto; margin: .8rem 0 1.15rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .6rem .75rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--subtle); color: var(--muted); font-weight: 620; }
+    tbody th { font-weight: 620; white-space: nowrap; }
+
+    /* Wireframe prototypes */
+    .mock {
+      margin: 1rem 0 1.35rem;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+      background: #f3f8fd;
+      font-size: .84rem;
+    }
+    .mock-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 14px;
+      background: #fff;
+      border-top: 3px solid var(--accent);
+      border-bottom: 1px solid var(--line);
+    }
+    .mock-workspace {
+      display: grid;
+      grid-template-columns: minmax(112px, 16%) minmax(0, 1fr);
+    }
+    .mock-side {
+      padding: 12px 10px;
+      background: linear-gradient(180deg, #fff 0%, #f6fbff 100%);
+      border-right: 1px solid var(--line);
+      display: grid;
+      align-content: start;
+      gap: 4px;
+    }
+    .mock-side span { padding: 5px 8px; border-radius: 7px; color: var(--muted); }
+    .mock-side .nav-active {
+      background: linear-gradient(90deg, rgba(2,132,199,.13), rgba(6,182,212,.09));
+      color: var(--accent-dark);
+      font-weight: 650;
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+    .mock-body { padding: 14px; display: grid; gap: 12px; min-width: 0; }
+    .mock-tabs { display: flex; flex-wrap: wrap; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 7px; }
+    .mock-tabs span { color: var(--muted); font-weight: 500; }
+    .mock-tabs .tab-active { color: var(--accent); font-weight: 650; border-bottom: 2px solid var(--accent); padding-bottom: 6px; margin-bottom: -8px; }
+    .mock-panel {
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      display: grid;
+      gap: 10px;
+      min-width: 0;
+    }
+    .mock-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    .mock-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .mock-field { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); }
+    .mock-field small { display: block; color: var(--muted); font-size: .76rem; }
+    .mock-drawer {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(260px, .85fr);
+      gap: 12px;
+    }
+    .drawer-box {
+      background: #fff;
+      border: 1px solid #bae6fd;
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: grid;
+      gap: 9px;
+      box-shadow: 0 8px 20px -12px rgba(2,132,199,.25);
+    }
+    .pill { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+    .pill-cyan { background: #e0f7fa; color: #0e7490; border: 1px solid #a5f3fc; }
+    .pill-green { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+    .pill-amber { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+    .pill-gray { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .pill-red { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+    .btn { display: inline-block; padding: 3px 9px; border: 1px solid #cbdceb; border-radius: 7px; background: #fff; font-size: 12px; white-space: nowrap; }
+    .btn-primary { border-color: var(--accent); background: linear-gradient(135deg, #0284c7, #06b6d4); color: #fff; font-weight: 600; }
+    .btn-danger { border-color: #fecaca; color: #b91c1c; background: #fff; }
+    .ops { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+    .phones { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+    .phones .mock { margin: 0; }
+    .mock figcaption { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); background: #fff; font-size: .82rem; }
+
+    @media (max-width: 720px) {
+      .document { margin: 0; border-radius: 0; border: 0; }
+      header, nav, main { padding-inline: 18px; }
+      .mock-workspace, .mock-drawer, .mock-grid-2 { grid-template-columns: minmax(0, 1fr); }
+      .mock-side { border-right: 0; border-bottom: 1px solid var(--line); grid-auto-flow: column; overflow-x: auto; }
+      tbody th { white-space: normal; }
+    }
+    @media print {
+      body, .document { margin: 0; background: #fff; box-shadow: none; }
+      nav { display: none; }
+      .mock, tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 功能需求规格（已确认方案）· 2026-12-22</p>
+      <h1>Jellyfin 订阅管理</h1>
+      <p>将个人影音订阅下发能力整合进 Z Media Workflow，复用系统全局 Jellyfin 配置，提供全局唯一 HTTP 代理、基于 Jellyfin API 的用户选择/创建与可访问媒体库权限管理，以及按 Z Media Workflow 规范全新设计的精简订阅下发与反馈协议（面向 <code>z-jellyfin-player</code> 客户端）。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#overview">目标与演进</a>
+      <a href="#scope">范围与权限</a>
+      <a href="#rules">业务规则</a>
+      <a href="#security">存储与安全</a>
+      <a href="#data-model">数据模型与迁移</a>
+      <a href="#api">接口与客户端协议</a>
+      <a href="#design">页面设计</a>
+      <a href="#steps">交付步骤</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="overview">
+        <h2>目标与相对旧 Hub 的演进</h2>
+        <p>本模块用于统一管理家庭成员在 <code>z-jellyfin-player</code>（Android / iOS）上的 Jellyfin 连接方式、账号凭据、可访问媒体库与默认画质策略，手机端仅需导入一条无 ID 订阅链接即可自动获取并持续同步配置。本系统不中转视频流，也不覆盖客户端的字幕与音轨语言偏好。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">维度</th><th scope="col">原 z-jellyfin-hub</th><th scope="col">本系统改造方案</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Jellyfin 服务来源</th><td>单独维护多个 Jellyfin Server 实体</td><td><strong>直接复用「系统配置」中的全局 <code>integration.jellyfin</code></strong>，并支持可选的「客户端访问地址」覆盖项（解决内网/容器地址外网不可达问题）</td></tr>
+              <tr><th scope="row">HTTP 代理管理</th><td>维护多条 HTTP 代理模板</td><td><strong>全局只配置唯一一套 HTTP 代理</strong>；单条订阅仅选择「使用全局代理」或「直连模式」</td></tr>
+              <tr><th scope="row">用户与媒体库权限</th><td>手工录入账号密码，无法管理 Jellyfin 侧用户或权限</td><td><strong>维护本地托管用户表 <code>jellyfin_users</code></strong>：通过 Jellyfin API 新建或纳管普通用户、实时配置可访问媒体库；<strong>仅托管表中的用户才出现在订阅候选中</strong>，新建订阅无需重复录密码</td></tr>
+              <tr><th scope="row">播放策略与发布</th><td>独立策略模板 + 草稿 / 预览 / 显式发布三步</td><td><strong>订阅内联选择分辨率与码率，保存即自动发布新版本</strong>（保留 <code>revision</code> 单调递增、历史快照回滚与设备反馈）</td></tr>
+              <tr><th scope="row">客户端协议与备份</th><td>自定义 HTTP 状态码 / 原始 JSON（v2）+ 独立加密备份导入导出</td><td><strong>完全遵循 Z Media Workflow 规范</strong>（HTTP <code>200</code> + <code>{ code, message, data? }</code>）重新设计面向 <code>z-jellyfin-player</code> 的订阅协议；不做旧 Hub 加密备份导入导出</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="scope">
+        <h2>范围与角色权限</h2>
+        <p>在主菜单「媒体与订阅」分组的「媒体识别」下方新增独立入口<strong>「Jellyfin 订阅」</strong>（路由 <code>/admin/jellyfin-subscription</code>），页内设三个页签：<strong>「订阅列表」</strong>（默认）、<strong>「用户与媒体库」</strong>、<strong>「连接与代理」</strong>。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">调用方</th><th scope="col">可访问范围</th><th scope="col">鉴权方式</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">管理员（Web 后台）</th><td>全部管理页签与写操作（全局代理/客户端地址配置、Jellyfin 用户与媒体库管理、订阅增删改/启停/回滚/复制链接/重置令牌/查看反馈）</td><td>沿用全站单管理员 HttpOnly Cookie 会话（<code>AuthGuard</code>），写请求须携带 <code>X-Media-Workflow-Request: 1</code></td></tr>
+              <tr><th scope="row"><code>z-jellyfin-player</code> 客户端</th><td>通过订阅链接拉取配置并上报设备状态反馈（支持默认路径及反向代理映射的任意自定义订阅链接，不对链接路径做硬编码限制）</td><td>公开路由（<code>@Public()</code>），使用 <code>Authorization: Bearer &lt;token&gt;</code> 鉴权 + 按来源 IP 限流</td></tr>
+              <tr><th scope="row">未登录 / 无效令牌</th><td>管理接口返回 <code>1401</code>；客户端订阅接口返回 <code>1401</code>（不泄露地址、密码或令牌）</td><td>无</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="rules">
+        <h2>核心业务规则</h2>
+
+        <h3>1. 全局 Jellyfin 复用与客户端访问地址</h3>
+        <ol>
+          <li><strong>唯一服务来源</strong>：所有 Jellyfin API 管理调用（拉取用户、新建用户、校验/重置密码、拉取媒体库、更新用户 Policy）统一通过 <code>JellyfinService.connect()</code> 使用「系统配置」中已保存的 <code>integration.jellyfin</code>（<code>baseUrl</code> 与 <code>apiKey</code>）。</li>
+          <li><strong>未配置处理</strong>：若「系统配置」尚未配置 Jellyfin，后台顶部提示「请先在系统配置中配置 Jellyfin 服务地址与 API Key」并提供跳转按钮；已有订阅已发布的快照仍可继续向客户端提供只读拉取。</li>
+          <li><strong>客户端访问地址（可选覆盖）</strong>：在「连接与代理」页签维护可选字段 <code>clientBaseUrl</code>（须为合法 <code>http://</code> 或 <code>https://</code> 地址，不含账号、query、fragment）。下发给客户端的 <code>connection.jellyfin.baseUrl</code> 规则为：<strong><code>clientBaseUrl</code> 非空时优先使用 <code>clientBaseUrl</code>，留空时自动回退至系统全局 <code>integration.jellyfin.baseUrl</code></strong>。</li>
+        </ol>
+
+        <h3>2. 全局唯一 HTTP 代理与连接模式</h3>
+        <ol>
+          <li><strong>单例代理配置</strong>：在「连接与代理」页签维护唯一一套 HTTP 代理：<code>host</code>（域名或 IPv4/IPv6）、<code>port</code>（<code>1–65535</code>）、可选 <code>username</code>、可选 <code>password</code>。支持整体清空代理（若仍有启用中的订阅勾选「使用全局代理」，清空时拒绝并返回 <code>1409</code> 提示先将对应订阅切换为直连或停用）。</li>
+          <li><strong>密码保留规则</strong>：编辑全局代理时，若已保存密码且本次密码框留空，则保留原密码；若切换了代理 <code>host</code> 或 <code>port</code> 且未清空账号，可按需留空保持或重新输入密码；提供「清除代理认证」选项以清空账号密码。</li>
+          <li><strong>订阅连接方式</strong>：每条订阅仅提供「连接方式」二选一：
+            <ul>
+              <li><strong>使用全局代理</strong>（<code>useProxy = true</code>）：要求全局代理已配置完整；快照下发完整 <code>connection.proxy</code>（<code>type: "http"</code>）。</li>
+              <li><strong>直连模式</strong>（<code>useProxy = false</code>）：快照中 <code>connection.proxy</code> 设为 <code>null</code>（客户端显式直连 <code>Proxy.NO_PROXY</code>），并自动保证 <code>minClientVersionCode &gt;= 72</code>。</li>
+            </ul>
+          </li>
+          <li><strong>全局连接变更同步</strong>：当管理员保存修改后的 <code>clientBaseUrl</code> 或全局代理配置时，系统自动为所有<strong>受影响的已启用订阅</strong>生成一条新版本快照（<code>revision + 1</code>，备注标注「全局代理/地址变更同步」），确保关联手机在下次轮询时自动拉取最新连接信息，无需逐条手工重发。</li>
+        </ol>
+
+        <h3>3. 本地托管用户表（<code>jellyfin_users</code>）与 Jellyfin 媒体库权限</h3>
+        <ol>
+          <li><strong>托管用户唯一候选原则</strong>：本系统维护独立的托管用户表 <code>jellyfin_users</code>（保存 <code>jellyfin_user_id</code>、<code>jellyfin_username</code>、<code>jellyfin_password</code> 及备注）。由于下发订阅的家庭成员账号在客户端不具备修改密码能力，可认为其密码仅经由本系统变更。<strong>仅 <code>jellyfin_users</code> 中存在的托管用户才会出现在「新建 / 编辑订阅」的用户候选列表中</strong>，Jellyfin 管理员账号及其他非托管账号自动隔离、不进入候选。</li>
+          <li><strong>新建 Jellyfin 用户（主入口）</strong>：在「用户与媒体库」页签点击「新建用户」：
+            <ul>
+              <li>填写用户名（非空、≤128 字符，重名由 Jellyfin 返回冲突提示）、初始密码（1–1024 字符）、可选备注及可访问媒体库（默认「全部媒体库」或勾选具体媒体库）；</li>
+              <li>后端依次调用 Jellyfin <code>POST /Users/New</code> 创建用户与 <code>POST /Users/{userId}/Policy</code> 写入媒体库权限，并将凭据写入 <code>jellyfin_users</code>。</li>
+            </ul>
+          </li>
+          <li><strong>纳管已有 Jellyfin 用户（辅助入口）</strong>：为兼容 Jellyfin 中已存在且需保留观影记录的家庭成员账号，在「用户与媒体库」页签提供辅助入口「纳管已有用户」：
+            <ul>
+              <li>通过 <code>GET /Users</code> 拉取 Jellyfin 中尚未写入 <code>jellyfin_users</code> 的<strong>普通用户</strong>（自动过滤管理员账号）作为待纳管列表；</li>
+              <li>管理员选定目标用户后，二选一录入凭据：① 输入当前密码（后端调 <code>POST /Users/AuthenticateByName</code> 校验通过后写入 <code>jellyfin_users</code>，密码错误返回 <code>2401</code>）；② 勾选「同时重置 Jellyfin 密码」并填新密码（后端用管理员 <code>apiKey</code> 调 <code>POST /Users/{userId}/Password</code> 重置后写入 <code>jellyfin_users</code>）。</li>
+            </ul>
+          </li>
+          <li><strong>实时对齐与异常标识</strong>：打开「用户与媒体库」页签时，按 <code>jellyfin_user_id</code> 将 <code>jellyfin_users</code> 与 Jellyfin <code>GET /Users</code> 实时对齐，展示每个托管用户的最新媒体库权限摘要与关联订阅数；若某托管用户在 Jellyfin 侧已被手动删除，行内标红提示「Jellyfin 中不存在」并禁止用于新建订阅。</li>
+          <li><strong>媒体库权限配置（以 Jellyfin 为实时真相源）</strong>：
+            <ul>
+              <li>本地表不冗余保存媒体库勾选结果，打开权限弹窗时实时调用 <code>GET /Library/VirtualFolders</code> 拉取全部媒体库与该用户的当前 <code>Policy</code>。</li>
+              <li>支持切换<strong>「全部媒体库」</strong>（<code>EnableAllFolders = true, EnabledFolders = []</code>）或<strong>「指定媒体库」</strong>（<code>EnableAllFolders = false, EnabledFolders = 所选 ItemId 数组</code>）。</li>
+              <li>写回 Jellyfin 时必须<strong>先 <code>GET /Users/{userId}</code> 读取完整 <code>Policy</code> 对象，仅覆盖 <code>EnableAllFolders</code> 与 <code>EnabledFolders</code> 两项后再 <code>POST /Users/{userId}/Policy</code></strong>，绝不覆盖破坏其他权限字段。</li>
+            </ul>
+          </li>
+          <li><strong>重置托管用户密码自动联动</strong>：在「用户与媒体库」页签为某托管用户重置密码时，后端依次调用 Jellyfin <code>POST /Users/{userId}/Password</code>、更新 <code>jellyfin_users.jellyfin_password</code>，并自动为所有关联该用户的<strong>启用中订阅</strong>生成新版本快照（<code>revision + 1</code>，备注「托管用户密码已重置」）。</li>
+          <li><strong>引用保护与删除边界</strong>：
+            <ul>
+              <li>同一托管用户可关联多条订阅（例如分别配置代理版与直连版），共享同一份凭据，新建/编辑订阅时直接下拉选人，无需再次输入密码。</li>
+              <li>托管用户仍被订阅引用时禁止从 <code>jellyfin_users</code> 移除（返回 <code>1409</code>）；解除全部订阅后可移除本地托管记录，且<strong>默认不删除 Jellyfin 侧账号</strong>，保护观影记录。</li>
+              <li>删除订阅仅删除本系统的订阅、版本历史与设备反馈，不删除 <code>jellyfin_users</code> 记录及 Jellyfin 账号。</li>
+            </ul>
+          </li>
+        </ol>
+
+        <h3>4. 订阅精简发布、版本回滚、令牌与设备反馈</h3>
+        <ol>
+          <li><strong>内联播放策略</strong>：每条订阅直接选择分辨率上限（<code>auto</code> / <code>screen</code> / <code>360p</code> / <code>480p</code> / <code>720p</code> / <code>1080p</code> / <code>4k</code> / <code>8k</code>，默认 <code>1080p</code>）与总码率上限（<code>0</code> 自动及 <code>420 kbps</code> 至 <code>120 Mbps</code> 共 15 档，与 <code>z-jellyfin-player</code> 的 <code>PlaybackPolicy</code> 枚举完全一致，默认 <code>4 Mbps</code>）。</li>
+          <li><strong>保存即自动发布</strong>：新建或编辑订阅通过校验后，在同一数据库事务内更新订阅配置、组装完整下发快照写入 <code>jellyfin_subscription_versions</code> 并将 <code>current_revision</code> 递增 <code>+1</code>。若编辑时配置快照内容与当前版本完全一致（例如仅修改后台显示备注 <code>label</code>），不递增版本号。</li>
+          <li><strong>历史版本回滚</strong>：详情抽屉展示历次版本的版本号、时间、备注与脱敏配置摘要（连接方式、用户、画质、码率）。点击任意历史版本「回滚为新版本」后，将该历史快照内容重新作为 <code>current_revision + 1</code> 发布（满足客户端版本号严格单调递增约定）。</li>
+          <li><strong>按 Z Media Workflow 规范设计的无 ID 订阅链接</strong>：
+            <ul>
+              <li>模块统一归口在 <code>/api/jellyfin-subscription</code> 命名空间下，客户端接入端点为 <code>GET /api/jellyfin-subscription/client/config</code> 与 <code>POST /api/jellyfin-subscription/client/feedback</code>。</li>
+              <li><strong>默认链接格式</strong>：前端根据当前访问源与部署前缀自动拼接为 <code>&lt;当前源与路径&gt;/api/jellyfin-subscription/client/config#&lt;token&gt;</code>（不含订阅 ID，仅凭 <code>#token</code> 定位订阅）。</li>
+              <li><strong>订阅链接可任意映射</strong>：客户端不对订阅 URL 的具体路径段、域名、端口或协议做死板路径限制；管理员可通过 Nginx / 反代将任意自定义短路径（例如 <code>https://media.example.com/sub#&lt;token&gt;</code>）转发至服务端 <code>/api/jellyfin-subscription/client/config</code>，客户端剥离 <code>#token</code> 放入 <code>Authorization: Bearer &lt;token&gt;</code> 直接请求该链接即可。</li>
+              <li><strong>令牌规则</strong>：默认自动生成 32 字节随机数编码的 43 位 Base64URL 令牌；手动指定时允许 <code>16–128</code> 位 URL 安全字符（<code>[A-Za-z0-9._~-]</code>），全库唯一。详情页支持「复制订阅链接」与「重置 / 指定令牌」（令牌变更独立于 <code>revision</code>，旧链接立即返回 <code>1401</code> 失效）。</li>
+            </ul>
+          </li>
+          <li><strong>启停与设备反馈</strong>：
+            <ul>
+              <li>停用订阅立即生效：客户端下次请求收到业务码 <code>2410</code>（订阅已停用），但无法远程中断正在播放的流。</li>
+              <li>客户端每次拉取或应用配置后可向反馈端点上报状态（<code>synced</code> / <code>applied</code> / <code>pending</code> / <code>error</code> 与错误码）；后端按 <code>(subscription_id, device_id)</code> 明文记录并去重，每条订阅仅保留最近 50 条反馈供管理员排查。</li>
+            </ul>
+          </li>
+        </ol>
+      </section>
+
+      <section id="security">
+        <h2>存储与安全边界</h2>
+        <ul>
+          <li><strong>全表统一明文存储</strong>：为保持当前 <code>compose.yml</code> 零持久化卷、零新增必填环境变量的简洁部署，<code>system_configs.jellyfin.subscription</code> 及 <code>jellyfin_users</code>、<code>jellyfin_subscriptions</code>、<code>jellyfin_subscription_versions</code>、<code>jellyfin_subscription_feedbacks</code> 四张业务表均采用 MariaDB 明文存储（与现有 <code>system_configs.integration.*</code> 保持一致），备份恢复仅需管理 MariaDB 数据库。</li>
+          <li><strong>接口脱敏原则</strong>：管理端所有列表、用户列表与版本历史接口<strong>绝不返回明文密码或订阅令牌</strong>（仅返回 <code>hasPassword</code> 等状态标记与脱敏摘要）；明文订阅链接仅在管理员显式点击「复制链接」时按需返回，明文连接凭据仅在客户端持有效 Bearer 令牌拉取配置时返回。</li>
+          <li><strong>令牌鉴权与限流</strong>：客户端凭 <code>Authorization: Bearer &lt;token&gt;</code> 访问，服务端直接按大小写敏感唯一索引 <code>UX_jellyfin_sub_token(token)</code> 匹配订阅，校验顺序固定为：<em>IP 限流 → 令牌校验 → 订阅启用态 → 客户端最低版本 → 版本/ETag 未变更判断</em>，杜绝利用缓存状态绕过停用。</li>
+          <li><strong>传输安全</strong>：客户端请求订阅链接时剥离 <code>#token</code> 放入 Bearer Header（不把令牌暴露在 HTTP 请求行或查询参数中），禁用 Cookie 与跨站重定向；公网场景推荐使用 HTTPS，局域网场景可按客户端设置允许任意可达地址；服务端响应统一带 <code>Cache-Control: private, no-store</code> 与 <code>Vary: Authorization, X-Client-Version-Code</code>，禁止反向代理缓存。</li>
+        </ul>
+      </section>
+
+      <section id="data-model">
+        <h2>数据模型与显式迁移</h2>
+        <p>保持 <code>synchronize: false</code>，通过一次显式 TypeORM 迁移（<code>13位毫秒时间戳_create_jellyfin_subscriptions.ts</code>）新增 4 张业务表，并复用现有 <code>system_configs</code> 存储全局单例设置：</p>
+
+        <h3>1. 全局配置（<code>system_configs</code> 键 <code>jellyfin.subscription</code>）</h3>
+        <pre><code>{
+  "serverInstanceId": "32位小写十六进制实例标识（首次生成并持久化，重建库后变化）",
+  "clientBaseUrl": "https://jf.example.com 或 null",
+  "proxy": {
+    "host": "proxy.example.com",
+    "port": 8080,
+    "username": "proxy-user",
+    "password": "proxy-password 或 null"
+  }
+}</code></pre>
+
+        <h3>2. 新增数据表</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">表名</th><th scope="col">核心字段</th><th scope="col">索引与约束</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>jellyfin_users</code></th>
+                <td>
+                  <code>id</code>（<code>CHAR(36)</code> UUID PK）、<code>jellyfin_user_id</code>（<code>VARCHAR(64)</code>）、
+                  <code>jellyfin_username</code>（<code>VARCHAR(256)</code>）、<code>jellyfin_password</code>（<code>VARCHAR(1024)</code>）、
+                  <code>note</code>（<code>VARCHAR(255) NULL</code>）、<code>created_at</code>、<code>updated_at</code>
+                </td>
+                <td><code>UX_jellyfin_users_jf_id(jellyfin_user_id)</code>；仅本表记录进入订阅候选</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>jellyfin_subscriptions</code></th>
+                <td>
+                  <code>id</code>（<code>CHAR(32)</code> PK，32 位小写十六进制）、<code>label</code>（<code>VARCHAR(120)</code>）、
+                  <code>user_id</code>（<code>CHAR(36)</code> FK 引用 <code>jellyfin_users.id</code>，<code>ON DELETE RESTRICT</code>）、
+                  <code>use_proxy</code>（<code>BOOLEAN</code>）、<code>resolution</code>（<code>VARCHAR(16)</code>）、<code>total_bitrate_bps</code>（<code>INT UNSIGNED</code>）、
+                  <code>refresh_interval_seconds</code>（<code>INT UNSIGNED DEFAULT 900</code>）、<code>min_client_version_code</code>（<code>INT UNSIGNED DEFAULT 72</code>）、
+                  <code>enabled</code>（<code>BOOLEAN DEFAULT true</code>）、<code>current_revision</code>（<code>INT UNSIGNED DEFAULT 1</code>）、
+                  <code>token</code>（<code>VARCHAR(128) COLLATE ascii_bin</code>，明文令牌）、<code>created_at</code>、<code>updated_at</code>
+                </td>
+                <td><code>UX_jellyfin_sub_token(token)</code>；<code>IX_jellyfin_sub_user(user_id)</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>jellyfin_subscription_versions</code></th>
+                <td>
+                  <code>id</code>（<code>CHAR(36)</code> UUID PK）、<code>subscription_id</code>（<code>CHAR(32)</code> FK 级联删）、<code>revision</code>（<code>INT UNSIGNED</code>）、
+                  <code>snapshot_json</code>（<code>LONGTEXT</code>，完整下发 JSON 快照）、<code>summary_json</code>（<code>JSON</code>，脱敏摘要：连接方式/Jellyfin 用户名/地址/画质/码率）、
+                  <code>note</code>（<code>VARCHAR(255)</code>）、<code>created_at</code>
+                </td>
+                <td><code>UX_jellyfin_sub_ver(subscription_id, revision)</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>jellyfin_subscription_feedbacks</code></th>
+                <td>
+                  <code>id</code>（<code>CHAR(36)</code> UUID PK）、<code>subscription_id</code>（<code>CHAR(32)</code> FK 级联删）、<code>device_id</code>（<code>VARCHAR(128)</code>，明文设备标识）、
+                  <code>platform</code>（<code>VARCHAR(16)</code>）、<code>version_code</code>（<code>INT UNSIGNED</code>）、<code>revision</code>（<code>INT UNSIGNED</code>）、
+                  <code>status</code>（<code>VARCHAR(16)</code>）、<code>error_code</code>（<code>VARCHAR(32)</code>）、<code>seen_at</code>
+                </td>
+                <td><code>UX_jellyfin_sub_fb_dev(subscription_id, device_id)</code>；<code>IX_jellyfin_sub_fb_seen(subscription_id, seen_at)</code>；写入时按 <code>seen_at</code> 裁剪仅留最近 50 条</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="api">
+        <h2>接口设计与客户端协议</h2>
+        <p>全部管理接口与客户端接口均严格遵循 Z Media Workflow 规范：<strong>HTTP 状态码统一返回 <code>200</code>，响应体统一为 <code>{ code, message, data? }</code></strong>，成功使用 <code>code: 200</code> 与 <code>message: "成功"</code>。</p>
+
+        <h3>1. 业务码扩展（同步更新 <code>ApiCode</code> 与 <code>README.md</code>）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">code</th><th scope="col">含义</th><th scope="col">典型场景</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>200</code></th><td>成功</td><td>常规成功或客户端增量检查 <code>unchanged: true</code></td></tr>
+              <tr><th scope="row"><code>1400</code></th><td>请求参数或格式错误</td><td>令牌不满足 16–128 位 URL 安全字符、分辨率/码率非法、反馈字段超限</td></tr>
+              <tr><th scope="row"><code>1401</code></th><td>未登录 / 订阅令牌无效</td><td>管理会话失效或客户端 Bearer 令牌不存在/已重置（客户端标为失效）</td></tr>
+              <tr><th scope="row"><code>1409</code></th><td>操作冲突</td><td>令牌已被其他订阅绑定、代理仍被启用订阅引用、Jellyfin 用户名已存在</td></tr>
+              <tr><th scope="row"><code>1429</code></th><td>请求过于频繁</td><td>客户端订阅拉取/反馈触发 IP 限流</td></tr>
+              <tr><th scope="row"><code>1503</code></th><td>依赖服务未就绪</td><td>全局 Jellyfin 未配置或不可达</td></tr>
+              <tr><th scope="row"><code>2401</code></th><td>账号或密码错误</td><td>纳管已有 Jellyfin 用户时校验密码失败</td></tr>
+              <tr><th scope="row"><code>2410</code>（新增）</th><td>订阅已停用</td><td>客户端拉取已被管理员停用的订阅（客户端标为失效、阻止新取流）</td></tr>
+              <tr><th scope="row"><code>2426</code>（新增）</th><td>客户端版本过低</td><td><code>X-Client-Version-Code &lt; minClientVersionCode</code>（客户端保留旧配置并提示升级）</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2. 管理端接口（前缀 <code>/api/jellyfin-subscription</code>，需管理员会话，写操作需 <code>X-Media-Workflow-Request: 1</code>）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">接口</th><th scope="col">用途</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>GET /settings</code></th><td>读取全局连接与代理配置（含系统全局 Jellyfin 是否已配置、默认地址、<code>clientBaseUrl</code>、唯一代理摘要与 <code>hasPassword</code>、受代理影响的启用订阅数）</td></tr>
+              <tr><th scope="row"><code>PUT /settings</code></th><td>保存 <code>clientBaseUrl</code> 与唯一 HTTP 代理（传 <code>proxy: null</code> 清空）；若变更影响了已启用订阅，同事务自动递增发布受影响订阅的新版本并返回同步数量</td></tr>
+              <tr><th scope="row"><code>GET /jellyfin/libraries</code></th><td>通过全局 Jellyfin API 读取全部媒体库列表（<code>id</code>、<code>name</code>、<code>collectionType</code>）</td></tr>
+              <tr><th scope="row"><code>GET /jellyfin/unmanaged-users</code></th><td>读取 Jellyfin 中尚未纳入 <code>jellyfin_users</code> 的普通用户列表（过滤管理员），供「纳管已有用户」弹窗选择</td></tr>
+              <tr><th scope="row"><code>GET /users</code></th><td>读取 <code>jellyfin_users</code> 托管用户列表并实时对齐 Jellyfin 媒体库权限与存活态（<code>id</code>、<code>jellyfinUserId</code>、<code>username</code>、<code>note</code>、<code>existsInJellyfin</code>、<code>enableAllFolders</code>、<code>enabledFolders</code>、<code>linkedSubscriptionCount</code>，不返回密码）</td></tr>
+              <tr><th scope="row"><code>POST /users</code></th><td>新建 Jellyfin 用户并纳管写入 <code>jellyfin_users</code>（请求体：<code>{ username, password, note?, enableAllFolders, enabledFolders }</code>）</td></tr>
+              <tr><th scope="row"><code>POST /users/adopt</code></th><td>纳管已有 Jellyfin 普通用户写入 <code>jellyfin_users</code>（请求体：<code>{ jellyfinUserId, password, resetPassword?, note? }</code>；不重置时先校验登录密码，重置时用管理员 API 改密）</td></tr>
+              <tr><th scope="row"><code>PUT /users/:id/libraries</code></th><td>合并更新托管用户的 Jellyfin 可访问媒体库权限（仅修改 <code>EnableAllFolders</code> / <code>EnabledFolders</code>，保留其余 Policy）</td></tr>
+              <tr><th scope="row"><code>POST /users/:id/password</code></th><td>重置托管用户在 Jellyfin 与 <code>jellyfin_users</code> 中的密码，并自动为关联启用订阅发布新版本</td></tr>
+              <tr><th scope="row"><code>DELETE /users/:id</code></th><td>从 <code>jellyfin_users</code> 移除本地托管记录（仍被订阅引用返回 <code>1409</code>；不删除 Jellyfin 侧账号）</td></tr>
+              <tr><th scope="row"><code>GET /subscriptions</code></th><td>读取订阅列表（不含明文密码与令牌，返回关联托管用户、连接方式、画质/码率、当前版本、启停状态、最近反馈摘要）</td></tr>
+              <tr><th scope="row"><code>POST /subscriptions</code></th><td>新建订阅并自动发布 <code>v1</code>：仅需从 <code>jellyfin_users</code> 选择 <code>userId</code>（无需再录密码），配置连接方式、画质/码率、刷新间隔、最低版本及可选自定义 <code>token</code>（16–128 位 URL 安全字符，留空自动生成 43 位随机令牌）；返回订阅信息与相对链接 <code>/api/jellyfin-subscription/client/config#&lt;token&gt;</code></td></tr>
+              <tr><th scope="row"><code>PUT /subscriptions/:id</code></th><td>更新订阅配置（备注、托管 <code>userId</code>、连接方式、画质/码率、刷新间隔、最低版本），快照有实质变化时自动发布新版本 <code>revision + 1</code></td></tr>
+              <tr><th scope="row"><code>DELETE /subscriptions/:id</code></th><td>删除订阅、版本历史与反馈记录（不删除托管用户与 Jellyfin 账号）</td></tr>
+              <tr><th scope="row"><code>PATCH /subscriptions/:id/state</code></th><td>启停订阅（<code>{ enabled: boolean }</code>）</td></tr>
+              <tr><th scope="row"><code>POST /subscriptions/:id/link</code></th><td>按需返回该订阅的相对订阅链接（<code>{ link: "/api/jellyfin-subscription/client/config#&lt;token&gt;" }</code>），供详情页复制到剪贴板</td></tr>
+              <tr><th scope="row"><code>POST /subscriptions/:id/token</code></th><td>随机轮换（<code>{ token: "" }</code>）或手动指定自定义令牌（16–128 位 URL 安全字符），旧链接立即失效，返回新相对链接</td></tr>
+              <tr><th scope="row"><code>GET /subscriptions/:id/versions</code></th><td>查询该订阅历史版本列表（按 <code>revision</code> 倒序，仅含脱敏 <code>summary</code>、<code>note</code> 与 <code>createdAt</code>）</td></tr>
+              <tr><th scope="row"><code>POST /subscriptions/:id/rollback</code></th><td>回滚至指定历史版本（<code>{ targetRevision, expectedRevision }</code>），以该历史快照生成 <code>current_revision + 1</code> 新版本</td></tr>
+              <tr><th scope="row"><code>GET /subscriptions/:id/feedback</code></th><td>查询该订阅最近 50 条设备应用反馈</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>3. 客户端协议（面向 <code>z-jellyfin-player</code>）</h3>
+        <p>服务端归口在 <code>/api/jellyfin-subscription/client</code> 下提供配置拉取与反馈上报接口；<strong>客户端不限制订阅链接的具体路径</strong>，只要链接合法且包含 <code>#&lt;token&gt;</code>，即可直连默认路径或任意反代路径。</p>
+        <p><strong>① 拉取订阅配置</strong>：默认端点 <code>GET /api/jellyfin-subscription/client/config</code>（公开路由，支持反代映射为任意路径）</p>
+        <ul>
+          <li><strong>必需请求头</strong>：<code>Authorization: Bearer &lt;token&gt;</code>、<code>X-Client-Version-Code: &lt;正整数构建号&gt;</code>。</li>
+          <li><strong>可选增量头</strong>：<code>If-None-Match: "&lt;serverInstanceId&gt;:&lt;subscriptionId&gt;:&lt;revision&gt;"</code>（与客户端缓存的 <code>etag</code> 一致且版本未变时，返回 <code>unchanged: true</code>，客户端仅刷新检查时间，不重建连接与播放器）。</li>
+          <li><strong>反馈地址解耦</strong>：响应中通过 <code>feedbackUrl</code> 返回相对路径（默认 <code>"feedback"</code>，与 <code>config</code> 同目录解析），客户端按当前订阅 URL 解析相对地址即可上报状态，不硬编码固定反馈路径。</li>
+        </ul>
+        <pre><code>// 有新配置时（HTTP 200）
+{
+  "code": 200,
+  "message": "成功",
+  "data": {
+    "unchanged": false,
+    "etag": "\"11111111111111111111111111111111:0123456789abcdef0123456789abcdef:3\"",
+    "feedbackUrl": "feedback",
+    "config": {
+      "schemaVersion": 3,
+      "serverInstanceId": "11111111111111111111111111111111",
+      "subscriptionId": "0123456789abcdef0123456789abcdef",
+      "revision": 3,
+      "minClientVersionCode": 72,
+      "refreshIntervalSeconds": 900,
+      "connection": {
+        "proxy": null,
+        "jellyfin": {
+          "baseUrl": "https://jf.example.com",
+          "username": "alice",
+          "password": "plaintext-password"
+        }
+      },
+      "playback": {
+        "resolution": "1080p",
+        "totalBitrateBps": 4000000
+      }
+    }
+  }
+}
+
+// 版本未变化时（HTTP 200）
+{
+  "code": 200,
+  "message": "成功",
+  "data": {
+    "unchanged": true,
+    "etag": "\"11111111111111111111111111111111:0123456789abcdef0123456789abcdef:3\"",
+    "revision": 3
+  }
+}</code></pre>
+
+        <p><strong>② 上报设备应用状态</strong>：默认端点 <code>POST /api/jellyfin-subscription/client/feedback</code>（同一 Bearer 鉴权，JSON 请求体 ≤ 4 KiB）</p>
+        <pre><code>// 请求体
+{
+  "deviceId": "16至128字符设备唯一标识",
+  "platform": "android",
+  "versionCode": 72,
+  "revision": 3,
+  "status": "applied",
+  "errorCode": ""
+}
+// status 枚举：synced | applied | pending | error
+// errorCode 枚举："" | NETWORK | PROXY_AUTH | JELLYFIN_AUTH | UNSUPPORTED_CONFIG | REVOKED
+// 成功响应：{ "code": 200, "message": "成功" }</code></pre>
+
+        <div class="note">
+          <strong><code>z-jellyfin-player</code> 客户端后续适配要点</strong>：移除原 <code>SubscriptionClient.java</code> 中对固定路径段（<code>/api/v1/subscription/config</code>）和固定 43 位令牌长度的硬编码限制，允许任意合法 <code>http(s)://...#&lt;token&gt;</code> 订阅链接（剥离 fragment 放入 <code>Authorization: Bearer</code>，兼容反代自定义路径与 16–128 位自定义令牌）；外层按统一 <code>{ code, message, data }</code> 解析（<code>code=200</code> 按 <code>data.unchanged</code> 分支，<code>1401/2410</code> 触发 <code>Revoked</code>，<code>2426</code> 触发 <code>Unsupported</code>），反馈请求地址优先按响应中的 <code>data.feedbackUrl</code> 相对订阅 URL 解析；<code>ManagedConfiguration.java</code> 接受 <code>schemaVersion == 3</code>，内部 <code>connection</code>、<code>playback</code> 与 <code>serverInstanceId</code> 语义保持不变。
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计</h2>
+        <p>从左侧主菜单「媒体与订阅 → Jellyfin 订阅」进入 <code>/admin/jellyfin-subscription</code>，沿用全站「晴空流光浅色」主题与 Ant Design 组件规范。页标题右侧显示全局 Jellyfin 与代理状态胶囊，下方依次展示三个页签：<strong>「订阅列表」「用户与媒体库」「连接与代理」</strong>。</p>
+
+        <h3>1. 桌面端 · 订阅列表与右侧详情抽屉</h3>
+        <figure class="mock">
+          <div class="mock-top">
+            <strong>Jellyfin 订阅</strong>
+            <div class="ops">
+              <span class="pill pill-green">Jellyfin 已连接</span>
+              <span class="pill pill-cyan">全局代理已配置</span>
+            </div>
+          </div>
+          <div class="mock-workspace">
+            <div class="mock-side">
+              <span>RSS 管理</span>
+              <span>RSS 下载</span>
+              <span>媒体识别</span>
+              <span class="nav-active">Jellyfin 订阅</span>
+              <span>系统配置</span>
+            </div>
+            <div class="mock-body">
+              <div class="mock-tabs">
+                <span class="tab-active">订阅列表</span>
+                <span>用户与媒体库</span>
+                <span>连接与代理</span>
+              </div>
+              <div class="mock-drawer">
+                <div class="mock-panel">
+                  <div class="mock-row">
+                    <strong>个人订阅（3）</strong>
+                    <div class="ops"><span class="btn">刷新</span><span class="btn btn-primary">新建订阅</span></div>
+                  </div>
+                  <table>
+                    <thead><tr><th>使用者 / 账号</th><th>连接与画质</th><th>版本</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+                    <tbody>
+                      <tr>
+                        <td><strong>妈妈手机</strong><br><span style="color:#4b617a">Jellyfin: mom</span></td>
+                        <td><span class="pill pill-cyan">全局代理</span> 1080p · 4 Mbps</td>
+                        <td>v3</td>
+                        <td><span class="pill pill-green">启用</span></td>
+                        <td class="ops"><span class="btn">详情</span><span class="btn">复制链接</span></td>
+                      </tr>
+                      <tr>
+                        <td><strong>客厅平板</strong><br><span style="color:#4b617a">Jellyfin: living</span></td>
+                        <td><span class="pill pill-gray">直连</span> 4K · 自动</td>
+                        <td>v2</td>
+                        <td><span class="pill pill-green">启用</span></td>
+                        <td class="ops"><span class="btn">详情</span><span class="btn">复制链接</span></td>
+                      </tr>
+                      <tr>
+                        <td><strong>临时访客</strong><br><span style="color:#4b617a">Jellyfin: guest</span></td>
+                        <td><span class="pill pill-gray">直连</span> 720p · 3 Mbps</td>
+                        <td>v1</td>
+                        <td><span class="pill pill-red">已停用</span></td>
+                        <td class="ops"><span class="btn">详情</span></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="drawer-box">
+                  <div class="mock-row">
+                    <strong>妈妈手机 · 订阅详情</strong>
+                    <span class="pill pill-green">v3 · 启用</span>
+                  </div>
+                  <div class="ops" style="justify-content:flex-start">
+                    <span class="btn btn-primary">复制链接</span>
+                    <span class="btn">编辑</span>
+                    <span class="btn">重置令牌</span>
+                    <span class="btn">停用</span>
+                    <span class="btn btn-danger">删除</span>
+                  </div>
+                  <div class="mock-field">
+                    <small>当前生效配置（密码已隐藏）</small>
+                    Jellyfin: mom · 全局代理 · 1080p / 4 Mbps · 每 15 分钟检查
+                  </div>
+                  <div class="mock-field">
+                    <small>版本历史</small>
+                    <div class="mock-row"><span><strong>v3</strong> 全局代理变更同步</span><span class="pill pill-cyan">当前</span></div>
+                    <div class="mock-row" style="margin-top:4px"><span><strong>v2</strong> 调整画质为 1080p</span><span class="btn">回滚</span></div>
+                    <div class="mock-row" style="margin-top:4px"><span><strong>v1</strong> 首次创建</span><span class="btn">回滚</span></div>
+                  </div>
+                  <div class="mock-field">
+                    <small>最近设备反馈</small>
+                    android · v72 · 配置 v3 · <span class="pill pill-green">applied</span> · 12-22 17:10
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <figcaption>主列表展示使用者、绑定 Jellyfin 账号、连接方式、画质策略与版本；点击「详情」从右侧展开抽屉管理链接、令牌、版本回滚与设备反馈。</figcaption>
+        </figure>
+
+        <h3>2. 用户与媒体库页签 &amp; 连接与代理页签</h3>
+        <div class="phones">
+          <figure class="mock">
+            <div class="mock-top"><strong>用户与媒体库（托管用户）</strong><div class="ops"><span class="btn">纳管已有用户</span><span class="btn btn-primary">新建用户</span></div></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="mock-row">
+                  <div><strong>mom</strong> <span class="pill pill-cyan">1 条订阅</span><br><small style="color:#4b617a">媒体库：剧集、电影（已选 2/4）</small></div>
+                  <div class="ops"><span class="btn">配置媒体库</span><span class="btn">重置密码</span></div>
+                </div>
+                <div class="mock-row" style="border-top:1px solid #d6e7f5;padding-top:8px">
+                  <div><strong>living</strong> <span class="pill pill-cyan">1 条订阅</span><br><small style="color:#4b617a">媒体库：全部媒体库</small></div>
+                  <div class="ops"><span class="btn">配置媒体库</span><span class="btn">重置密码</span></div>
+                </div>
+                <div class="mock-field">
+                  <small>配置媒体库弹窗示意</small>
+                  [ ] 允许访问全部媒体库<br>
+                  [x] 剧集（series） &nbsp; [x] 电影（movies） &nbsp; [ ] 纪录片
+                </div>
+              </div>
+            </div>
+            <figcaption>仅维护纳入 <code>jellyfin_users</code> 的托管用户，支持新建、纳管已有普通用户、实时调整媒体库勾选及重置密码（重置后自动联动更新关联订阅）。</figcaption>
+          </figure>
+
+          <figure class="mock">
+            <div class="mock-top"><strong>连接与代理</strong><span class="btn btn-primary">保存设置</span></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="mock-field">
+                  <small>全局 Jellyfin 服务（只读引用自系统配置）</small>
+                  http://jellyfin:8096 · <span class="pill pill-green">已连接</span>
+                </div>
+                <div class="mock-field">
+                  <small>客户端访问地址（可选覆盖，留空则沿用上方全局地址）</small>
+                  https://jf.example.com
+                </div>
+                <div class="mock-grid-2">
+                  <div class="mock-field"><small>HTTP 代理主机</small>proxy.example.com</div>
+                  <div class="mock-field"><small>端口</small>8080</div>
+                  <div class="mock-field"><small>代理账号（可选）</small>home-proxy</div>
+                  <div class="mock-field"><small>代理密码（留空保持）</small>••••••••</div>
+                </div>
+                <div class="mock-row">
+                  <span style="color:#4b617a">保存后将自动同步 1 条使用全局代理的启用订阅</span>
+                  <span class="btn btn-danger">清空代理</span>
+                </div>
+              </div>
+            </div>
+            <figcaption>统一维护可选客户端覆盖地址与全局唯一 HTTP 代理，保存变更后自动为受影响启用订阅发布新版本。</figcaption>
+          </figure>
+        </div>
+
+        <h3>3. 移动端适配</h3>
+        <p>手机端通过左上角抽屉进入「Jellyfin 订阅」，三个页签保持同一顺序；订阅列表卡片/表格自适应滚动，详情抽屉全宽展开，新建订阅表单单列纵排。复制链接时根据当前访问源与部署前缀自动生成完整链接；若为 HTTP 地址，提示仅限局域网直连或建议公网改用 HTTPS。</p>
+      </section>
+
+      <section id="steps">
+        <h2>分阶段交付步骤</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">步骤</th><th scope="col">交付内容</th><th scope="col">验收与确认节点</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">步骤 1<br>数据模型与显式迁移</th>
+                <td>新增显式 TypeORM 迁移创建 4 张业务表（<code>jellyfin_users</code>、<code>jellyfin_subscriptions</code>、<code>jellyfin_subscription_versions</code>、<code>jellyfin_subscription_feedbacks</code>）及实体模型；扩展 <code>ApiCode</code>（<code>2410</code>、<code>2426</code>）。</td>
+                <td>隔离库验证迁移 <code>up</code> / <code>down</code> 可逆，外键约束（<code>ON DELETE RESTRICT</code> 与级联删除）及唯一索引正确。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 2<br>托管用户/媒体库与全局代理</th>
+                <td>扩展 <code>JellyfinClient</code>（读取全部媒体库、读取/新建用户、登录校验、重置密码、安全合并写回用户 Policy）；实现托管用户 CRUD/纳管/改密联动与「连接与代理」读写及自动同步。</td>
+                <td>单测覆盖新建用户、纳管已有用户（校验密码与重置密码）、媒体库更新不破坏其他 Policy、托管用户被引用禁止移除及代理受引用拦截。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 3<br>订阅全生命周期与客户端协议</th>
+                <td>实现订阅 CRUD、保存即自动发布、历史版本回滚、令牌生成/自定义/轮换与复制链接、启停及 <code>GET /api/jellyfin-subscription/client/config</code>、<code>POST /api/jellyfin-subscription/client/feedback</code> 客户端协议与限流。</td>
+                <td>全量单测覆盖协议状态码（<code>200</code> / <code>unchanged</code> / <code>1401</code> / <code>2410</code> / <code>2426</code> / <code>1429</code>）、直连自动提升最低版本、回滚单调递增、自定义令牌校验与 50 条反馈裁剪。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 4<br>前端界面与全量验收</th>
+                <td>接入主菜单「Jellyfin 订阅」及 3 个页签、新建/编辑订阅弹窗、右侧详情抽屉、用户与媒体库配置弹窗；同步更新 <code>README.md</code> 码表与 <code>统一页面布局.html</code> 菜单清单。</td>
+                <td>通过 <code>pnpm lint</code>、<code>pnpm build</code>、全量后端测试及桌面/移动端浏览器实测验收，确认后即可启动 <code>z-jellyfin-player</code> 客户端适配。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">复用全局 Jellyfin 与覆盖地址</th><td>不要求单独创建 Jellyfin 服务；未配置全局 Jellyfin 时页面给出引导提示。配置 <code>clientBaseUrl</code> 后下发快照使用覆盖地址，留空则回退全局 <code>integration.jellyfin.baseUrl</code>。</td></tr>
+              <tr><th scope="row">全局唯一代理与直连模式</th><td>仅维护一套代理配置；切换订阅为直连时快照 <code>connection.proxy</code> 为 <code>null</code> 且 <code>minClientVersionCode &gt;= 72</code>；修改代理配置后受影响的启用订阅自动发布新版本；代理仍被启用订阅使用时禁止清空。</td></tr>
+              <tr><th scope="row">托管用户表与订阅候选隔离</th><td>新建订阅仅展示 <code>jellyfin_users</code> 中的托管用户（无需再录密码），未纳管的 Jellyfin 用户及管理员不出现在候选中；「用户与媒体库」支持新建用户和纳管已有普通用户（错误密码返回 <code>2401</code>，校验通过或重置密码后入表）；托管用户在 Jellyfin 被删后列表标红且禁止用于新建订阅。</td></tr>
+              <tr><th scope="row">媒体库权限与引用保护</th><td>切换「全部媒体库」与勾选部分媒体库实时在 Jellyfin 生效，且不改动用户原有其他 Policy 字段；托管用户仍被订阅引用时禁止移除（返回 <code>1409</code>）；删除订阅或移除托管记录均不删除 Jellyfin 账号。</td></tr>
+              <tr><th scope="row">自动发布、回滚与重置密码联动</th><td>修改订阅连接/画质/用户后自动递增 <code>revision</code>；仅改备注不递增版本；回滚历史版本生成 <code>current_revision + 1</code>；在用户页重置已绑定用户密码自动为关联启用订阅发布新版本。</td></tr>
+              <tr><th scope="row">客户端协议、任意链接与安全隔离</th><td>客户端端点统一归口 <code>/api/jellyfin-subscription/client/config</code> 与 <code>/api/jellyfin-subscription/client/feedback</code>，按统一 HTTP <code>200</code> + <code>{ code, message, data }</code> 返回并下发 <code>feedbackUrl</code>；不对订阅链接反代路径做硬编码限制，支持 16–128 位自定义令牌（默认 43 位随机串），正确处理 <code>If-None-Match</code> 未变更、无效令牌（<code>1401</code>）、停用（<code>2410</code>）、旧版客户端（<code>2426</code>）与限流（<code>1429</code>）；管理列表接口不泄露明文密码与令牌。</td></tr>
+              <tr><th scope="row">前端交互与响应式</th><td>桌面端与 390px 移动端三页签、详情抽屉与弹窗布局清晰无溢出；复制链接按当前源自动拼接完整 URL 并在 HTTP 访问时给出公网安全提示。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

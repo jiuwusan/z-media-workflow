@@ -12,6 +12,8 @@ export enum ApiCode {
   InternalError = 1500,
   Unavailable = 1503,
   InvalidCredentials = 2401,
+  SubscriptionDisabled = 2410,
+  ClientVersionTooOld = 2426,
 }
 
 /** API 的统一 JSON 响应，接口没有额外内容时省略 data。 */

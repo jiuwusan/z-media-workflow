@@ -4,6 +4,10 @@ const { test } = require('node:test');
 const { createConnection } = require('mysql2/promise');
 const { DataSource } = require('typeorm');
 const { databaseOptions } = require('../src/database/database-options');
+const { JellyfinSubscriptionFeedback } = require('../src/model/jellyfin-subscription-feedback.entity');
+const { JellyfinSubscriptionVersion } = require('../src/model/jellyfin-subscription-version.entity');
+const { JellyfinSubscription } = require('../src/model/jellyfin-subscription.entity');
+const { JellyfinUser } = require('../src/model/jellyfin-user.entity');
 const { RssMedia } = require('../src/model/rss-media.entity');
 const { RssMediaRecord } = require('../src/model/rss-media-record.entity');
 
@@ -32,11 +36,13 @@ test('database baseline initializes new schemas and preserves existing developme
       'AddRssMediaMixedDir1797482400000',
       'AddWebhookSystemConfigs1797487200000',
       'MigrateSingleAdminToSystemConfigs1797558000000',
+      'CreateJellyfinSubscriptions1797938100000',
     ]);
-    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin] = migrations;
+    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin, jellyfinSubscriptions] = migrations;
     assert.deepEqual(await source.runMigrations(), []);
     const tables = await source.query('SELECT TABLE_NAME name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');
     assert.deepEqual(tables.map(row => row.name).sort(), [
+      'jellyfin_subscription_feedbacks', 'jellyfin_subscription_versions', 'jellyfin_subscriptions', 'jellyfin_users',
       'media_recognition_records', 'media_technical_options', 'migrations', 'rss_downloads', 'rss_media', 'system_configs',
     ]);
 
@@ -55,6 +61,133 @@ test('database baseline initializes new schemas and preserves existing developme
     // 空库迁移后不应自动创建 auth.admin，保留首次 /setup 引导。
     assert.equal(await settings('auth.admin'), null);
 
+    // 验证 Jellyfin 订阅四张表的实体读写、唯一约束、RESTRICT/CASCADE 外键与迁移回退。
+    const jfUserRepo = source.getRepository(JellyfinUser);
+    const jfSubRepo = source.getRepository(JellyfinSubscription);
+    const jfVerRepo = source.getRepository(JellyfinSubscriptionVersion);
+    const jfFbRepo = source.getRepository(JellyfinSubscriptionFeedback);
+
+    const savedJfUser = await jfUserRepo.save(jfUserRepo.create({
+      jellyfinUserId: 'f'.repeat(32),
+      jellyfinUsername: 'alice',
+      jellyfinPassword: 'secret-password',
+      note: '客厅电视',
+    }));
+    await assert.rejects(() => jfUserRepo.save(jfUserRepo.create({
+      jellyfinUserId: 'f'.repeat(32),
+      jellyfinUsername: 'alice-dup',
+      jellyfinPassword: 'secret-password',
+      note: null,
+    })));
+
+    const subId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const subIdCase = 'c1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const token = 'Sample-Token-Value-123456';
+    await jfSubRepo.save(jfSubRepo.create({
+      id: subId,
+      label: '客厅电视订阅',
+      userId: savedJfUser.id,
+      useProxy: false,
+      resolution: '1080p',
+      totalBitrateBps: 4_000_000,
+      refreshIntervalSeconds: 900,
+      minClientVersionCode: 72,
+      enabled: true,
+      currentRevision: 1,
+      token,
+    }));
+    // 验证明文令牌唯一索引大小写敏感：相同大小写冲突，不同大小写允许共存。
+    await assert.rejects(() => jfSubRepo.save(jfSubRepo.create({
+      id: 'b1b2c3d4e5f60718293a4b5c6d7e8f90',
+      label: '重复令牌',
+      userId: savedJfUser.id,
+      useProxy: false,
+      resolution: '1080p',
+      totalBitrateBps: 4_000_000,
+      refreshIntervalSeconds: 900,
+      minClientVersionCode: 72,
+      enabled: true,
+      currentRevision: 1,
+      token,
+    })));
+    await jfSubRepo.save(jfSubRepo.create({
+      id: subIdCase,
+      label: '大小写区分令牌',
+      userId: savedJfUser.id,
+      useProxy: false,
+      resolution: '1080p',
+      totalBitrateBps: 4_000_000,
+      refreshIntervalSeconds: 900,
+      minClientVersionCode: 72,
+      enabled: true,
+      currentRevision: 1,
+      token: token.toLowerCase(),
+    }));
+    await jfSubRepo.delete({ id: subIdCase });
+    // 被订阅引用的托管用户受 ON DELETE RESTRICT 保护，不能直接删除。
+    await assert.rejects(() => jfUserRepo.delete({ id: savedJfUser.id }));
+
+    const summary = {
+      useProxy: false,
+      proxyHost: null,
+      proxyPort: null,
+      jellyfinBaseUrl: 'https://jf.example.com',
+      jellyfinUsername: 'alice',
+      resolution: '1080p',
+      totalBitrateBps: 4_000_000,
+      refreshIntervalSeconds: 900,
+      minClientVersionCode: 72,
+    };
+    const savedVer = await jfVerRepo.save(jfVerRepo.create({
+      subscriptionId: subId,
+      revision: 1,
+      snapshotJson: '{"schemaVersion":3}',
+      summaryJson: summary,
+      note: '首次创建',
+    }));
+    assert.deepEqual((await jfVerRepo.findOneByOrFail({ id: savedVer.id })).summaryJson, summary);
+    await assert.rejects(() => jfVerRepo.save(jfVerRepo.create({
+      subscriptionId: subId,
+      revision: 1,
+      snapshotJson: '{}',
+      summaryJson: summary,
+      note: '重复版本',
+    })));
+
+    const deviceId = 'device-living-room-tv-01';
+    await jfFbRepo.save(jfFbRepo.create({
+      subscriptionId: subId,
+      deviceId,
+      platform: 'android',
+      versionCode: 72,
+      revision: 1,
+      status: 'applied',
+      errorCode: '',
+      seenAt: new Date('2026-12-22T12:00:00.000Z'),
+    }));
+    await assert.rejects(() => jfFbRepo.save(jfFbRepo.create({
+      subscriptionId: subId,
+      deviceId,
+      platform: 'android',
+      versionCode: 72,
+      revision: 1,
+      status: 'synced',
+      errorCode: '',
+      seenAt: new Date('2026-12-22T12:01:00.000Z'),
+    })));
+
+    // 删除订阅级联清理版本和反馈，之后可删除无引用的托管用户。
+    await jfSubRepo.delete({ id: subId });
+    assert.equal(await jfVerRepo.countBy({ subscriptionId: subId }), 0);
+    assert.equal(await jfFbRepo.countBy({ subscriptionId: subId }), 0);
+    await jfUserRepo.delete({ id: savedJfUser.id });
+
+    // 验证 Jellyfin 订阅迁移回退清理四张表及全局配置键，再回退 singleAdmin 验证旧管理员迁移。
+    await source.query("INSERT INTO system_configs (name, `value`) VALUES ('jellyfin.subscription', '{\"serverInstanceId\":\"x\"}')");
+    await source.undoLastMigration();
+    assert.equal(await settings('jellyfin.subscription'), null);
+    assert.deepEqual(await source.query("SHOW TABLES LIKE 'jellyfin_%'"), []);
+
     // 验证单管理员迁移在存在旧 users 表管理员时的升级与回退：忽略禁用/删除/普通用户，迁入首个可用管理员。
     await source.undoLastMigration();
     assert.equal((await source.query('SHOW TABLES LIKE ?', ['users'])).length, 1);
@@ -63,7 +196,7 @@ test('database baseline initializes new schemas and preserves existing developme
              ('disabled_admin', ?, ?, 'admin', 1, 0, 2),
              ('real_admin', ?, ?, 'admin', 0, 0, 3)`,
       ['a'.repeat(64), '1'.repeat(32), 'b'.repeat(64), '2'.repeat(32), 'c'.repeat(64), '3'.repeat(32)]);
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name]);
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['users']), []);
     assert.deepEqual(await settings('auth.admin'), {
       username: 'real_admin',
@@ -73,6 +206,7 @@ test('database baseline initializes new schemas and preserves existing developme
     });
 
     // 回退后恢复 users 表中的管理员行并清理 auth.admin
+    await source.undoLastMigration();
     await source.undoLastMigration();
     assert.equal(await settings('auth.admin'), null);
     const restoredUsers = await source.query('SELECT username, password_hash, password_salt, role, session_version FROM users');
@@ -84,7 +218,7 @@ test('database baseline initializes new schemas and preserves existing developme
       session_version: 3,
     }]);
     await source.query('DELETE FROM users');
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name]);
     assert.equal(await settings('auth.admin'), null);
 
     const jellyfinItemId = 'a'.repeat(32);
@@ -120,7 +254,8 @@ test('database baseline initializes new schemas and preserves existing developme
     assert.equal(updatedMedia.status, 'blocked');
     assert.equal(updatedMedia.cleanupNote, '已屏蔽');
 
-    // 回退 singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
+    // 回退 jellyfinSubscriptions / singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
+    await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
     const webhookRows = await source.query("SELECT name FROM system_configs WHERE name IN ('integration.feishu', 'integration.dingtalk')");
@@ -144,7 +279,7 @@ test('database baseline initializes new schemas and preserves existing developme
     const [zeroId, twelveId] = [randomUUID(), randomUUID()];
     await source.query("INSERT INTO rss_media (id, name, season_number) VALUES (?, 'Zero', 0), (?, 'Twelve', 12)", [zeroId, twelveId]);
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), [
-      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name,
+      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name,
     ]);
     const migratedRows = await source.query('SELECT id, season_number FROM rss_media WHERE id IN (?, ?, ?)', [savedMedia.id, zeroId, twelveId]);
     const migratedById = new Map(migratedRows.map(row => [row.id, row.season_number]));
@@ -155,13 +290,16 @@ test('database baseline initializes new schemas and preserves existing developme
     await mediaRepo.delete({ id: zeroId });
     await mediaRepo.delete({ id: twelveId });
 
-    // 回退全部 8 项非基线迁移并验证基线不可回退
-    for (let i = 0; i < 8; i++) await source.undoLastMigration();
+    // 回退全部 9 项非基线迁移并验证基线不可回退
+    for (let i = 0; i < 9; i++) await source.undoLastMigration();
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['media_recognition_records']), []);
     await assert.rejects(() => source.undoLastMigration(), /基线不可回退/);
 
     // 验证从基线重新完整迁移
-    const nonBaseline = [mediaRecognition.name, mediaTimestamps.name, mediaStatus.name, seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name];
+    const nonBaseline = [
+      mediaRecognition.name, mediaTimestamps.name, mediaStatus.name, seasonList.name,
+      downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name,
+    ];
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), nonBaseline);
   } finally {
     if (source.isInitialized) await source.destroy();
