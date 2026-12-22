@@ -3,6 +3,7 @@ import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthController } from './controller/auth.controller';
 import { HealthController } from './controller/health.controller';
+import { JellyfinSubscriptionController } from './controller/jellyfin-subscription.controller';
 import { MediaRecognitionController } from './controller/media-recognition.controller';
 import { RssDownloadController } from './controller/rss-download.controller';
 import { RssDownloadCallbackController } from './controller/rss-download-callback.controller';
@@ -21,6 +22,7 @@ import { DeepSeekService } from './service/deepseek.service';
 import { RssMediaDeepSeekService } from './service/rss-media-deepseek.service';
 import { HealthService } from './service/health.service';
 import { JellyfinService } from './service/jellyfin.service';
+import { JellyfinSubscriptionAdminService } from './service/jellyfin-subscription-admin.service';
 import { MediaRecognitionCompletionService } from './service/media-recognition-completion.service';
 import { MediaRecognitionMatcherService } from './service/media-recognition-matcher.service';
 import { MediaRecognitionService } from './service/media-recognition.service';
@@ -54,7 +56,7 @@ import { WorkflowNotificationService } from './service/workflow-notification.ser
       manualInitialization: true,
     }),
   ],
-  controllers: [AuthController, HealthController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssMediaController, RssNotificationProbeController, RssController, SetupController, SystemConfigController],
+  controllers: [AuthController, HealthController, JellyfinSubscriptionController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssMediaController, RssNotificationProbeController, RssController, SetupController, SystemConfigController],
   providers: [
     AuthService,
     DatabaseService,
@@ -62,6 +64,7 @@ import { WorkflowNotificationService } from './service/workflow-notification.ser
     RssMediaDeepSeekService,
     HealthService,
     JellyfinService,
+    JellyfinSubscriptionAdminService,
     MediaRecognitionCompletionService,
     MediaRecognitionMatcherService,
     MediaRecognitionService,

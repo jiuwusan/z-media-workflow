@@ -1,4 +1,5 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
+import { ApiCode } from '../model/api-response.model';
 import type { JellyfinMedia, RecognitionLibrary } from '../model/media-recognition.model';
 import { SystemConfigServiceName } from '../model/system-config.entity';
 import { isJsonObject } from '../util/rss-items';
@@ -7,6 +8,37 @@ import { SystemConfigService } from './system-config.service';
 export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
 export type JellyfinSeriesSummary = { id: string; name: string; path: string | null };
 export type JellyfinSeasonSummary = { id: string; seasonNumber: number | null; path: string | null };
+export type JellyfinLibrarySummary = { id: string; name: string; collectionType: string | null };
+export type JellyfinRemoteUser = {
+  id: string;
+  name: string;
+  isAdministrator: boolean;
+  isDisabled: boolean;
+  enableAllFolders: boolean;
+  enabledFolders: string[];
+  policy: Record<string, unknown>;
+};
+
+const authClientHeader = 'MediaBrowser Client="Z Media Workflow", Device="Server", DeviceId="z-media-workflow", Version="1.0.0"';
+
+/** 解析 Jellyfin 用户对象并保留原始 Policy，供后续安全合并写回。 */
+function parseRemoteUser(item: Record<string, unknown>): JellyfinRemoteUser {
+  const id = jellyfinId(item.Id);
+  const name = typeof item.Name === 'string' ? item.Name.trim() : '';
+  if (!id || !name) throw new ServiceUnavailableException('Jellyfin 用户响应格式无效');
+  const policy = isJsonObject(item.Policy) ? { ...item.Policy } : {};
+  const rawFolders = Array.isArray(policy.EnabledFolders) ? policy.EnabledFolders : [];
+  const enabledFolders = Array.from(new Set(rawFolders.map(jellyfinId).filter((folder): folder is string => folder !== null)));
+  return {
+    id,
+    name,
+    isAdministrator: Boolean(policy.IsAdministrator),
+    isDisabled: Boolean(policy.IsDisabled),
+    enableAllFolders: Boolean(policy.EnableAllFolders),
+    enabledFolders,
+    policy,
+  };
+}
 
 /** 原样提取候选中的远端海报链接。 */
 export function candidatePosterUrl(raw: Record<string, unknown>): string | null {
@@ -52,6 +84,132 @@ export class JellyfinClient {
       }
       return [{ id, name: item.Name, mediaType, locations: item.Locations }];
     });
+  }
+
+  /** 读取 Jellyfin 全部媒体库（不限电影与剧集），供用户可访问媒体库授权勾选。 */
+  async allLibraries(): Promise<JellyfinLibrarySummary[]> {
+    const result = await this.request('/Library/VirtualFolders');
+    if (!Array.isArray(result) || !result.every(isJsonObject)) throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
+    return result.map(item => {
+      const id = jellyfinId(item.ItemId);
+      if (!id || typeof item.Name !== 'string') throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
+      const collectionType = typeof item.CollectionType === 'string' && item.CollectionType.trim() ? item.CollectionType.trim() : null;
+      return { id, name: item.Name, collectionType };
+    });
+  }
+
+  /** 读取 Jellyfin 全部用户及其权限策略摘要。 */
+  async users(): Promise<JellyfinRemoteUser[]> {
+    const result = await this.request('/Users');
+    if (!Array.isArray(result) || !result.every(isJsonObject)) throw new ServiceUnavailableException('Jellyfin 用户列表响应格式无效');
+    return result.map(parseRemoteUser);
+  }
+
+  /** 读取单个 Jellyfin 用户的完整信息与 Policy；用户不存在时返回 null。 */
+  async user(userId: string): Promise<JellyfinRemoteUser | null> {
+    try {
+      const result = await this.request('/Users/' + encodeURIComponent(userId));
+      if (!isJsonObject(result)) throw new ServiceUnavailableException('Jellyfin 用户响应格式无效');
+      return parseRemoteUser(result);
+    } catch (error) {
+      if (error instanceof JellyfinHttpError && error.upstreamStatus === 404) return null;
+      throw error;
+    }
+  }
+
+  /** 在 Jellyfin 中新建普通用户并返回其完整信息。 */
+  async createUser(name: string, password: string): Promise<JellyfinRemoteUser> {
+    try {
+      const result = await this.request('/Users/New', { Name: name, Password: password });
+      if (!isJsonObject(result)) throw new ServiceUnavailableException('Jellyfin 新建用户响应格式无效');
+      return parseRemoteUser(result);
+    } catch (error) {
+      if (error instanceof JellyfinHttpError && (error.upstreamStatus === 400 || error.upstreamStatus === 409)) {
+        throw new ConflictException('Jellyfin 用户名已存在或格式不被接受');
+      }
+      throw error;
+    }
+  }
+
+  /** 使用普通用户名与密码校验 Jellyfin 登录凭据，不携带管理员 API Key。 */
+  async authenticateUser(username: string, password: string): Promise<{ id: string; name: string }> {
+    const signal = AbortSignal.timeout(8_000);
+    try {
+      const response = await fetch(this.baseUrl + '/Users/AuthenticateByName', {
+        method: 'POST',
+        headers: {
+          Authorization: authClientHeader,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ Username: username, Pw: password }),
+        redirect: 'error',
+        signal,
+      });
+      if (response.status === 401) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new UnauthorizedException({ code: ApiCode.InvalidCredentials, message: 'Jellyfin 用户名或密码错误' });
+      }
+      if (response.status === 403) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new BadRequestException('该 Jellyfin 用户已被禁用，无法校验密码');
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new JellyfinHttpError(response.status);
+      }
+      const payload = await response.json() as unknown;
+      if (!isJsonObject(payload) || !isJsonObject(payload.User)) {
+        throw new ServiceUnavailableException('Jellyfin 登录校验响应格式无效');
+      }
+      const user = parseRemoteUser(payload.User);
+      return { id: user.id, name: user.name };
+    } catch (error) {
+      if (error instanceof UnauthorizedException || error instanceof BadRequestException || error instanceof ServiceUnavailableException) {
+        throw error;
+      }
+      throw new ServiceUnavailableException(signal.aborted ? '校验 Jellyfin 用户超时' : '无法连接 Jellyfin，请检查服务地址');
+    }
+  }
+
+  /** 以管理员凭据重置指定 Jellyfin 用户密码，兼容 10.9+ 查询参数路由与旧路径参数路由。 */
+  async resetUserPassword(userId: string, newPassword: string): Promise<void> {
+    const body = { NewPw: newPassword, ResetPassword: false };
+    try {
+      await this.request('/Users/Password?userId=' + encodeURIComponent(userId), body);
+    } catch (error) {
+      if (error instanceof JellyfinHttpError && error.upstreamStatus === 404) {
+        try {
+          await this.request('/Users/' + encodeURIComponent(userId) + '/Password', body);
+          return;
+        } catch (fallbackError) {
+          if (fallbackError instanceof JellyfinHttpError && fallbackError.upstreamStatus === 404) {
+            throw new NotFoundException('Jellyfin 中不存在该用户');
+          }
+          throw fallbackError;
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** 先读取用户完整 Policy，仅合并更新 EnableAllFolders 与 EnabledFolders 两项后写回。 */
+  async updateUserLibraryPolicy(userId: string, enableAllFolders: boolean, enabledFolders: string[]): Promise<JellyfinRemoteUser> {
+    const current = await this.user(userId);
+    if (!current) throw new NotFoundException('Jellyfin 中不存在该用户');
+    const normalizedFolders = enableAllFolders ? [] : Array.from(new Set(enabledFolders));
+    // 必须保留 Jellyfin 原始 Policy 的其余权限字段，避免写回时意外重置转码、播放或管理员开关。
+    const mergedPolicy: Record<string, unknown> = {
+      ...current.policy,
+      EnableAllFolders: enableAllFolders,
+      EnabledFolders: normalizedFolders,
+    };
+    await this.request('/Users/' + encodeURIComponent(userId) + '/Policy', mergedPolicy);
+    return {
+      ...current,
+      enableAllFolders,
+      enabledFolders: normalizedFolders,
+      policy: mergedPolicy,
+    };
   }
 
   /** 刷新指定媒体库条目及其目录，不发起全局库扫描。 */
@@ -228,6 +386,13 @@ export class JellyfinClient {
 export class JellyfinService {
   /** 复用系统配置及其缓存。 */
   constructor(private readonly configs: SystemConfigService) {}
+
+  /** 读取系统配置中全局 Jellyfin 的地址与就绪状态，不抛出未配置异常。 */
+  async readConfig(): Promise<{ baseUrl: string | null; configured: boolean }> {
+    const config = await this.configs.get<{ baseUrl: string | null; apiKey: string | null }>('integration.' + SystemConfigServiceName.Jellyfin);
+    const baseUrl = typeof config?.baseUrl === 'string' && config.baseUrl.trim() ? config.baseUrl.trim().replace(/\/+$/u, '') : null;
+    return { baseUrl, configured: Boolean(baseUrl && config?.apiKey) };
+  }
 
   /** 为当前操作建立使用已配置服务地址的客户端。 */
   async connect(): Promise<JellyfinClient> {
