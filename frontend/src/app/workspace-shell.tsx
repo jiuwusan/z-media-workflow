@@ -1,6 +1,6 @@
 'use client';
 
-import { DownloadOutlined, HomeOutlined, LogoutOutlined, MenuOutlined, SettingOutlined, UserOutlined, VideoCameraOutlined, WifiOutlined } from '@ant-design/icons';
+import { DownloadOutlined, HomeOutlined, LogoutOutlined, MenuOutlined, PlayCircleOutlined, SettingOutlined, UserOutlined, VideoCameraOutlined, WifiOutlined } from '@ant-design/icons';
 import { Alert, Button, Drawer, Spin, Tag } from 'antd';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -27,6 +27,7 @@ const menuGroups = [
       { href: '/admin/rss', label: 'RSS 管理', icon: WifiOutlined },
       { href: '/admin/rss-download', label: 'RSS 下载', icon: DownloadOutlined },
       { href: '/admin/media-recognition', label: '媒体识别', icon: VideoCameraOutlined },
+      { href: '/admin/jellyfin-subscription', label: 'Jellyfin 订阅', icon: PlayCircleOutlined },
     ],
   },
   {

@@ -103,7 +103,7 @@
     <main>
       <section id="scope">
         <h2>范围与菜单</h2>
-        <p>登录后的首页、媒体与订阅模块（RSS 管理、RSS 下载、媒体识别）和系统配置共用一个布局。登录与首次初始化继续使用独立的居中表单。系统采用单管理员模式，登录后全部菜单可见。</p>
+        <p>登录后的首页、媒体与订阅模块（RSS 管理、RSS 下载、媒体识别、Jellyfin 订阅）和系统配置共用一个布局。登录与首次初始化继续使用独立的居中表单。系统采用单管理员模式，登录后全部菜单可见。</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th scope="col">菜单</th><th scope="col">内容</th></tr></thead>
@@ -112,6 +112,7 @@
               <tr><th scope="row">RSS 管理</th><td>浏览与维护 qBittorrent 根目录 RSS 订阅及文章列表。</td></tr>
               <tr><th scope="row">RSS 下载</th><td>管理自动下载规则、下载记录、媒体参数与 qBittorrent 回调通知。</td></tr>
               <tr><th scope="row">媒体识别</th><td>对接 Jellyfin 执行电影与剧集自动/手动识别并追踪识别记录。</td></tr>
+              <tr><th scope="row">Jellyfin 订阅</th><td>复用全局 Jellyfin，管理全局唯一 HTTP 代理、托管普通用户与可访问媒体库权限、个人订阅链接与客户端状态反馈。</td></tr>
               <tr><th scope="row">系统配置</th><td>管理 Jellyfin、qBittorrent、DeepSeek 及飞书/钉钉 Webhook 通知配置。</td></tr>
             </tbody>
           </table>
@@ -126,7 +127,7 @@
           <div class="preview-top"><strong>Z Media Workflow</strong><span>管理员账号 <span class="preview-button">退出登录</span></span></div>
           <div class="desktop-preview">
             <ul class="preview-menu" aria-label="桌面菜单示意">
-              <li class="selected">首页</li><li>RSS 管理</li><li>RSS 下载</li><li>媒体识别</li><li>系统配置</li>
+              <li class="selected">首页</li><li>RSS 管理</li><li>RSS 下载</li><li>媒体识别</li><li>Jellyfin 订阅</li><li>系统配置</li>
             </ul>
             <div class="preview-main">
               <strong class="preview-title">服务状态</strong>
@@ -155,7 +156,7 @@
               <div class="drawer-panel">
                 <div class="drawer-head"><strong>菜单</strong><span>关闭</span></div>
                 <ul class="preview-menu" aria-label="手机菜单示意">
-                  <li class="selected">首页</li><li>RSS 管理</li><li>RSS 下载</li><li>媒体识别</li><li>系统配置</li>
+                  <li class="selected">首页</li><li>RSS 管理</li><li>RSS 下载</li><li>媒体识别</li><li>Jellyfin 订阅</li><li>系统配置</li>
                 </ul>
                 <div class="drawer-user"><span class="preview-button">添加到主屏幕</span></div>
                 <div class="drawer-user"><span>管理员账号</span><span class="preview-button">退出登录</span></div>
