@@ -192,3 +192,176 @@ test('cleanup keeps episode records linked to another media ID', async () => {
   assert.deepEqual(h.records,[h.whole,h.old]);
   assert.deepEqual(h.deleted,[]);
 });
+
+function jellyfinReplacementHarness(options = {}) {
+  const seasonHash = 'a'.repeat(40);
+  const episodeHash = 'b'.repeat(40);
+  const settings = { enabled: true };
+  const whole = {
+    id: 'season', mediaId: 'media', status: 'completed', type: 'season',
+    seasonNumber: '01', episodes: '01,02,03', torrentFiles: [1, 2, 3],
+    media: {
+      id: 'media', name: 'Flowers Bloom', nameZh: '花落花开', releaseYear: 1995, seasonNumber: '01',
+      mixedDir: '花落花开.Flowers.Bloom.S01.1995.Mixed',
+    },
+    torrentHash: seasonHash, rssName: 'Feed', source: 'rss',
+  };
+  const old = {
+    id: 'old', mediaId: 'media', status: 'completed', type: 'episode',
+    episodes: '01', torrentFiles: [1], torrentHash: episodeHash, rssName: 'Feed', source: 'rss',
+  };
+  const torrents = [
+    {
+      hash: seasonHash, tags: ['Feed'], progress: 1, state: 'stalledUP',
+      contentPath: '/MediasVol3/series/花落花开.Hua.Luo.Hua.Kai.S01.1995.2160p',
+      savePath: '/MediasVol3/series', category: 'seasons',
+    },
+    {
+      hash: episodeHash, tags: ['Feed'], progress: 1, state: 'stoppedUP',
+      contentPath: '/MediasVol3/episodes/花落花开.Flowers.Bloom.S01.1995.Mixed',
+      savePath: '/MediasVol3/episodes', category: 'episodes',
+    },
+  ];
+  const contents = new Map([
+    [seasonHash, [file(1, '01'), file(2, '02'), file(3, '03')].map(entry => ({
+      ...entry, name: '花落花开.Hua.Luo.Hua.Kai.S01.1995.2160p/S01E' + entry.name.slice(-6),
+    }))],
+    [episodeHash, [{ ...file(1, '01'), name: '花落花开.Flowers.Bloom.S01.1995.Mixed/S01E01.mkv' }]],
+  ]);
+  const records = [whole, old];
+  const recognitionUpdates = [];
+  const cached = new Map();
+  const filter = criteria => records.filter(row => Object.entries(criteria).every(([key, value]) =>
+    value?.type === 'in' ? value.value.includes(row[key]) : typeof value === 'object' ? Boolean(row[key]) : row[key] === value));
+  const recordRepo = {
+    find: async ({ where }) => filter(where),
+    findBy: async where => filter(where),
+    countBy: async where => filter(where).length,
+    delete: async criteria => {
+      const target = records.find(row => row.id === criteria.id);
+      records.splice(records.indexOf(target), 1);
+      return { affected: 1 };
+    },
+  };
+  const recognitionRepo = {
+    update: async (where, change) => {
+      recognitionUpdates.push({ where, change });
+      return { affected: 1 };
+    },
+  };
+  const qbClient = {
+    clientKey: 'client',
+    torrents: async q => q?.hashes ? torrents.filter(task => task.hash === q.hashes) : [...torrents],
+    files: async hash => contents.get(hash),
+    deleteTorrentWithFiles: async hash => {
+      const idx = torrents.findIndex(task => task.hash === hash);
+      if (idx >= 0) torrents.splice(idx, 1);
+    },
+  };
+  const jfDeleted = [];
+  const jfRefreshed = [];
+  const jfLibraries = [{
+    id: 'lib-tv', name: 'series', mediaType: 'series',
+    locations: ['/MediasVol3/episodes', '/MediasVol3/series'],
+  }];
+  const jfSeries = options.jfSeries ?? [
+    { id: 'jf-season', name: '花落花开', path: '/MediasVol3/series/花落花开.Hua.Luo.Hua.Kai.S01.1995.2160p' },
+    { id: 'jf-old-mixed', name: '花落花开', path: '/MediasVol3/episodes/花落花开.Flowers.Bloom.S01.1995.Mixed' },
+  ];
+  const jfClient = {
+    libraries: async () => jfLibraries,
+    searchSeries: async term => options.emptySearch ? [] : jfSeries.filter(item => item.name.includes(term)),
+    listSeries: async () => jfSeries,
+    deleteItem: async id => {
+      if (options.failDelete) throw new Error('jellyfin delete failed');
+      jfDeleted.push(id);
+    },
+    refreshLibrary: async id => { jfRefreshed.push(id); },
+  };
+  const jellyfinService = {
+    connect: async () => {
+      if (options.unconfigured) throw new Error('请先配置 Jellyfin 服务地址和 API Key');
+      return jfClient;
+    },
+  };
+  const service = new RssDownloadReplacementService(
+    {
+      getRepository: async entity => entity?.name === 'MediaRecognitionRecord' ? recognitionRepo : recordRepo,
+      withAdvisoryLock: async (_key, work) => work(),
+    },
+    { get: async () => settings },
+    { snapshot: async () => ({ settings }) },
+    { connect: async () => qbClient },
+    {
+      getMany: async ids => new Map([...cached].filter(([id]) => ids.includes(id))),
+      save: async (id, state) => { cached.set(id, structuredClone(state)); },
+      delete: async id => { cached.delete(id); },
+    },
+    undefined,
+    jellyfinService,
+  );
+  return { service, whole, old, torrents, contents, records, jfDeleted, jfRefreshed, recognitionUpdates };
+}
+
+test('deletes the old episode Jellyfin series and marks recognition removed after all old episodes are cleaned', async () => {
+  const h = jellyfinReplacementHarness();
+  await h.service.runOnce();
+  assert.deepEqual(h.records, [h.whole]);
+  assert.deepEqual(h.jfDeleted, ['jf-old-mixed']);
+  assert.deepEqual(h.recognitionUpdates, [{
+    where: { jellyfinItemId: 'jf-old-mixed' },
+    change: { status: 'removed', message: '整季替换已清理旧分集并从 Jellyfin 删除' },
+  }]);
+  assert.deepEqual(h.jfRefreshed, []);
+});
+
+test('falls back to listSeries when searchSeries misses due to title mismatch', async () => {
+  const h = jellyfinReplacementHarness({ emptySearch: true });
+  await h.service.runOnce();
+  assert.deepEqual(h.jfDeleted, ['jf-old-mixed']);
+  assert.equal(h.recognitionUpdates.length, 1);
+});
+
+test('waits until all old episode records for the media are removed before deleting the Jellyfin episode directory', async () => {
+  const h = jellyfinReplacementHarness();
+  const secondHash = 'd'.repeat(40);
+  h.records.push({
+    id: 'old-2', mediaId: 'media', status: 'downloading', type: 'episode',
+    episodes: '02', torrentFiles: [1], torrentHash: secondHash, rssName: 'Feed', source: 'rss',
+  });
+  h.torrents.push({
+    hash: secondHash, tags: ['Feed'], progress: 0.5, state: 'downloading',
+    contentPath: '/MediasVol3/episodes/花落花开.Flowers.Bloom.S01.1995.Mixed',
+    savePath: '/MediasVol3/episodes', category: 'episodes',
+  });
+  h.contents.set(secondHash, [{ ...file(1, '02', 0.5), name: '花落花开.Flowers.Bloom.S01.1995.Mixed/S01E02.mkv' }]);
+
+  await h.service.runOnce();
+  assert.equal(h.records.length, 2);
+  assert.deepEqual(h.jfDeleted, []);
+
+  h.torrents[1].progress = 1;
+  h.torrents[1].state = 'stoppedUP';
+  h.contents.get(secondHash)[0].progress = 1;
+  await h.service.runOnce();
+  assert.deepEqual(h.records, [h.whole]);
+  assert.deepEqual(h.jfDeleted, ['jf-old-mixed']);
+});
+
+test('skips Jellyfin deletion if another torrent still occupies the old episode directory and degrades gracefully on delete failure', async () => {
+  const occupied = jellyfinReplacementHarness();
+  occupied.torrents.push({
+    hash: 'e'.repeat(40), tags: ['Manual'], progress: 1, state: 'stalledUP',
+    contentPath: '/MediasVol3/episodes/花落花开.Flowers.Bloom.S01.1995.Mixed',
+    savePath: '/MediasVol3/episodes', category: 'episodes',
+  });
+  await occupied.service.runOnce();
+  assert.deepEqual(occupied.records, [occupied.whole]);
+  assert.deepEqual(occupied.jfDeleted, []);
+
+  const failing = jellyfinReplacementHarness({ failDelete: true });
+  await failing.service.runOnce();
+  assert.deepEqual(failing.records, [failing.whole]);
+  assert.deepEqual(failing.jfDeleted, []);
+  assert.deepEqual(failing.jfRefreshed, ['lib-tv']);
+});
