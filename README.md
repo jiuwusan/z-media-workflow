@@ -9,7 +9,7 @@
 
 ## 本地开发
 
-使用 Node.js 22.22+ 和 `package.json` 指定的 pnpm 版本，先在仓库根目录执行 `pnpm install --frozen-lockfile`。在两个终端分别执行 `pnpm dev:backend` 和 `pnpm dev:frontend`。访问 [http://localhost:3000](http://localhost:3000)。Next.js 将同源 `/api/*` 请求转发到本机 NestJS 的 3001 端口。
+使用 Node.js 22.22+ 和 `package.json` 指定的 pnpm 版本，先在仓库根目录执行 `pnpm install --frozen-lockfile`。在两个终端分别执行 `pnpm dev:backend` 和 `pnpm dev:frontend`。访问 [http://localhost:3000](http://localhost:3000)。Next.js 将同源 `/api/*` 请求转发到本机 NestJS 的 3001 端口。如需在非根路径运行，可通过构建期环境变量 `APP_BASE_PATH` 指定前缀（默认为空即根路径 `/`）。
 
 执行 `pnpm lint` 检查前端，执行 `pnpm build` 构建两个项目。
 
@@ -83,7 +83,31 @@ GitHub Actions 在 `master` 更新后构建镜像并运行 Compose 冒烟验证�
 docker compose --env-file compose.env up -d
 ```
 
-前端在容器内监听 `0.0.0.0:3000`。Compose 通过 `3000:3000` 将端口发布到主机的所有网络接口，可使用任意可达的主机 IP 访问。在 `compose.env` 设置 `IMAGE_TAG` 可部署指定提交的镜像，默认为 `latest`。PM2 在一个容器中运行 Next.js 和 NestJS。
+前端在容器内监听 `0.0.0.0:3000`。本地直接构建镜像默认挂载在根路径 `/`；GitHub Actions 发布的 `jiuwusan/z-media-workflow` 镜像在构建时通过 `ARG APP_BASE_PATH=/mediaflow` 注入子路径 `/mediaflow`（访问容器根路径 `/` 会自动重定向到 `/mediaflow`，运行容器时无需在 `compose.env` 中重复配置 `APP_BASE_PATH`）。Compose 通过 `3000:3000` 将端口发布到主机的所有网络接口，可使用任意可达的主机 IP 访问。在 `compose.env` 设置 `IMAGE_TAG` 可部署指定提交的镜像，默认为 `latest`。PM2 在一个容器中运行 Next.js 和 NestJS。
+
+通过 Nginx 反代到非根目录 `/mediaflow` 时，遵循 Next.js 默认无尾斜杠规则，同时透传 `location = /mediaflow` 与 `location ^~ /mediaflow/`（`proxy_pass` 末尾不加 `/`）：
+
+```nginx
+location = /mediaflow {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 120s;
+}
+
+location ^~ /mediaflow/ {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 120s;
+}
+```
 
 容器启动时先执行 TypeORM 迁移，成功后再启动 PM2。迁移失败时，容器输出错误并以非零状态退出。用 `docker compose logs app` 查看失败原因。Compose 的 `restart: always` 策略会重新启动退出的容器。
 
@@ -99,5 +123,5 @@ docker compose --env-file compose.env up -d
 
 | 路径 | 用途 |
 | --- | --- |
-| `/api/health` | 检查 Next.js 到 NestJS 的请求链路，供容器存活检查使用 |
-| `/api/health/ready` | 对 MariaDB 执行 `SELECT 1`，对 Redis 执行 `PING`。任一依赖不可用时业务码为 `1503`，`data` 包含各依赖的状态 |
+| `/api/health`（镜像注入前缀时为 `<APP_BASE_PATH>/api/health`） | 检查 Next.js 到 NestJS 的请求链路，供容器存活检查使用 |
+| `/api/health/ready`（镜像注入前缀时为 `<APP_BASE_PATH>/api/health/ready`） | 对 MariaDB 执行 `SELECT 1`，对 Redis 执行 `PING`。任一依赖不可用时业务码为 `1503`，`data` 包含各依赖的状态 |

@@ -4,7 +4,7 @@ const { QueryFailedError } = require('typeorm');
 const { AuthService } = require('../src/service/auth.service.ts');
 const { SessionService } = require('../src/service/session.service.ts');
 const { SetupService } = require('../src/service/setup.service.ts');
-const { adminConfigName, readAdminCredentials } = require('../src/util/auth-request.ts');
+const { adminConfigName, readAdminCredentials, sessionCookieOptions } = require('../src/util/auth-request.ts');
 
 /** 创建内存版 Redis 替身，模拟单管理员会话与限流计数。 */
 function createMemoryRedis() {
@@ -126,4 +126,27 @@ test('AuthService and SessionService authenticate against system_configs.auth.ad
     await assert.rejects(() => auth.login('OWNER', 'BadPass123'), /账号或密码错误/);
   }
   await assert.rejects(() => auth.login('owner', 'OwnerPass123'), /尝试次数过多/);
+});
+
+test('sessionCookieOptions follows APP_BASE_PATH for default root and custom subpath deployments', () => {
+  const previous = process.env.APP_BASE_PATH;
+  try {
+    delete process.env.APP_BASE_PATH;
+    assert.equal(sessionCookieOptions().path, '/api');
+
+    process.env.APP_BASE_PATH = '/mediaflow';
+    assert.equal(sessionCookieOptions().path, '/mediaflow/api');
+
+    process.env.APP_BASE_PATH = '/custom/sub/';
+    assert.equal(sessionCookieOptions().path, '/custom/sub/api');
+
+    process.env.APP_BASE_PATH = '';
+    assert.equal(sessionCookieOptions().path, '/api');
+
+    process.env.APP_BASE_PATH = '/';
+    assert.equal(sessionCookieOptions().path, '/api');
+  } finally {
+    if (previous === undefined) delete process.env.APP_BASE_PATH;
+    else process.env.APP_BASE_PATH = previous;
+  }
 });

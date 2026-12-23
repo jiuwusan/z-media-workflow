@@ -196,7 +196,7 @@ export class RssNotificationService {
       if (!candidate) {
         const host = await client.detectNotificationHost();
         if (!host.callbackUrl) throw new BadRequestException(host.reason ?? '未识别到工具箱地址');
-        candidate = new URL(host.callbackUrl).origin;
+        candidate = host.callbackUrl.slice(0, -rssCallbackPath.length);
       }
     }
     if (!candidate && !required) return undefined;

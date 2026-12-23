@@ -1,4 +1,5 @@
 import type { CookieOptions, Request } from 'express';
+import { readAppBasePath } from './env';
 import { isJsonObject } from './rss-items';
 
 export const sessionCookie = 'z_media_workflow_session';
@@ -40,11 +41,12 @@ export function readAdminCredentials(value: unknown): AdminCredentialsConfig | n
 /** 返回统一的 Cookie 属性，确保登录和退出操作使用同一路径。 */
 export function sessionCookieOptions(): CookieOptions {
   const secure = process.env.AUTH_COOKIE_SECURE;
+  const basePath = readAppBasePath();
   return {
     httpOnly: true,
     sameSite: 'strict',
     secure: secure === 'true' || (secure !== 'false' && process.env.NODE_ENV === 'production'),
-    path: '/api',
+    path: `${basePath}/api`,
   };
 }
 

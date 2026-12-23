@@ -1,6 +1,7 @@
 import { AntdRegistry } from '@ant-design/nextjs-registry';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { withBasePath } from './base-path';
 import { UiTheme } from './ui-theme';
 import './styles.css';
 
@@ -15,16 +16,16 @@ export const metadata: Metadata = {
   title: 'Z Media Workflow',
   description: 'Z Media Workflow 媒体与订阅工作流',
   applicationName: 'Z Media Workflow',
-  manifest: '/manifest.webmanifest',
+  manifest: withBasePath('/manifest.webmanifest'),
   icons: {
     icon: [
-      { url: '/favicon.ico', sizes: 'any' },
-      { url: '/icon.svg', type: 'image/svg+xml' },
-      { url: '/icon-192.png', type: 'image/png', sizes: '192x192' },
-      { url: '/icon-512.png', type: 'image/png', sizes: '512x512' },
+      { url: withBasePath('/favicon.ico'), sizes: 'any' },
+      { url: withBasePath('/icon.svg'), type: 'image/svg+xml' },
+      { url: withBasePath('/icon-192.png'), type: 'image/png', sizes: '192x192' },
+      { url: withBasePath('/icon-512.png'), type: 'image/png', sizes: '512x512' },
     ],
-    shortcut: ['/favicon.ico'],
-    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+    shortcut: [withBasePath('/favicon.ico')],
+    apple: [{ url: withBasePath('/apple-touch-icon.png'), sizes: '180x180', type: 'image/png' }],
   },
   appleWebApp: {
     capable: true,

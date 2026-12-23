@@ -2,6 +2,7 @@ import { createSocket } from 'node:dgram';
 import { lookup } from 'node:dns/promises';
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { readAppBasePath } from './env';
 
 export const rssCallbackPath = '/api/rss/download/callback';
 export const rssNotificationConfigName = 'rss.download.notifications';
@@ -21,13 +22,17 @@ export type RssNotificationPreferences = {
   autorun_program: string;
 };
 
-/** 仅接受普通 HTTP(S) 访问地址，由后端统一追加固定回调路径。 */
+/** 仅接受普通 HTTP(S) 访问基准地址（允许无尾斜杠的安全子路径），由后端统一追加固定回调路径。 */
 export function rssCallbackOrigin(input: string): string | undefined {
-  if (!/^https?:\/\/[a-z0-9.\-:[\]]+\/?$/iu.test(input)) return undefined;
+  const match = /^(https?:\/\/[a-z0-9.\-:[\]]+)((?:\/[a-z0-9._~-]+)*)\/?$/iu.exec(input);
+  if (!match) return undefined;
+  const rawPath = match[2];
+  if (rawPath.split('/').some(segment => segment === '.' || segment === '..')) return undefined;
   const url = URL.parse(input);
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/'
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password
     || url.search || url.hash || !url.hostname) return undefined;
-  return url.origin;
+  const pathname = url.pathname.replace(/\/+$/u, '');
+  return `${url.origin}${pathname}`;
 }
 
 /** 构造固定的 qBittorrent 通知程序，地址和凭据已由调用方校验。 */
@@ -45,10 +50,10 @@ export function describeRssHook(enabled: boolean, command: string, event: Notifi
   if (!value) return { enabled, owner: 'unset' as NotificationOwner, callbackUrl: null };
 
   const target = /\s+"([^"\s]+)"$/u.exec(value)?.[1];
-  if (target && token) {
-    const url = URL.parse(target);
-    if (url && rssCallbackOrigin(url.origin) && value === buildRssHook(event, url.origin, token)) {
-      return { enabled, owner: 'managed' as NotificationOwner, callbackUrl: url.href };
+  if (target && token && target.endsWith(rssCallbackPath)) {
+    const base = rssCallbackOrigin(target.slice(0, -rssCallbackPath.length));
+    if (base && value === buildRssHook(event, base, token)) {
+      return { enabled, owner: 'managed' as NotificationOwner, callbackUrl: target };
     }
   }
   return { enabled, owner: 'external' as NotificationOwner, callbackUrl: null };
@@ -89,7 +94,7 @@ export async function detectRssCallbackHost(
       const ip = addresses.find((address): address is string => !!address && usableAddress(address));
       if (ip) {
         const host = isIP(ip) === 6 ? '[' + ip + ']' : ip;
-        return { ip, callbackUrl: 'http://' + host + ':3000' + rssCallbackPath, reason: null };
+        return { ip, callbackUrl: 'http://' + host + ':3000' + readAppBasePath() + rssCallbackPath, reason: null };
       }
     } catch {
       // DNS 或路由无法核对时交由管理员填写地址。

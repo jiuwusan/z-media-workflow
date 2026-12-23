@@ -26,7 +26,7 @@ const { SessionService } = require('../src/service/session.service.ts');
 const { SystemConfigService } = require('../src/service/system-config.service.ts');
 const { DatabaseService } = require('../src/service/database.service.ts');
 const { RedisService } = require('../src/service/redis.service.ts');
-const { detectRssCallbackHost } = require('../src/util/rss-notification.ts');
+const { buildRssHook, describeRssHook, detectRssCallbackHost, rssCallbackOrigin } = require('../src/util/rss-notification.ts');
 
 const adminToken = 'a'.repeat(43);
 const feedUrl = 'https://example.org/feed.xml';
@@ -266,6 +266,20 @@ test('notification readback reports an upstream failure without losing host dete
   assert.deepEqual(requests, [['GET', preferences, 'Bearer test-key']]);
 });
 
+test('rssCallbackOrigin and describeRssHook support safe subpath bases and reject unsafe URLs', () => {
+  assert.equal(rssCallbackOrigin('https://example.org/mediaflow/'), 'https://example.org/mediaflow');
+  assert.equal(rssCallbackOrigin('http://192.168.1.20:3000/mediaflow'), 'http://192.168.1.20:3000/mediaflow');
+  assert.equal(rssCallbackOrigin('http://example.org/mediaflow?x=1'), undefined);
+  assert.equal(rssCallbackOrigin('http://example.org/a/../b'), undefined);
+  assert.equal(rssCallbackOrigin('http://example.org/"bad"'), undefined);
+  const hook = buildRssHook('completed', 'https://example.org/mediaflow', 'secret-token');
+  assert.deepEqual(describeRssHook(true, hook, 'completed', 'secret-token'), {
+    enabled: true,
+    owner: 'managed',
+    callbackUrl: 'https://example.org/mediaflow/api/rss/download/callback',
+  });
+});
+
 test('notification host detection does not use a loopback or container address as the host IP', async () => {
   const loopback = await detectRssCallbackHost('http://127.0.0.1:8080', false);
   assert.equal(loopback.ip, null);
@@ -326,7 +340,7 @@ test('notification saves require admin, preserve foreign hooks and only patch th
     assert.equal(state.autorun_enabled, true);
     assert.equal(updates.length, 1);
     const manual = { autoConfigure: false, manualOrigin: await app.getUrl(), addedEnabled: true, completedEnabled: false };
-    const invalid = await writeRss(path, 'PUT', { ...manual, manualOrigin: 'http://example.org/path' });
+    const invalid = await writeRss(path, 'PUT', { ...manual, manualOrigin: 'http://example.org/mediaflow?invalid=1' });
     assert.equal(invalid.code, 1400);
     assert.equal(updates.length, 1);
     const unrelatedAddress = new URL(config.baseUrl).origin;

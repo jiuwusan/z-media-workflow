@@ -4,6 +4,7 @@ import { ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { Alert, Button, Descriptions, Form, Input, Space, Spin, Switch, Tag } from 'antd';
 import { useEffect, useState } from 'react';
 import { ApiCode } from '../../../api-response';
+import { appBasePath } from '../../../base-path';
 import { DownloadRequestError, downloadRequest } from './rss-download-api';
 import type { DownloadNotifications, SaveDownloadNotifications } from './rss-download-api';
 import styles from './rss-downloads.module.css';
@@ -17,11 +18,22 @@ const sources = { unset: '未配置命令', managed: '本系统配置', external
 type ManualDraft = { manualOrigin: string; addedEnabled: boolean; completedEnabled: boolean };
 type Conflict = { input: SaveDownloadNotifications; revision: string; labels: string[] };
 
+const rssCallbackPath = '/api/rss/download/callback';
+
+/** 从回调地址中提取包含子路径前缀的基准地址。 */
+function extractCallbackOrigin(address: string): string {
+  const url = new URL(address);
+  const pathname = url.pathname.endsWith(rssCallbackPath)
+    ? url.pathname.slice(0, -rssCallbackPath.length)
+    : '';
+  return `${url.origin}${pathname}`;
+}
+
 /** 优先回填保存过的手动地址，其次使用现有受管地址或识别到的候选地址。 */
 function manualDefaults(result: DownloadNotifications): ManualDraft {
   const address = result.qbittorrent?.added.callbackUrl ?? result.qbittorrent?.completed.callbackUrl ?? result.host.callbackUrl;
   return {
-    manualOrigin: result.manualOrigin ?? (address ? new URL(address).origin : ''),
+    manualOrigin: result.manualOrigin ?? (address ? extractCallbackOrigin(address) : ''),
     addedEnabled: result.qbittorrent?.added.enabled ?? false,
     completedEnabled: result.qbittorrent?.completed.enabled ?? false,
   };
@@ -174,7 +186,7 @@ export function RssDownloadNotifications() {
         onFinish={() => void save({ autoConfigure: false, ...manual, manualOrigin: manual.manualOrigin.trim(),
           expectedRevision: result.revision ?? undefined })}>
         <Form.Item label="本系统访问地址" htmlFor="rss-notification-origin">
-          <Input id="rss-notification-origin" aria-label="本系统访问地址" placeholder="http://192.168.1.20:3000"
+          <Input id="rss-notification-origin" aria-label="本系统访问地址" placeholder={`http://192.168.1.20:3000${appBasePath}`}
             value={manual.manualOrigin} onChange={event => setDraft({ ...manual, manualOrigin: event.target.value })} />
         </Form.Item>
         <div className={styles.notificationEvents}>

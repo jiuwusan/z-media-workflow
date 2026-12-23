@@ -17,6 +17,7 @@ concurrency:
 env:
   IMAGE: jiuwusan/z-media-workflow
   IMAGE_TAG: ${{ github.sha }}
+  APP_BASE_PATH: /mediaflow
 
 jobs:
   docker:
@@ -29,6 +30,8 @@ jobs:
         with:
           context: .
           load: true
+          build-args: |
+            APP_BASE_PATH=${{ env.APP_BASE_PATH }}
           tags: ${{ env.IMAGE }}:${{ env.IMAGE_TAG }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -62,10 +65,10 @@ jobs:
                 REDIS_PORT: "6379"
                 REDIS_PASSWORD: ""
           EOF
-          node scripts/smoke.mjs
+          node scripts/smoke.mjs "http://127.0.0.1:3000${APP_BASE_PATH}"
           node --input-type=module -e "
             import assert from 'node:assert/strict';
-            const response = await fetch('http://127.0.0.1:3000/api/setup/status');
+            const response = await fetch('http://127.0.0.1:3000${APP_BASE_PATH}/api/setup/status');
             assert.equal(response.status, 200);
             assert.deepEqual(await response.json(), { code: 200, message: '成功', data: { initialized: false } });
           "

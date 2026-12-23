@@ -1,3 +1,5 @@
+import { withBasePath } from './base-path';
+
 /** 前端需要据以跳转或刷新状态的业务响应码。 */
 export const ApiCode = {
   Success: 200,
@@ -19,7 +21,7 @@ type ApiResponse<T> = {
 
 /** 请求接口并校验统一的业务响应格式。 */
 async function fetchApi<T>(path: string, options?: RequestInit): Promise<ApiResponse<T>> {
-  const response = await fetch(path, options);
+  const response = await fetch(withBasePath(path), options);
   if (response.status !== 200) throw new Error('API transport failed');
   const result = await response.json() as ApiResponse<T> | null;
   if (!result || typeof result.code !== 'number' || typeof result.message !== 'string') {
@@ -38,8 +40,9 @@ export async function requestApi<T = unknown>(path: string, options?: RequestIni
     result = await fetchApi<T>(path, options);
   }
   if (options?.signal?.aborted) return;
-  if (result.code === ApiCode.Unauthenticated && typeof window !== 'undefined' && window.location.pathname !== '/login') {
-    window.location.replace('/login');
+  const loginPath = withBasePath('/login');
+  if (result.code === ApiCode.Unauthenticated && typeof window !== 'undefined' && window.location.pathname !== loginPath) {
+    window.location.replace(loginPath);
     // 页面即将离开，调用方无需继续显示这次会话错误。
     return;
   }

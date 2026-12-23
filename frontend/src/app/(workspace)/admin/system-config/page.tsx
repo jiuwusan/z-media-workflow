@@ -12,6 +12,7 @@ import {
 import { Alert, Badge, Button, Result, Spin } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiCode, requestApi } from '../../../api-response';
+import { withBasePath } from '../../../base-path';
 import { EditConfig } from './edit-config';
 import { NotificationConfig } from './notification-config';
 import { serviceNames } from './system-config';
@@ -120,7 +121,7 @@ export default function SystemConfigPage() {
     return (
       <main className="workspace">
         <div className="surface">
-          <Result status={403} title={loadError.message} extra={<Button href="/">返回首页</Button>} />
+          <Result status={403} title={loadError.message} extra={<Button href={withBasePath('/')}>返回首页</Button>} />
         </div>
       </main>
     );

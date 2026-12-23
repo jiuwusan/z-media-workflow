@@ -4,6 +4,7 @@ import { CheckOutlined, FilterOutlined, ReloadOutlined, SettingOutlined } from '
 import { Alert, Button, Drawer, Empty, Grid, Result, Spin } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiCode, requestApi } from '../../../api-response';
+import { withBasePath } from '../../../base-path';
 import { ArticlePreview, cleanDescription } from './article-preview';
 import type { ArticlePreviewData } from './article-preview';
 import { FeedEditor, FeedManager } from './feed-manager';
@@ -117,7 +118,7 @@ function RssArticles() {
   }
 
   if (loadError?.code === ApiCode.Forbidden) {
-    return <div className="surface"><Result status={403} title={loadError.message} extra={<Button href="/">返回首页</Button>} /></div>;
+    return <div className="surface"><Result status={403} title={loadError.message} extra={<Button href={withBasePath('/')}>返回首页</Button>} /></div>;
   }
 
   const articles = listArticles(feeds?.find(feed => feed.name === source));

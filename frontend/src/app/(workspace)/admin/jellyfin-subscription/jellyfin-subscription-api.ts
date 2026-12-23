@@ -1,4 +1,5 @@
 import { ApiCode, requestApi } from '../../../api-response';
+import { withBasePath } from '../../../base-path';
 
 export const resolutionOptions = [
   { value: 'auto', label: '自动' },
@@ -171,8 +172,9 @@ export function formatSubscriptionTime(value?: string | null): string {
 
 /** 根据当前浏览器访问源拼出完整的客户端订阅链接。 */
 export function resolveFullSubscriptionLink(relativeLink: string): string {
-  if (typeof window === 'undefined') return relativeLink;
-  return new URL(relativeLink, window.location.origin).href;
+  const prefixed = withBasePath(relativeLink);
+  if (typeof window === 'undefined') return prefixed;
+  return new URL(prefixed, window.location.origin).href;
 }
 
 /** 判断当前后台是否通过非 HTTPS 协议访问，用于复制链接时提醒公网风险。 */

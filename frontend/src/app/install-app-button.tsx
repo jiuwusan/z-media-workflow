@@ -4,6 +4,7 @@ import { MobileOutlined } from '@ant-design/icons';
 import { Button, Modal } from 'antd';
 import Image from 'next/image';
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { withBasePath } from './base-path';
 import styles from './workspace-shell.module.css';
 
 type InstallOutcome = { outcome: 'accepted' | 'dismissed' };
@@ -111,7 +112,7 @@ export function InstallAppButton({ onTrigger }: { onTrigger?: () => void }) {
       >
         <div className={styles.installGuide}>
           <div className={styles.installGuideHeader}>
-            <Image src="/icon.svg" width={48} height={48} alt="" aria-hidden="true" unoptimized className={styles.installGuideIcon} />
+            <Image src={withBasePath('/icon.svg')} width={48} height={48} alt="" aria-hidden="true" unoptimized className={styles.installGuideIcon} />
             <div>
               <strong>Z Media Workflow</strong>
               <p>添加到手机主屏幕后，可像原生应用一样全屏快速打开。</p>
