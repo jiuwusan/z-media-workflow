@@ -73,11 +73,8 @@ export function parseClientBaseUrl(value: unknown): string | null {
   return parsed.href.replace(/\/+$/u, '');
 }
 
-/** 校验并合并全局唯一 HTTP 代理表单；支持密码留空保留原值与清除代理认证。 */
-export function parseGlobalProxy(
-  raw: unknown,
-  existing: JellyfinSubscriptionProxy | null,
-): JellyfinSubscriptionProxy | null {
+/** 校验全局唯一 HTTP 代理表单，账号与密码按实际提交值覆盖保存。 */
+export function parseGlobalProxy(raw: unknown): JellyfinSubscriptionProxy | null {
   if (raw === null) return null;
   if (!isJsonObject(raw)) throw new BadRequestException('代理配置格式无效');
 
@@ -96,11 +93,6 @@ export function parseGlobalProxy(
     throw new BadRequestException('代理端口必须为 1 到 65535 的整数');
   }
 
-  const clearAuth = raw.clearAuth === true;
-  if (clearAuth) {
-    return { type: 'http', host, port, username: '', password: '' };
-  }
-
   if (raw.username !== undefined && raw.username !== null && typeof raw.username !== 'string') {
     throw new BadRequestException('代理账号格式无效');
   }
@@ -113,18 +105,16 @@ export function parseGlobalProxy(
     throw new BadRequestException('代理账号格式无效');
   }
 
-  const inputPassword = typeof raw.password === 'string' ? raw.password : '';
-  if (inputPassword.length > 1024 || /[\u0000-\u001f\u007f]/.test(inputPassword)) {
+  const password = typeof raw.password === 'string' ? raw.password : '';
+  if (password.length > 1024 || /[\u0000-\u001f\u007f]/.test(password)) {
     throw new BadRequestException('代理密码格式无效');
   }
 
   if (!username) {
-    if (inputPassword) throw new BadRequestException('填写代理密码时必须同时填写代理账号');
+    if (password) throw new BadRequestException('填写代理密码时必须同时填写代理账号');
     return { type: 'http', host, port, username: '', password: '' };
   }
 
-  // 编辑代理时密码框留空沿用已有密码，避免管理员每次修改端口或备注都必须重填密码。
-  const password = inputPassword || existing?.password || '';
   return { type: 'http', host, port, username, password };
 }
 

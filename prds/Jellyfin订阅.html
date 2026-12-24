@@ -269,7 +269,7 @@
         <h3>2. 全局唯一 HTTP 代理与连接模式</h3>
         <ol>
           <li><strong>单例代理配置</strong>：在「连接与代理」页签维护唯一一套 HTTP 代理：<code>host</code>（域名或 IPv4/IPv6）、<code>port</code>（<code>1–65535</code>）、可选 <code>username</code>、可选 <code>password</code>。支持整体清空代理（若仍有启用中的订阅勾选「使用全局代理」，清空时拒绝并返回 <code>1409</code> 提示先将对应订阅切换为直连或停用）。</li>
-          <li><strong>密码保留规则</strong>：编辑全局代理时，若已保存密码且本次密码框留空，则保留原密码；若切换了代理 <code>host</code> 或 <code>port</code> 且未清空账号，可按需留空保持或重新输入密码；提供「清除代理认证」选项以清空账号密码。</li>
+          <li><strong>密码回填与清空规则</strong>：编辑全局代理时直接回填已保存的代理密码（输入框默认以密码掩码展示，点击右侧眼睛图标可切换明文/密文查看）；修改或清空代理账号与密码后直接保存即可生效（不再使用单独的「清除代理认证」复选框）。若填写代理密码，须同时填写代理账号。</li>
           <li><strong>订阅连接方式</strong>：每条订阅仅提供「连接方式」二选一：
             <ul>
               <li><strong>使用全局代理</strong>（<code>useProxy = true</code>）：要求全局代理已配置完整；快照下发完整 <code>connection.proxy</code>（<code>type: "http"</code>）。</li>
@@ -338,7 +338,7 @@
         <h2>存储与安全边界</h2>
         <ul>
           <li><strong>全表统一明文存储</strong>：为保持当前 <code>compose.yml</code> 零持久化卷、零新增必填环境变量的简洁部署，<code>system_configs.jellyfin.subscription</code> 及 <code>jellyfin_users</code>、<code>jellyfin_subscriptions</code>、<code>jellyfin_subscription_versions</code>、<code>jellyfin_subscription_feedbacks</code> 四张业务表均采用 MariaDB 明文存储（与现有 <code>system_configs.integration.*</code> 保持一致），备份恢复仅需管理 MariaDB 数据库。</li>
-          <li><strong>接口脱敏原则</strong>：管理端所有列表、用户列表与版本历史接口<strong>绝不返回明文密码或订阅令牌</strong>（仅返回 <code>hasPassword</code> 等状态标记与脱敏摘要）；明文订阅链接仅在管理员显式点击「复制链接」时按需返回，明文连接凭据仅在客户端持有效 Bearer 令牌拉取配置时返回。</li>
+          <li><strong>接口脱敏原则</strong>：管理端所有列表、托管用户列表与版本历史接口<strong>绝不返回明文密码或订阅令牌</strong>（仅返回脱敏摘要）；「连接与代理」单条设置接口（<code>GET/PUT /settings</code>，仅管理员会话可读并携带 <code>Cache-Control: no-store</code>）返回已保存的代理密码用于表单密文回填与眼睛切换查看（与「系统配置」向管理员返回 <code>apiKey</code> 一致）；明文订阅链接仅在管理员显式点击「复制链接」时按需返回，明文连接凭据仅在客户端持有效 Bearer 令牌拉取配置时返回。</li>
           <li><strong>令牌鉴权与限流</strong>：客户端凭 <code>Authorization: Bearer &lt;token&gt;</code> 访问，服务端直接按大小写敏感唯一索引 <code>UX_jellyfin_sub_token(token)</code> 匹配订阅，校验顺序固定为：<em>IP 限流 → 令牌校验 → 订阅启用态 → 客户端最低版本 → 版本/ETag 未变更判断</em>，杜绝利用缓存状态绕过停用。</li>
           <li><strong>传输安全</strong>：客户端请求订阅链接时剥离 <code>#token</code> 放入 Bearer Header（不把令牌暴露在 HTTP 请求行或查询参数中），禁用 Cookie 与跨站重定向；公网场景推荐使用 HTTPS，局域网场景可按客户端设置允许任意可达地址；服务端响应统一带 <code>Cache-Control: private, no-store</code> 与 <code>Vary: Authorization, X-Client-Version-Code</code>，禁止反向代理缓存。</li>
         </ul>
@@ -436,7 +436,7 @@
           <table>
             <thead><tr><th scope="col">接口</th><th scope="col">用途</th></tr></thead>
             <tbody>
-              <tr><th scope="row"><code>GET /settings</code></th><td>读取全局连接与代理配置（含系统全局 Jellyfin 是否已配置、默认地址、<code>clientBaseUrl</code>、唯一代理摘要与 <code>hasPassword</code>、受代理影响的启用订阅数）</td></tr>
+              <tr><th scope="row"><code>GET /settings</code></th><td>读取全局连接与代理配置（含系统全局 Jellyfin 是否已配置、默认地址、<code>clientBaseUrl</code>、唯一代理配置含 <code>password</code> 与 <code>hasPassword</code> 用于密文回填、受代理影响的启用订阅数）</td></tr>
               <tr><th scope="row"><code>PUT /settings</code></th><td>保存 <code>clientBaseUrl</code> 与唯一 HTTP 代理（传 <code>proxy: null</code> 清空）；若变更影响了已启用订阅，同事务自动递增发布受影响订阅的新版本并返回同步数量</td></tr>
               <tr><th scope="row"><code>GET /jellyfin/libraries</code></th><td>通过全局 Jellyfin API 读取全部媒体库列表（<code>id</code>、<code>name</code>、<code>collectionType</code>）</td></tr>
               <tr><th scope="row"><code>GET /jellyfin/unmanaged-users</code></th><td>读取 Jellyfin 中尚未纳入 <code>jellyfin_users</code> 的普通用户列表（过滤管理员），供「纳管已有用户」弹窗选择</td></tr>
@@ -663,7 +663,7 @@
                   <div class="mock-field"><small>HTTP 代理主机</small>proxy.example.com</div>
                   <div class="mock-field"><small>端口</small>8080</div>
                   <div class="mock-field"><small>代理账号（可选）</small>home-proxy</div>
-                  <div class="mock-field"><small>代理密码（留空保持）</small>••••••••</div>
+                  <div class="mock-field"><small>代理密码（可选）</small>••••••••（可切换眼睛查看）</div>
                 </div>
                 <div class="mock-row">
                   <span style="color:#4b617a">保存后将自动同步 1 条使用全局代理的启用订阅</span>

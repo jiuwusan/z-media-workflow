@@ -37,7 +37,7 @@ export type JellyfinSubscriptionSettingsSummary = {
   globalJellyfinBaseUrl: string | null;
   clientBaseUrl: string | null;
   effectiveBaseUrl: string | null;
-  proxy: { host: string; port: number; username: string; hasPassword: boolean } | null;
+  proxy: { host: string; port: number; username: string; password: string; hasPassword: boolean } | null;
   proxyLinkedEnabledCount: number;
   enabledSubscriptionCount: number;
 };

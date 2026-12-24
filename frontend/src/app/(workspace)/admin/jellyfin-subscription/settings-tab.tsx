@@ -1,7 +1,7 @@
 'use client';
 
 import { DeleteOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
-import { Alert, Button, Checkbox, Form, Input, InputNumber, Popconfirm, Tag, message } from 'antd';
+import { Alert, Button, Form, Input, InputNumber, Popconfirm, Tag, message } from 'antd';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { failureText, subscriptionRequest } from './jellyfin-subscription-api';
@@ -14,7 +14,6 @@ type SettingsFormValues = {
   proxyPort?: number | null;
   proxyUsername?: string;
   proxyPassword?: string;
-  clearAuth?: boolean;
 };
 
 type Props = {
@@ -31,7 +30,6 @@ export function SettingsTab({ settings, loading, onRefresh, onSettingsSaved }: P
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState('');
   const [messageApi, contextHolder] = message.useMessage();
-  const clearAuth = Form.useWatch('clearAuth', form);
 
   useEffect(() => {
     if (!settings) return;
@@ -40,8 +38,7 @@ export function SettingsTab({ settings, loading, onRefresh, onSettingsSaved }: P
       proxyHost: settings.proxy?.host ?? '',
       proxyPort: settings.proxy?.port ?? null,
       proxyUsername: settings.proxy?.username ?? '',
-      proxyPassword: '',
-      clearAuth: false,
+      proxyPassword: settings.proxy?.password ?? '',
     });
   }, [form, settings]);
 
@@ -61,6 +58,10 @@ export function SettingsTab({ settings, loading, onRefresh, onSettingsSaved }: P
       setError('填写代理主机地址时，请同时填写代理端口（1–65535）');
       return;
     }
+    if (hasPassword && !hasUsername) {
+      setError('填写代理密码时必须同时填写代理账号');
+      return;
+    }
 
     const proxy = host
       ? {
@@ -68,7 +69,6 @@ export function SettingsTab({ settings, loading, onRefresh, onSettingsSaved }: P
           port: values.proxyPort,
           username: (values.proxyUsername ?? '').trim(),
           password: values.proxyPassword ?? '',
-          clearAuth: Boolean(values.clearAuth),
         }
       : null;
 
@@ -87,7 +87,6 @@ export function SettingsTab({ settings, loading, onRefresh, onSettingsSaved }: P
       if (!saved) return;
       const { syncedSubscriptions, ...summary } = saved;
       onSettingsSaved(summary);
-      form.setFieldsValue({ proxyPassword: '', clearAuth: false });
       messageApi.success(
         syncedSubscriptions > 0
           ? `设置已保存，并自动同步发布 ${syncedSubscriptions} 条受影响的启用订阅`
@@ -187,25 +186,16 @@ export function SettingsTab({ settings, loading, onRefresh, onSettingsSaved }: P
               <InputNumber className={styles.fullWidth} min={1} max={65535} precision={0} placeholder="例如 8080" />
             </Form.Item>
             <Form.Item label="代理账号（可选）" name="proxyUsername">
-              <Input placeholder="无认证可留空" disabled={Boolean(clearAuth)} allowClear />
+              <Input placeholder="无认证可留空" allowClear />
             </Form.Item>
-            <Form.Item
-              label={settings?.proxy?.hasPassword ? '代理密码（已保存，留空保持原密码）' : '代理密码（可选）'}
-              name="proxyPassword"
-            >
+            <Form.Item label="代理密码（可选）" name="proxyPassword">
               <Input.Password
-                placeholder={settings?.proxy?.hasPassword ? '留空则保持当前已保存密码' : '无认证可留空'}
-                disabled={Boolean(clearAuth)}
+                placeholder="无认证可留空"
+                allowClear
                 autoComplete="new-password"
               />
             </Form.Item>
           </div>
-
-          {settings?.proxy && (settings.proxy.username || settings.proxy.hasPassword) && (
-            <Form.Item name="clearAuth" valuePropName="checked">
-              <Checkbox>保存时清除代理账号与密码（切换为无认证代理）</Checkbox>
-            </Form.Item>
-          )}
         </div>
 
         <div className={styles.settingsFooter}>

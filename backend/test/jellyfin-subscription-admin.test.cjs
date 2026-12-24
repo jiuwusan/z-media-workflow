@@ -219,7 +219,7 @@ test('JellyfinClient reads all libraries, validates user auth, resets password w
   });
 });
 
-test('global settings protect referenced proxy, retain proxy password on blank submit, and auto-republish affected enabled subscriptions', async () => {
+test('global settings protect referenced proxy, return proxy password for backfill, overwrite on edit/clear, and auto-republish affected enabled subscriptions', async () => {
   const { service, users, subscriptions, versions, configStore } = createMemoryHarness();
 
   const initial = await service.getSettings();
@@ -238,13 +238,14 @@ test('global settings protect referenced proxy, retain proxy password on blank s
   };
   users.push(user);
 
-  // 保存初始代理。
+  // 保存初始代理，并校验管理端设置接口返回密码以供表单密文回填。
   const savedProxy = await service.saveSettings({
     clientBaseUrl: '',
     proxy: { host: 'proxy1.example.com', port: 8080, username: 'puser', password: 'secret-proxy-password' },
   });
   assert.equal(savedProxy.proxy.hasPassword, true);
-  assert.equal('password' in savedProxy.proxy, false);
+  assert.equal(savedProxy.proxy.password, 'secret-proxy-password');
+  assert.equal((await service.getSettings()).proxy.password, 'secret-proxy-password');
 
   const serverInstanceId = configStore.get(jellyfinSubscriptionConfigName).serverInstanceId;
   // 构造 3 条订阅：启用代理、启用直连、停用代理。
@@ -272,12 +273,13 @@ test('global settings protect referenced proxy, retain proxy password on blank s
     ConflictException,
   );
 
-  // 修改代理端口且密码留空：应保留原密码，并仅自动同步“启用且使用代理”的 1 条订阅。
+  // 修改代理端口并提交回填的原密码：应保留原密码，并仅自动同步“启用且使用代理”的 1 条订阅。
   const proxyUpdated = await service.saveSettings({
     clientBaseUrl: null,
-    proxy: { host: 'proxy1.example.com', port: 9090, username: 'puser', password: '' },
+    proxy: { host: 'proxy1.example.com', port: 9090, username: 'puser', password: 'secret-proxy-password' },
   });
   assert.equal(proxyUpdated.syncedSubscriptions, 1);
+  assert.equal(proxyUpdated.proxy.password, 'secret-proxy-password');
   assert.equal(configStore.get(jellyfinSubscriptionConfigName).proxy.password, 'secret-proxy-password');
   assert.equal(subscriptions[0].currentRevision, 2);
   assert.equal(subscriptions[1].currentRevision, 1);
@@ -288,10 +290,18 @@ test('global settings protect referenced proxy, retain proxy password on blank s
   assert.equal(proxySnapshot.connection.proxy.port, 9090);
   assert.equal(proxySnapshot.connection.proxy.password, 'secret-proxy-password');
 
+  // 代理和地址均未变动再次保存：不应误触发订阅同步。
+  const noChange = await service.saveSettings({
+    clientBaseUrl: null,
+    proxy: { host: 'proxy1.example.com', port: 9090, username: 'puser', password: 'secret-proxy-password' },
+  });
+  assert.equal(noChange.syncedSubscriptions, 0);
+  assert.equal(subscriptions[0].currentRevision, 2);
+
   // 配置客户端覆盖地址：所有启用订阅（代理 + 直连共 2 条）均自动递增版本，停用订阅不变。
   const urlUpdated = await service.saveSettings({
     clientBaseUrl: 'https://jf.public.example.com/',
-    proxy: { host: 'proxy1.example.com', port: 9090, username: 'puser', password: '' },
+    proxy: { host: 'proxy1.example.com', port: 9090, username: 'puser', password: 'secret-proxy-password' },
   });
   assert.equal(urlUpdated.effectiveBaseUrl, 'https://jf.public.example.com');
   assert.equal(urlUpdated.syncedSubscriptions, 2);
@@ -299,12 +309,32 @@ test('global settings protect referenced proxy, retain proxy password on blank s
   assert.equal(subscriptions[1].currentRevision, 2);
   assert.equal(subscriptions[2].currentRevision, 1);
 
-  // 清除代理认证：保留主机端口但清空账号密码。
+  // 仅填密码不填账号必须报错。
+  await assert.rejects(
+    () => service.saveSettings({
+      clientBaseUrl: 'https://jf.public.example.com',
+      proxy: { host: 'proxy1.example.com', port: 9090, username: '', password: 'secret-proxy-password' },
+    }),
+    BadRequestException,
+  );
+
+  // 保留账号但清空密码：直接清空原密码并同步受影响代理订阅。
+  const clearedPasswordOnly = await service.saveSettings({
+    clientBaseUrl: 'https://jf.public.example.com',
+    proxy: { host: 'proxy1.example.com', port: 9090, username: 'puser', password: '' },
+  });
+  assert.equal(clearedPasswordOnly.proxy.username, 'puser');
+  assert.equal(clearedPasswordOnly.proxy.password, '');
+  assert.equal(clearedPasswordOnly.proxy.hasPassword, false);
+  assert.equal(clearedPasswordOnly.syncedSubscriptions, 1);
+
+  // 直接清空账号与密码：切换为无认证代理并同步受影响代理订阅。
   const clearedAuth = await service.saveSettings({
     clientBaseUrl: 'https://jf.public.example.com',
-    proxy: { host: 'proxy1.example.com', port: 9090, clearAuth: true },
+    proxy: { host: 'proxy1.example.com', port: 9090, username: '', password: '' },
   });
   assert.equal(clearedAuth.proxy.username, '');
+  assert.equal(clearedAuth.proxy.password, '');
   assert.equal(clearedAuth.proxy.hasPassword, false);
   assert.equal(clearedAuth.syncedSubscriptions, 1);
 });

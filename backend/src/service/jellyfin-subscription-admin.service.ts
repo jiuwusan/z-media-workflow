@@ -60,7 +60,7 @@ export type JellyfinSubscriptionSettingsSummary = {
   globalJellyfinBaseUrl: string | null;
   clientBaseUrl: string | null;
   effectiveBaseUrl: string | null;
-  proxy: { host: string; port: number; username: string; hasPassword: boolean } | null;
+  proxy: { host: string; port: number; username: string; password: string; hasPassword: boolean } | null;
   proxyLinkedEnabledCount: number;
   enabledSubscriptionCount: number;
 };
@@ -142,7 +142,7 @@ function parseLibrarySelection(enableAllFoldersRaw: unknown, enabledFoldersRaw: 
   return { enableAllFolders: false, enabledFolders: normalized };
 }
 
-/** 组装脱敏后的全局连接与代理配置视图（绝不返回代理密码原文）。 */
+/** 组装管理端全局连接与代理配置视图（仅管理员会话可读，含代理密码用于表单回填）。 */
 function buildSettingsSummary(params: {
   settings: JellyfinSubscriptionSettings;
   jellyfinConfigured: boolean;
@@ -161,6 +161,7 @@ function buildSettingsSummary(params: {
           host: settings.proxy.host,
           port: settings.proxy.port,
           username: settings.proxy.username,
+          password: settings.proxy.password,
           hasPassword: Boolean(settings.proxy.password),
         }
       : null,
@@ -247,7 +248,7 @@ export class JellyfinSubscriptionAdminService {
         const current = normalizeSubscriptionSettings(currentRaw);
         const nextProxy = input.proxy === undefined
           ? current.proxy
-          : parseGlobalProxy(input.proxy, current.proxy);
+          : parseGlobalProxy(input.proxy);
 
         const subRepo = manager.getRepository(JellyfinSubscription);
         if (!nextProxy) {
