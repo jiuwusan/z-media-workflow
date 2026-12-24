@@ -99,6 +99,86 @@
   overflow-wrap: anywhere;
 }
 
+.detailHero {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detailPosterBox {
+  width: 104px;
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+}
+
+.detailPosterBox :global(.ant-image) {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.detailPosterImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.detailPosterLoading,
+.detailPosterFallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  color: #94a3b8;
+  font-size: 22px;
+}
+
+.detailPosterFallback span {
+  font-size: 12px;
+}
+
+.detailHeroMeta {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.detailHeroTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.detailHeroTitle strong {
+  font-size: 16px;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.detailHeroTitle :global(.ant-tag) {
+  margin-inline-end: 0;
+}
+
+.detailHeroSub {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .muted,
 .historyItem p {
   color: var(--muted);
@@ -476,5 +556,16 @@
   .manualCandidates {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+  }
+}
+
+@media (max-width: 420px) {
+  .detailHero {
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .detailPosterBox {
+    width: 88px;
   }
 }

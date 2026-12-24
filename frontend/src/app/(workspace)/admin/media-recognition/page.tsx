@@ -1,10 +1,10 @@
 'use client';
 
-import { DeleteOutlined, HistoryOutlined, ReloadOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
-import { Alert, Button, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Tag } from 'antd';
+import { DeleteOutlined, HistoryOutlined, PictureOutlined, ReloadOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
+import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Tag } from 'antd';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { failureText, recognitionRequest, recognitionTime } from './media-recognition-api';
+import { failureText, fetchRecognitionPoster, recognitionRequest, recognitionTime } from './media-recognition-api';
 import type { CompletionRecord, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask } from './media-recognition-api';
 import { ManualRecognitionDrawer } from './media-recognition-manual-drawer';
 import styles from './media-recognition.module.css';
@@ -64,6 +64,8 @@ export default function MediaRecognitionPage() {
     onChange={setLibraryId} loading={!libraries && !error} placeholder="选择媒体库" disabled={!libraries?.length}
     options={libraries?.map(item => ({ value: item.id, label: `${item.name} · ${item.mediaType === 'movie' ? '电影' : '剧集'}` }))} />;
 
+  const selectedLibrary = libraries?.find(item => item.id === libraryId);
+
   return <main className={'workspace ' + styles.page}>
     <header className={styles.header}>
       <h1>媒体识别</h1>
@@ -74,7 +76,7 @@ export default function MediaRecognitionPage() {
     </header>
     {error && <Alert type="error" showIcon title={error}
       action={<Button size="small" onClick={reloadLibraries}>重新读取</Button>} />}
-    {libraryId ? <LibraryCheck key={libraryId} libraryId={libraryId} selector={selector} /> :
+    {libraryId && selectedLibrary ? <LibraryCheck key={libraryId} libraryId={libraryId} mediaType={selectedLibrary.mediaType} selector={selector} /> :
       <section className={'surface ' + styles.panel} aria-label="媒体库检查">
         <div className={styles.controls}>{selector}<Button type="primary" icon={<SearchOutlined />} disabled>主动检查</Button></div>
         {libraries?.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Jellyfin 暂无电影库或剧集库" />}
@@ -85,7 +87,7 @@ export default function MediaRecognitionPage() {
 }
 
 /** 展示所选库的检查状态和识别记录，检查期间按需更新。 */
-function LibraryCheck({ libraryId, selector }: { libraryId: string; selector: ReactNode }) {
+function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; mediaType: MediaLibrary['mediaType']; selector: ReactNode }) {
   const route = 'libraries/' + encodeURIComponent(libraryId);
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<RecordStatusFilter>('all');
@@ -295,31 +297,123 @@ function LibraryCheck({ libraryId, selector }: { libraryId: string; selector: Re
 
     <Drawer title={detail ? mediaName(detail) : '识别详情'} open={Boolean(detail)} onClose={() => setDetail(undefined)}
       size="min(520px, 100vw)" focusable={{ trap: true, focusTriggerAfterClose: true }}>
-      {detail && <Descriptions className={styles.details} column={1} size="small" items={[
-        { key: 'status', label: '状态', children: <RecordStatus record={detail} /> },
-        { key: 'source', label: '原始名称', children: detail.sourceName ?? '-' },
-        { key: 'parsed', label: '查询片名', children: detail.parsedName
-          ? [detail.parsedName, detail.parsedYear].filter(Boolean).join(' · ') : '-' },
-        { key: 'result', label: '选中候选', children: detail.selectedCandidate
-          ? [detail.selectedCandidate.name, detail.selectedCandidate.year].filter(Boolean).join(' · ') : '-' },
-        { key: 'method', label: '判定方式', children: detail.matchMethod ? matchMethods[detail.matchMethod] : '-' },
-        { key: 'ids', label: '外部标识', children: detail.selectedCandidate
-          ? Object.entries(detail.selectedCandidate.providerIds).map(([provider, id]) => `${provider} ${id}`).join(' · ') : '-' },
-        { key: 'reason', label: '说明', children: detail.status === 'confirming'
-          ? <Space orientation="vertical" size={4}>
-            <span>{confirmationHint}</span>
-            {detail.message && detail.message !== confirmationHint && <span>{detail.message}</span>}
-          </Space> : detail.message ?? '-' },
-        { key: 'last', label: detail.status === 'confirming' ? '提交时间' : '最近尝试', children: recognitionTime(detail.lastAttemptAt) },
-        { key: 'done', label: '识别时间', children: recognitionTime(detail.recognizedAt) },
-        { key: 'task', label: '最近处理任务', children: detail.lastTaskId ?? '-' },
-      ]} />}
+      {detail && <>
+        {detail.status === 'recognized' && (
+          <RecognizedDetailHero
+            key={`${detail.jellyfinItemId}:${detail.recognizedAt ?? detail.lastAttemptAt ?? ''}`}
+            libraryId={libraryId}
+            mediaType={mediaType}
+            record={detail}
+          />
+        )}
+        <Descriptions className={styles.details} column={1} size="small" items={[
+          ...(detail.status === 'recognized' ? [] : [{ key: 'status', label: '状态', children: <RecordStatus record={detail} /> }]),
+          { key: 'source', label: '原始名称', children: detail.sourceName ?? '-' },
+          { key: 'parsed', label: '查询片名', children: detail.parsedName
+            ? [detail.parsedName, detail.parsedYear].filter(Boolean).join(' · ') : '-' },
+          { key: 'result', label: '选中候选', children: detail.selectedCandidate
+            ? [detail.selectedCandidate.name, detail.selectedCandidate.year].filter(Boolean).join(' · ') : '-' },
+          ...(detail.status === 'recognized' ? [] : [
+            { key: 'method', label: '判定方式', children: detail.matchMethod ? matchMethods[detail.matchMethod] : '-' },
+            { key: 'ids', label: '外部标识', children: detail.selectedCandidate
+              ? Object.entries(detail.selectedCandidate.providerIds).map(([provider, id]) => `${provider} ${id}`).join(' · ') : '-' },
+          ]),
+          { key: 'reason', label: '说明', children: detail.status === 'confirming'
+            ? <Space orientation="vertical" size={4}>
+              <span>{confirmationHint}</span>
+              {detail.message && detail.message !== confirmationHint && <span>{detail.message}</span>}
+            </Space> : detail.message ?? '-' },
+          { key: 'last', label: detail.status === 'confirming' ? '提交时间' : '最近尝试', children: recognitionTime(detail.lastAttemptAt) },
+          { key: 'done', label: '识别时间', children: recognitionTime(detail.recognizedAt) },
+          { key: 'task', label: '最近处理任务', children: detail.lastTaskId ?? '-' },
+        ]} />
+      </>}
     </Drawer>
     {manualRecord && <ManualRecognitionDrawer
       route={route + '/records/' + encodeURIComponent(manualRecord.jellyfinItemId) + '/identify'}
       sourceName={manualRecord.sourceName} onClose={() => setManualRecord(undefined)}
       onQueued={manualQueued} />}
   </>;
+}
+
+/** 已识别条目的详情顶部海报与核心摘要区，支持点击放大预览与降级占位。 */
+function RecognizedDetailHero({ libraryId, mediaType, record }: {
+  libraryId: string;
+  mediaType: MediaLibrary['mediaType'];
+  record: RecognitionRecord;
+}) {
+  const [poster, setPoster] = useState<{ status: 'loading' } | { status: 'loaded'; url: string } | { status: 'missing' } | { status: 'error' }>({
+    status: 'loading',
+  });
+  const version = record.recognizedAt ?? record.lastAttemptAt;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl: string | null = null;
+    fetchRecognitionPoster(libraryId, record.jellyfinItemId, version, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted || result.status === 'redirecting') return;
+        if (result.status === 'loaded') {
+          objectUrl = URL.createObjectURL(result.blob);
+          setPoster({ status: 'loaded', url: objectUrl });
+        } else {
+          setPoster({ status: result.status });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setPoster({ status: 'error' });
+      });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [libraryId, record.jellyfinItemId, version]);
+
+  const title = mediaName(record);
+  const year = record.selectedCandidate?.year ?? record.parsedYear;
+  const typeText = mediaType === 'movie' ? '电影' : '剧集';
+  const metaLine = [year, typeText].filter(Boolean).join(' · ');
+  const providerText = record.selectedCandidate
+    ? Object.entries(record.selectedCandidate.providerIds).map(([provider, id]) => `${provider} ${id}`).join(' · ')
+    : '';
+  const methodText = record.matchMethod ? matchMethods[record.matchMethod] : '';
+
+  return (
+    <div className={styles.detailHero}>
+      <div className={styles.detailPosterBox}>
+        {poster.status === 'loading' && (
+          <div className={styles.detailPosterLoading} aria-label="正在加载海报">
+            <Spin size="small" />
+          </div>
+        )}
+        {poster.status === 'loaded' && (
+          <Image
+            className={styles.detailPosterImage}
+            src={poster.url}
+            alt={`${title} 海报`}
+            width="100%"
+            height="100%"
+            preview
+          />
+        )}
+        {(poster.status === 'missing' || poster.status === 'error') && (
+          <span className={styles.detailPosterFallback} aria-hidden="true">
+            <PictureOutlined />
+            <span>{poster.status === 'missing' ? '暂无海报' : '海报加载失败'}</span>
+          </span>
+        )}
+      </div>
+      <div className={styles.detailHeroMeta}>
+        <div className={styles.detailHeroTitle}>
+          <strong>{title}</strong>
+          <RecordStatus record={record} />
+        </div>
+        {metaLine && <span className={styles.detailHeroSub}>{metaLine}</span>}
+        {providerText && <span className={styles.detailHeroSub}>外部标识：{providerText}</span>}
+        {methodText && <span className={styles.detailHeroSub}>判定方式：{methodText}</span>}
+      </div>
+    </div>
+  );
 }
 
 /** 展示识别状态的统一标签。 */

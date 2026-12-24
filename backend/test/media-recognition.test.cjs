@@ -1119,3 +1119,104 @@ test('records search validates keyword, escapes LIKE wildcards, filters across f
   assert.equal(zhHit.items[0].jellyfinItemId, '1'.repeat(32));
   assert.equal(zhHit.removedTotal, 2);
 });
+
+test('recognized poster endpoint proxies Jellyfin primary image, enforces library/status ownership, and maps 404/errors cleanly', async t => {
+  const { JellyfinClient } = require('../src/service/jellyfin.service');
+  const libA = 'a'.repeat(32);
+  const libB = 'b'.repeat(32);
+  const itemOk = '1'.repeat(32);
+  const itemMissing = '2'.repeat(32);
+  const itemSvg = '3'.repeat(32);
+  const itemRetry = '4'.repeat(32);
+  const itemBroken = '5'.repeat(32);
+  const sampleJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+  const mockServer = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    assert.equal(req.headers['x-emby-token'], 'jf-secret-key');
+    if (url.pathname === `/Items/${itemOk}/Images/Primary`) {
+      assert.equal(url.searchParams.get('fillWidth'), '360');
+      assert.equal(url.searchParams.get('quality'), '90');
+      res.writeHead(200, { 'Content-Type': 'image/jpeg; charset=binary' }).end(sampleJpeg);
+      return;
+    }
+    if (url.pathname === `/Items/${itemMissing}/Images/Primary`) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (url.pathname === `/Items/${itemSvg}/Images/Primary`) {
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end('<svg/>');
+      return;
+    }
+    if (url.pathname === `/Items/${itemBroken}/Images/Primary`) {
+      res.writeHead(500).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => mockServer.close());
+
+  const client = new JellyfinClient(`http://127.0.0.1:${mockServer.address().port}`, 'jf-secret-key');
+  const rows = [
+    { jellyfinLibraryId: libA, jellyfinItemId: itemOk, status: 'recognized' },
+    { jellyfinLibraryId: libA, jellyfinItemId: itemMissing, status: 'recognized' },
+    { jellyfinLibraryId: libA, jellyfinItemId: itemSvg, status: 'recognized' },
+    { jellyfinLibraryId: libA, jellyfinItemId: itemRetry, status: 'retry' },
+    { jellyfinLibraryId: libA, jellyfinItemId: itemBroken, status: 'recognized' },
+  ];
+  const repository = {
+    findOneBy: async where => rows.find(row =>
+      row.jellyfinLibraryId === where.jellyfinLibraryId && row.jellyfinItemId === where.jellyfinItemId) ?? null,
+  };
+  const service = new MediaRecognitionService(
+    { connect: async () => client },
+    { getRepository: async () => repository },
+    {}, {}, {},
+  );
+  const controller = new MediaRecognitionController(service, {});
+
+  const makeRes = () => {
+    const headers = new Map();
+    return {
+      statusCode: 0,
+      body: null,
+      headers,
+      status(code) { this.statusCode = code; return this; },
+      setHeader(name, value) { headers.set(name.toLowerCase(), value); return this; },
+      send(payload) { this.body = payload; return this; },
+      end() { return this; },
+    };
+  };
+
+  // 1. 已识别且 Jellyfin 有主海报：返回 200 二进制与缓存/安全头。
+  const okRes = makeRes();
+  await controller.poster(libA, itemOk, okRes);
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.headers.get('content-type'), 'image/jpeg');
+  assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(okRes.headers.get('cache-control'), 'private, max-age=300');
+  assert.deepEqual(okRes.body, sampleJpeg);
+
+  // 2. Jellyfin 无主海报返回 404，带 no-store。
+  const missingRes = makeRes();
+  await controller.poster(libA, itemMissing, missingRes);
+  assert.equal(missingRes.statusCode, 404);
+  assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+
+  // 3. 跨库或非已识别记录均拒绝返回 404。
+  const crossLibRes = makeRes();
+  await controller.poster(libB, itemOk, crossLibRes);
+  assert.equal(crossLibRes.statusCode, 404);
+  const retryRes = makeRes();
+  await controller.poster(libA, itemRetry, retryRes);
+  assert.equal(retryRes.statusCode, 404);
+
+  // 4. 上游返回 SVG（安全拦截）或 500 均映射为 503 供前端显示加载失败。
+  const svgRes = makeRes();
+  await controller.poster(libA, itemSvg, svgRes);
+  assert.equal(svgRes.statusCode, 503);
+  const brokenRes = makeRes();
+  await controller.poster(libA, itemBroken, brokenRes);
+  assert.equal(brokenRes.statusCode, 503);
+});

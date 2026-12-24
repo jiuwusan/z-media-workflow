@@ -6,6 +6,7 @@ import { isJsonObject } from '../util/rss-items';
 import { SystemConfigService } from './system-config.service';
 
 export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
+export type JellyfinPosterImage = { contentType: string; buffer: Buffer };
 export type JellyfinSeriesSummary = { id: string; name: string; path: string | null };
 export type JellyfinSeasonSummary = { id: string; seasonNumber: number | null; path: string | null };
 export type JellyfinLibrarySummary = { id: string; name: string; collectionType: string | null };
@@ -20,6 +21,8 @@ export type JellyfinRemoteUser = {
 };
 
 const authClientHeader = 'MediaBrowser Client="Z Media Workflow", Device="Server", DeviceId="z-media-workflow", Version="1.0.0"';
+const maxPosterBytes = 5 * 1024 * 1024;
+const allowedPosterTypes = /^image\/(?:jpeg|jpg|png|webp|gif|avif)$/u;
 
 /** 解析 Jellyfin 用户对象并保留原始 Policy，供后续安全合并写回。 */
 function parseRemoteUser(item: Record<string, unknown>): JellyfinRemoteUser {
@@ -349,6 +352,65 @@ export class JellyfinClient {
   /** 提交原始候选，HTTP 成功表示已响应，候选是否应用由后续检查确认。 */
   async apply(itemId: string, candidate: JellyfinCandidate): Promise<void> {
     await this.request('/Items/RemoteSearch/Apply/' + itemId + '?replaceAllImages=false', candidate.raw, 45_000);
+  }
+
+  /** 读取条目在 Jellyfin 中实际生效的主海报；无主海报（404）时返回 null。 */
+  async primaryPoster(itemId: string): Promise<JellyfinPosterImage | null> {
+    const signal = AbortSignal.timeout(8_000);
+    let response: Response;
+    try {
+      response = await fetch(
+        this.baseUrl + '/Items/' + encodeURIComponent(itemId) + '/Images/Primary?fillWidth=360&quality=90',
+        { method: 'GET', headers: { 'X-Emby-Token': this.apiKey }, redirect: 'error', signal },
+      );
+    } catch {
+      throw new ServiceUnavailableException(signal.aborted ? '读取 Jellyfin 海报超时' : '无法读取 Jellyfin 海报');
+    }
+
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new JellyfinHttpError(response.status);
+    }
+
+    const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
+    // 严格限定位图类型，避免同源代理透传 SVG 等可执行内容。
+    if (!allowedPosterTypes.test(contentType)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ServiceUnavailableException('Jellyfin 海报格式无效');
+    }
+
+    const declaredLength = Number(response.headers.get('content-length') ?? '0');
+    if (Number.isFinite(declaredLength) && declaredLength > maxPosterBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ServiceUnavailableException('Jellyfin 海报体积超出限制');
+    }
+
+    if (!response.body) return null;
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value?.byteLength) continue;
+        total += value.byteLength;
+        if (total > maxPosterBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new ServiceUnavailableException('Jellyfin 海报体积超出限制');
+        }
+        chunks.push(value);
+      }
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException(signal.aborted ? '读取 Jellyfin 海报超时' : '无法读取 Jellyfin 海报');
+    }
+    if (!total) return null;
+    return { contentType, buffer: Buffer.concat(chunks, total) };
   }
 
   /** 读取条目列表，检查 JSON 结构后再交给调用方处理。 */

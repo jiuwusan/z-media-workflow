@@ -45,6 +45,23 @@
     .control { border: 1px solid var(--line); border-radius: 5px; background: #fff; }
     .control.primary { color: #fff; background: var(--violet); border-color: var(--violet); }
     .mock-entry + .mock-entry { margin-top: .5rem; padding-top: .5rem; border-top: 1px solid var(--line); }
+    .drawer-mocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; margin: .8rem 0; }
+    .drawer-mocks .mock { margin: 0; }
+    .drawer-hero { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; align-items: start; padding-bottom: .75rem; margin-bottom: .75rem; border-bottom: 1px solid var(--line); }
+    .drawer-poster, .drawer-poster-empty { width: 96px; aspect-ratio: 2 / 3; border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
+    .drawer-poster { position: relative; background: linear-gradient(155deg, #274c6b 0%, #12283d 62%, #0b1826 100%); color: #eef5f9; border: 1px solid #c5d5e4; box-shadow: 0 4px 12px rgba(18, 77, 116, .16); }
+    .drawer-poster strong { font-size: .95rem; letter-spacing: .08em; }
+    .drawer-poster small { margin-top: .25rem; font-size: .72rem; opacity: .82; }
+    .drawer-poster-zoom { position: absolute; inset: auto 6px 6px auto; padding: 1px 6px; border-radius: 999px; background: rgba(15, 23, 42, .68); color: #fff; font-size: .7rem; }
+    .drawer-poster-empty { border: 1px dashed #b9c8d8; background: #f3f6fa; color: var(--muted); font-size: .76rem; padding: .4rem; }
+    .drawer-meta { min-width: 0; display: grid; gap: .32rem; }
+    .drawer-meta-title { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; }
+    .drawer-meta-title strong { font-size: 1.02rem; }
+    .badge-success { background: #e8f7ee; color: #1f7a44; }
+    .drawer-dl { margin: 0; display: grid; gap: .32rem; font-size: .84rem; }
+    .drawer-dl div { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: .4rem; }
+    .drawer-dl dt { color: var(--muted); }
+    .drawer-dl dd { margin: 0; overflow-wrap: anywhere; }
     figcaption, .muted { color: var(--muted); }
     figcaption { padding: .4rem .7rem; border-top: 1px solid var(--line); background: #fff; }
     @media (max-width: 620px) {
@@ -64,7 +81,7 @@
     </header>
     <nav aria-label="目录">
       <a href="#scope">范围</a><a href="#flows">触发流程</a><a href="#incremental">增量检查</a>
-      <a href="#matching">识别与确认</a><a href="#model">数据模型</a><a href="#design">页面设计</a>
+      <a href="#matching">识别与确认</a><a href="#model">数据模型</a><a href="#design">页面设计</a><a href="#detail-poster">详情海报原型</a>
       <a href="#steps">开发步骤</a><a href="#acceptance">验收标准</a>
     </nav>
     <main>
@@ -255,6 +272,74 @@
           </div>
           <figcaption>桌面从右侧打开，手机可用全屏宽度。查无候选或入队失败时保留输入。入队成功后在列表查看处理结果和失败原因。</figcaption>
         </figure>
+
+        <h3 id="detail-poster">识别详情抽屉（已识别海报）</h3>
+        <p>点击记录行内「查看详情」后，从右侧打开详情抽屉（宽 <code>min(520px, 100vw)</code>）。当条目为<strong>已识别</strong>（<code>status = recognized</code>）时，在详情顶部增加海报摘要区：左侧以 2:3 比例展示经由后端同源代理读取的 Jellyfin 实际主海报（<code>GET /api/media-recognition/libraries/:libraryId/records/:itemId/poster</code>，按 <code>recognizedAt</code> 附带缓存版本参数，点击可放大预览），右侧呈现选中片名、年份、识别状态与外部标识；下方继续展示完整识别字段。若 Jellyfin 暂未刮削到主海报或图片读取失败，左侧降级为 2:3 占位框（显示「暂无海报」或「海报加载失败」），不影响文字信息核对。其余非「已识别」状态（待处理、识别中、待确认、待重试、已移除）不请求海报接口，保持纯文字详情布局。</p>
+        <div class="drawer-mocks">
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>✕ 离婚</strong><span class="muted">识别详情抽屉</span></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="drawer-hero">
+                  <div class="drawer-poster" role="img" aria-label="已识别海报示意">
+                    <strong>离婚</strong>
+                    <small>1998 · 剧集</small>
+                    <span class="drawer-poster-zoom">点击预览</span>
+                  </div>
+                  <div class="drawer-meta">
+                    <div class="drawer-meta-title">
+                      <strong>离婚</strong>
+                      <span class="badge badge-success">已识别</span>
+                    </div>
+                    <div class="muted">1998 · 剧集</div>
+                    <div class="muted">外部标识：Tmdb 121148</div>
+                    <div class="muted">判定方式：AI 判定</div>
+                  </div>
+                </div>
+                <dl class="drawer-dl">
+                  <div><dt>原始名称</dt><dd>离婚.S01.1999.Mixed</dd></div>
+                  <div><dt>查询片名</dt><dd>离婚 · 1999</dd></div>
+                  <div><dt>选中候选</dt><dd>离婚 · 1998</dd></div>
+                  <div><dt>说明</dt><dd>Jellyfin 已应用所选候选</dd></div>
+                  <div><dt>最近尝试</dt><dd>2026/12/24 13:16:05</dd></div>
+                  <div><dt>识别时间</dt><dd>2026/12/24 14:07:54</dd></div>
+                  <div><dt>最近处理任务</dt><dd>97154244-3c1c-47e3-bb46-f968da344aac</dd></div>
+                </dl>
+              </div>
+            </div>
+            <figcaption>已识别且 Jellyfin 存在主海报：顶部图文摘要便于一眼核对是否认错作品，点击海报可放大查看。</figcaption>
+          </figure>
+
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>✕ 离婚</strong><span class="muted">无海报 / 加载失败占位</span></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="drawer-hero">
+                  <div class="drawer-poster-empty" aria-hidden="true">
+                    <span>[图片]</span>
+                    <span>暂无海报</span>
+                  </div>
+                  <div class="drawer-meta">
+                    <div class="drawer-meta-title">
+                      <strong>离婚</strong>
+                      <span class="badge badge-success">已识别</span>
+                    </div>
+                    <div class="muted">1998 · 剧集</div>
+                    <div class="muted">外部标识：Tmdb 121148</div>
+                    <div class="muted">判定方式：AI 判定</div>
+                  </div>
+                </div>
+                <dl class="drawer-dl">
+                  <div><dt>原始名称</dt><dd>离婚.S01.1999.Mixed</dd></div>
+                  <div><dt>查询片名</dt><dd>离婚 · 1999</dd></div>
+                  <div><dt>选中候选</dt><dd>离婚 · 1998</dd></div>
+                  <div><dt>说明</dt><dd>Jellyfin 已应用所选候选</dd></div>
+                </dl>
+              </div>
+            </div>
+            <figcaption>Jellyfin 返回 404 或读取失败时降级显示 2:3 占位框（404 显示「暂无海报」，异常显示「海报加载失败」）；非已识别记录不渲染顶部海报区。</figcaption>
+          </figure>
+        </div>
       </section>
 
       <section id="steps">
@@ -291,6 +376,11 @@
           <li>在现有剧集名称解析请求中加入季号，校验字符串格式并切换到 v2 缓存键。验证明确季号、命名季、未知季号和季号冲突。</li>
           <li>以最终季号选择既有候选查询规则。验证 <code>Fifth Stage</code> 进入后续季流程、唯一候选可选中、同名歧义仍进入待重试。</li>
         </ol>
+        <h3>已识别详情海报展示</h3>
+        <ol>
+          <li><strong>后端同源海报代理接口。</strong> 新增管理员接口 <code>GET /api/media-recognition/libraries/:libraryId/records/:itemId/poster</code>：校验媒体库与条目 ID 及记录归属，确认记录为已识别状态后，通过 <code>JellyfinClient</code> 请求 <code>/Items/:itemId/Images/Primary?fillWidth=360&amp;quality=90</code>；校验响应为合法 <code>image/*</code> 类型且体积不超过上限（5 MB），直接输出图片字节与私有短缓存头；Jellyfin 无主海报（404）返回 404，上游异常返回非 200 状态以便前端降级展示。无需改动数据库表结构。</li>
+          <li><strong>详情抽屉海报区与验收。</strong> 在「查看详情」抽屉中，仅当记录为 <code>recognized</code> 时展示顶部海报摘要区（2:3 海报支持点击放大预览，附带基于 <code>recognizedAt</code> 的查询参数避免手动重新识别后命中旧图缓存），区分无海报与加载失败占位态，兼容桌面与窄屏布局，并通过单测、构建与外部浏览器验收。</li>
+        </ol>
       </section>
 
       <section id="acceptance">
@@ -321,6 +411,7 @@
               <tr><th scope="row">任务关联</th><td>首次识别和重试均写入本轮任务 ID。第二轮重试的条目关联第二轮任务，已识别且跳过的条目仍关联原任务。尚未开始识别时任务 ID 为空。</td></tr>
               <tr><th scope="row">页面与权限</th><td>进入页面后默认查看第一个媒体库。管理员可选库检查、按状态筛选和分页查看记录、查看失败原因、保存等待秒数。切换状态回到第一页。普通用户无管理入口和操作权限。窄屏可完成同样操作。</td></tr>
               <tr><th scope="row">记录排序、搜索与分页</th><td>较早登记的待重试记录仍排在较晚登记的已识别记录前，已移除记录排在最后。同组优先展示最新登记的记录。支持按状态与关键词（匹配原始名称、解析片名及选中候选，自动转义通配符）组合过滤并按登记时间倒序分页，分页总数统计符合条件的记录，<code>removedTotal</code> 仍反映当前库全部已移除总数。</td></tr>
+              <tr><th scope="row">已识别详情海报</th><td>点击「已识别」记录的「查看详情」时，抽屉顶部展示 2:3 比例的 Jellyfin 实际主海报与核心摘要，点击海报可放大预览；手动重新识别并再次确认后，重新打开详情自动展示新海报不命中旧缓存；Jellyfin 无海报或读取失败时降级显示占位框而不影响下方详情字段；待处理、待确认、待重试和已移除记录打开详情不发起海报请求；接口要求管理员会话且校验媒体库与条目归属，不泄露 Jellyfin API Key。</td></tr>
               <tr><th scope="row">清理已移除记录</th><td>点击「清理已移除」并确认后，仅物理删除当前媒体库中 <code>status = 'removed'</code> 的识别记录，不影响同库其他状态记录及其他媒体库；无已移除记录时按钮禁用且接口幂等返回 <code>{ deleted: 0 }</code>；媒体库检查或手动提交进行中时禁止清理并返回 <code>1409</code>。</td></tr>
             </tbody>
           </table>

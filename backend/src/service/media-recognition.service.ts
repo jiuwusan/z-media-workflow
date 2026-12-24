@@ -9,7 +9,7 @@ import type { JellyfinMedia, MediaCompletionJob, RecognitionCheck, RecognitionLi
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
-import type { JellyfinCandidate, JellyfinClient } from './jellyfin.service';
+import type { JellyfinCandidate, JellyfinClient, JellyfinPosterImage } from './jellyfin.service';
 import { isLaterSeason, MediaRecognitionMatcherService } from './media-recognition-matcher.service';
 import { RedisService } from './redis.service';
 import { SystemConfigService } from './system-config.service';
@@ -185,6 +185,19 @@ export class MediaRecognitionService {
     } finally {
       await this.releaseManualLock(lock, token);
     }
+  }
+
+  /** 读取已识别记录在 Jellyfin 中实际生效的主海报，校验库与条目归属。 */
+  async poster(libraryId: string, itemId: string): Promise<JellyfinPosterImage> {
+    const repository = await this.database.getRepository(MediaRecognitionRecord);
+    const record = await repository.findOneBy({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+    if (!record || record.status !== 'recognized') {
+      throw new NotFoundException('该记录暂无可展示的已识别海报');
+    }
+    const client = await this.jellyfin.connect();
+    const image = await client.primaryPoster(itemId);
+    if (!image) throw new NotFoundException('Jellyfin 暂无该条目的主海报');
+    return image;
   }
 
   /** 已识别时回填当前作品，待重试时采用已有解析结果或上次查询条件。 */

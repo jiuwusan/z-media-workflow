@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { recognitionStatuses } from '../model/media-recognition.model';
 import { jellyfinId } from '../service/jellyfin.service';
 import { MediaRecognitionCompletionService } from '../service/media-recognition-completion.service';
@@ -74,6 +75,32 @@ export class MediaRecognitionController {
   @Header('Cache-Control', 'no-store')
   clearRemoved(@Param('libraryId') libraryId: string) {
     return this.recognition.clearRemoved(readLibraryId(libraryId));
+  }
+
+  /** 同源代理已识别记录的 Jellyfin 主海报；404 表示无海报，503 表示上游读取失败。 */
+  @Get('libraries/:libraryId/records/:itemId/poster')
+  async poster(
+    @Param('libraryId') libraryId: string,
+    @Param('itemId') itemId: string,
+    @Res() response: Response,
+  ) {
+    try {
+      const image = await this.recognition.poster(readLibraryId(libraryId), readItemId(itemId));
+      response
+        .status(200)
+        .setHeader('Content-Type', image.contentType)
+        .setHeader('Content-Length', String(image.buffer.byteLength))
+        .setHeader('Cache-Control', 'private, max-age=300')
+        .setHeader('X-Content-Type-Options', 'nosniff')
+        .send(image.buffer);
+    } catch (error) {
+      response.setHeader('Cache-Control', 'no-store');
+      if (error instanceof BadRequestException || error instanceof NotFoundException) {
+        response.status(404).end();
+        return;
+      }
+      response.status(503).end();
+    }
   }
 
   /** 读取待重试或已识别条目的手动查询默认值。 */

@@ -1,4 +1,5 @@
 import { ApiCode, requestApi } from '../../../api-response';
+import { withBasePath } from '../../../base-path';
 
 export type MediaLibrary = { id: string; name: string; mediaType: 'movie' | 'series' };
 export type RecognitionSettings = { refreshWaitSeconds: number };
@@ -63,6 +64,62 @@ export async function recognitionRequest<T>(path: string, options?: { method?: '
   if (result.code !== ApiCode.Success) throw new Error(result.message);
   if (result.data === undefined) throw new Error('媒体识别接口返回了空结果');
   return result.data;
+}
+
+export type PosterLoadResult =
+  | { status: 'loaded'; blob: Blob }
+  | { status: 'missing' }
+  | { status: 'error' }
+  | { status: 'redirecting' };
+
+/** 生成已识别记录的同源海报代理地址，并附带识别时间参数避免手动改选后命中旧图缓存。 */
+export function recognitionPosterUrl(libraryId: string, itemId: string, version?: string | null): string {
+  const query = version ? '?v=' + encodeURIComponent(version) : '';
+  return withBasePath(
+    `/api/media-recognition/libraries/${encodeURIComponent(libraryId)}/records/${encodeURIComponent(itemId)}/poster${query}`,
+  );
+}
+
+/** 读取已识别记录的 Jellyfin 实际主海报，区分无海报（404）、异常失败及会话失效跳转。 */
+export async function fetchRecognitionPoster(
+  libraryId: string,
+  itemId: string,
+  version: string | null | undefined,
+  signal?: AbortSignal,
+): Promise<PosterLoadResult> {
+  const url = recognitionPosterUrl(libraryId, itemId, version);
+  const readOnce = () => fetch(url, { credentials: 'same-origin', signal });
+
+  let response = await readOnce();
+  for (const delay of [50, 150, 350]) {
+    if (signal?.aborted) return { status: 'error' };
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    if (response.status === 200 && contentType.startsWith('image/')) {
+      return { status: 'loaded', blob: await response.blob() };
+    }
+    if (response.status === 404) return { status: 'missing' };
+    if (response.status === 200 && contentType.includes('application/json')) {
+      const payload = await response.json().catch(() => null) as { code?: number } | null;
+      if (payload?.code === ApiCode.SessionReplaced) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (signal?.aborted) return { status: 'error' };
+        response = await readOnce();
+        continue;
+      }
+      if (payload?.code === ApiCode.Unauthenticated && typeof window !== 'undefined') {
+        const loginPath = withBasePath('/login');
+        if (window.location.pathname !== loginPath) window.location.replace(loginPath);
+        return { status: 'redirecting' };
+      }
+    }
+    return { status: 'error' };
+  }
+
+  const finalType = (response.headers.get('content-type') ?? '').toLowerCase();
+  if (response.status === 200 && finalType.startsWith('image/')) {
+    return { status: 'loaded', blob: await response.blob() };
+  }
+  return response.status === 404 ? { status: 'missing' } : { status: 'error' };
 }
 
 /** 格式化 API 返回的时间，缺少时间时使用统一占位。 */
