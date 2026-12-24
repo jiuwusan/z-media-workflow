@@ -936,3 +936,153 @@ test('persisted rss_media.mixed_dir stays stable for later episodes even after m
   assert.equal(h.mediaUpdates.length, 1);
   assert.equal(h.files[0].name, `${expectedMixedDir}/我推的歌.S01E06.mp4`);
 });
+
+test('QBittorrentDownloadClient parses realtime size, amount_left, dlspeed and normalizes sentinel eta', async t => {
+  const hashA = '1'.repeat(40);
+  const hashB = '2'.repeat(40);
+  const hashC = '3'.repeat(40);
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/v2/torrents/info') {
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
+        { hash: hashA, state: 'downloading', category: 'episodes', tags: 'feed-a', progress: 0.5, size: 2_000_000, amount_left: 1_000_000, dlspeed: 500_000, eta: 120.9 },
+        { hash: hashB, state: 'stalledDL', category: 'episodes', tags: 'feed-a', progress: 0.25, size: 4_000_000, amount_left: 3_000_000, dlspeed: 0, eta: 8640000 },
+        { hash: hashC, state: 'queuedDL', category: 'seasons', tags: 'feed-b', progress: 0, size: 10_000_000, amount_left: 10_000_000, dlspeed: 0, eta: -1 },
+      ]));
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const client = new QBittorrentDownloadClient(`http://127.0.0.1:${server.address().port}`, 'token');
+  const items = await client.torrents({ hashes: [hashA, hashB, hashC].join('|') });
+  assert.equal(items.length, 3);
+  assert.deepEqual(
+    { size: items[0].size, amountLeft: items[0].amountLeft, dlSpeed: items[0].dlSpeed, eta: items[0].eta },
+    { size: 2_000_000, amountLeft: 1_000_000, dlSpeed: 500_000, eta: 120 },
+  );
+  assert.equal(items[1].eta, null);
+  assert.equal(items[2].eta, null);
+});
+
+test('listActive aggregates managed active/needs_review tasks read-only, checks ownership, and degrades gracefully when qBittorrent is offline', async () => {
+  const hashDownloading = 'a'.repeat(40);
+  const hashManual = 'b'.repeat(40);
+  const hashForeign = 'c'.repeat(40);
+  const records = [
+    {
+      id: '11111111-1111-4111-8111-111111111111', mediaId: 'm1', type: 'episode', episodes: '05',
+      title: 'Show.A.S01E05.1080p', rssName: '默认订阅', source: 'rss', status: 'downloading',
+      torrentHash: hashDownloading, torrentFiles: [0], reason: '规则命中', message: null, createdAt: new Date('2026-12-24T01:00:00Z'),
+      media: { id: 'm1', name: 'Show A', nameZh: '剧集甲', releaseYear: 2026, seasonNumber: '01' },
+    },
+    {
+      id: '22222222-2222-4222-8222-222222222222', mediaId: 'm2', type: 'season', episodes: '01,02',
+      title: 'Show.B.S02.Complete', rssName: null, source: 'manual', status: 'added',
+      torrentHash: hashManual, torrentFiles: [0, 1], reason: '手动导入', message: null, createdAt: new Date('2026-12-24T00:50:00Z'),
+      media: { id: 'm2', name: 'Show B', nameZh: null, releaseYear: 2025, seasonNumber: '02' },
+    },
+    {
+      id: '33333333-3333-4333-8333-333333333333', mediaId: 'm3', type: 'episode', episodes: '03',
+      title: 'Show.C.S01E03', rssName: '默认订阅', source: 'rss', status: 'submitting',
+      torrentHash: null, torrentFiles: null, reason: '规则命中', message: null, createdAt: new Date('2026-12-24T00:40:00Z'),
+      media: { id: 'm3', name: null, nameZh: '剧集丙', releaseYear: 2026, seasonNumber: '01' },
+    },
+    {
+      id: '44444444-4444-4444-8444-444444444444', mediaId: 'm4', type: 'season', episodes: '',
+      title: 'Show.D.S01', rssName: '默认订阅', source: 'rss', status: 'needs_review',
+      torrentHash: hashForeign, torrentFiles: null, reason: '规则命中', message: '等待文件检查超时', createdAt: new Date('2026-12-24T00:30:00Z'),
+      media: { id: 'm4', name: 'Show D', nameZh: '剧集丁', releaseYear: 2026, seasonNumber: '01' },
+    },
+    {
+      id: '55555555-5555-4555-8555-555555555555', mediaId: 'm5', type: 'episode', episodes: '01',
+      title: 'Finished.S01E01', rssName: '默认订阅', source: 'rss', status: 'completed',
+      torrentHash: 'd'.repeat(40), torrentFiles: [0], reason: '规则命中', message: null, createdAt: new Date('2026-12-24T00:20:00Z'),
+      media: { id: 'm5', name: 'Done', nameZh: '已完成', releaseYear: 2026, seasonNumber: '01' },
+    },
+  ];
+
+  let updateCalls = 0;
+  let lockCalls = 0;
+  let qbConnectCalls = 0;
+  let qbOnline = true;
+  let activeDataset = records;
+
+  const repository = {
+    find: async ({ where }) => {
+      const allowed = where?.status?._value ?? [];
+      return activeDataset.filter(row => allowed.includes(row.status));
+    },
+    update: async () => { updateCalls += 1; return { affected: 1 }; },
+  };
+  const database = {
+    getRepository: async () => repository,
+    withAdvisoryLock: async () => { lockCalls += 1; return null; },
+  };
+  const qbittorrent = {
+    connect: async () => {
+      qbConnectCalls += 1;
+      if (!qbOnline) throw new Error('qBittorrent offline');
+      return {
+        torrents: async () => [
+          { hash: hashDownloading, state: 'downloading', category: 'episodes', tags: ['默认订阅'], progress: 0.6, size: 1_000_000, amountLeft: 400_000, dlSpeed: 200_000, eta: 2 },
+          { hash: hashManual, state: 'stalledDL', category: 'seasons', tags: [], progress: 0.25, size: 2_000_000, dlSpeed: 0, eta: null },
+          // 不带该记录临时标签且未核对选集/未启动，归属核对应拒绝合并其进度。
+          { hash: hashForeign, state: 'downloading', category: 'seasons', tags: ['other-tag'], progress: 0.9, size: 5_000_000, amountLeft: 500_000, dlSpeed: 999_999, eta: 1 },
+        ],
+      };
+    },
+  };
+  const delivery = {
+    queue: {
+      view: async id => (id === '33333333-3333-4333-8333-333333333333'
+        ? { phase: 'awaiting_add', message: '等待 qBittorrent 新增回调', nextAttemptAt: null }
+        : undefined),
+    },
+  };
+
+  const service = new RssDownloadQueueService(database, {}, {}, qbittorrent, {}, delivery);
+
+  // 1. 正常在线聚合：只读不写库、不加锁，过滤 completed，拒绝归属不符的种子指标。
+  const online = await service.listActive();
+  assert.equal(online.qbAvailable, true);
+  assert.deepEqual(online.summary, {
+    totalCount: 4, downloadingCount: 2, preparingCount: 1, needsReviewCount: 1, totalDlSpeed: 200_000,
+  });
+  assert.equal(online.items.length, 4);
+  assert.equal(online.items[0].downloadedSize, 600_000);
+  assert.equal(online.items[0].totalSize, 1_000_000);
+  assert.equal(online.items[0].dlSpeed, 200_000);
+  assert.equal(online.items[0].eta, 2);
+  // 手动任务缺少 amountLeft 时按 progress 回退计算已下载字节。
+  assert.equal(online.items[1].downloadedSize, 500_000);
+  assert.equal(online.items[1].torrentState, 'stalledDL');
+  // submitting 任务合并 Redis 队列阶段和消息。
+  assert.equal(online.items[2].phase, 'awaiting_add');
+  assert.equal(online.items[2].message, '等待 qBittorrent 新增回调');
+  // 归属不符的 needs_review 任务不采信远端进度与速度。
+  assert.equal(online.items[3].downloadProgress, null);
+  assert.equal(online.items[3].dlSpeed, null);
+  assert.equal(updateCalls, 0);
+  assert.equal(lockCalls, 0);
+
+  // 2. qBittorrent 离线时优雅降级返回数据库与 Redis 阶段信息。
+  qbOnline = false;
+  const offline = await service.listActive();
+  assert.equal(offline.qbAvailable, false);
+  assert.equal(offline.summary.totalCount, 4);
+  assert.equal(offline.summary.totalDlSpeed, 0);
+  assert.equal(offline.items[0].downloadProgress, null);
+  assert.equal(offline.items[2].message, '等待 qBittorrent 新增回调');
+
+  // 3. 无活跃记录时直接返回空列表且不连接 qBittorrent。
+  const connectsBeforeEmpty = qbConnectCalls;
+  activeDataset = [records[4]];
+  const empty = await service.listActive();
+  assert.equal(empty.qbAvailable, true);
+  assert.deepEqual(empty.summary, {
+    totalCount: 0, downloadingCount: 0, preparingCount: 0, needsReviewCount: 0, totalDlSpeed: 0,
+  });
+  assert.deepEqual(empty.items, []);
+  assert.equal(qbConnectCalls, connectsBeforeEmpty);
+});

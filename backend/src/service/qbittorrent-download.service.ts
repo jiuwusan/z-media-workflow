@@ -8,6 +8,7 @@ import type { RssNotificationPreferences } from '../util/rss-notification';
 import { SystemConfigService } from './system-config.service';
 
 type QBittorrentConfig = { baseUrl: string | null; apiKey: string | null };
+const qbInfiniteEtaSeconds = 8_640_000;
 
 /** qBittorrent 明确拒绝添加时，队列可以在间隔后重试。 */
 export class QBittorrentAddRejected extends Error {}
@@ -53,7 +54,7 @@ export class QBittorrentDownloadClient {
     return Object.keys(value);
   }
 
-  /** 读取单个任务的唯一标记或已知哈希。 */
+  /** 读取单个任务的唯一标记或已知哈希，并附带可供实时进度展示的速率与体积字段。 */
   async torrents(filter: { tag?: string; hashes?: string } = {}): Promise<QBittorrentQueueTorrent[]> {
     const value = await this.json('/torrents/info?' + new URLSearchParams(filter));
     if (!Array.isArray(value)) throw new ServiceUnavailableException('qBittorrent 任务响应异常');
@@ -63,8 +64,19 @@ export class QBittorrentDownloadClient {
         throw new ServiceUnavailableException('qBittorrent 任务响应异常');
       }
       const progress = typeof item.progress === 'number' && item.progress >= 0 && item.progress <= 1 ? item.progress : null;
+      const size = typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0 ? item.size : undefined;
+      const amountLeft = typeof item.amount_left === 'number' && Number.isFinite(item.amount_left) && item.amount_left >= 0
+        ? item.amount_left : undefined;
+      const dlSpeed = typeof item.dlspeed === 'number' && Number.isFinite(item.dlspeed) && item.dlspeed >= 0
+        ? item.dlspeed : undefined;
+      // qBittorrent 用 8640000 表示无穷大 ETA，负值或非有限数同样视为未知。
+      const eta = typeof item.eta === 'number' && Number.isFinite(item.eta)
+        ? (item.eta >= 0 && item.eta < qbInfiniteEtaSeconds ? Math.trunc(item.eta) : null)
+        : undefined;
       return { hash: item.hash.toLowerCase(), state: item.state, category: item.category, tags: item.tags.split(',').map(tag => tag.trim()).filter(Boolean),
-        progress, ...(typeof item.name === 'string' ? { name: item.name } : {}),
+        progress, ...(size !== undefined ? { size } : {}), ...(amountLeft !== undefined ? { amountLeft } : {}),
+        ...(dlSpeed !== undefined ? { dlSpeed } : {}), ...(eta !== undefined ? { eta } : {}),
+        ...(typeof item.name === 'string' ? { name: item.name } : {}),
         contentPath: typeof item.content_path === 'string' ? item.content_path : undefined,
         savePath: typeof item.save_path === 'string' ? item.save_path : undefined,
         downloadPath: typeof item.download_path === 'string' ? item.download_path : undefined };

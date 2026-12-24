@@ -113,6 +113,48 @@ export type DownloadRecord = {
     seasonId?: string; reason: string } | null;
   createdAt: string | null;
 };
+
+export type ActiveDownloadSummary = {
+  totalCount: number;
+  downloadingCount: number;
+  preparingCount: number;
+  needsReviewCount: number;
+  totalDlSpeed: number;
+};
+
+export type ActiveDownloadItem = {
+  id: string;
+  mediaId: string;
+  type: 'episode' | 'season';
+  name: string | null;
+  nameZh: string | null;
+  displayName: string | null;
+  releaseYear: number | null;
+  seasonNumber: string | null;
+  episodes: string;
+  title: string | null;
+  rssName: string | null;
+  source: 'rss' | 'manual';
+  status: 'pending' | 'submitting' | 'added' | 'downloading' | 'needs_review';
+  torrentHash: string | null;
+  phase: string | null;
+  reason: string;
+  message: string | null;
+  nextAttemptAt: string | null;
+  downloadProgress: number | null;
+  torrentState: string | null;
+  totalSize: number | null;
+  downloadedSize: number | null;
+  dlSpeed: number | null;
+  eta: number | null;
+  createdAt: string | null;
+};
+
+export type ActiveDownloadsResponse = {
+  qbAvailable: boolean;
+  summary: ActiveDownloadSummary;
+  items: ActiveDownloadItem[];
+};
 export type DownloadFile = { index: number; name: string; priority: number; progress?: number };
 
 /** 将屏蔽词标签数组按换行展开、去首尾空白并区分大小写去重。 */
@@ -239,4 +281,40 @@ export function downloadEpisodes(season: string | number | null | undefined, epi
     formatted.push(...ranges.map(({ first, last }) => prefix + 'E' + first + (first === last ? '' : '–' + last)));
   });
   return formatted.length ? formatted.join('、') : (whole ? formatSeasons(season) + ' 整季候选' : '集号待确认');
+}
+
+/** 将字节数格式化为易读的文件大小字符串。 */
+export function formatByteSize(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '-';
+  if (bytes === 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  const decimals = unitIndex === 0 ? 0 : unitIndex >= 3 ? 2 : 1;
+  return `${value.toFixed(decimals)} ${units[unitIndex]}`;
+}
+
+/** 将字节每秒速率格式化为易读的下载速度字符串。 */
+export function formatTransferSpeed(bytesPerSec: number | null | undefined): string {
+  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec) || bytesPerSec < 0) return '-';
+  return `${formatByteSize(bytesPerSec)}/s`;
+}
+
+/** 将剩余秒数格式化为中文预计时间，无效或未知值显示短横线。 */
+export function formatEta(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return '-';
+  if (seconds < 60) return `约 ${Math.ceil(seconds)} 秒`;
+  if (seconds < 3600) return `约 ${Math.ceil(seconds / 60)} 分钟`;
+  if (seconds < 86_400) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return minutes > 0 ? `约 ${hours} 小时 ${minutes} 分钟` : `约 ${hours} 小时`;
+  }
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3600);
+  return hours > 0 ? `约 ${days} 天 ${hours} 小时` : `约 ${days} 天`;
 }

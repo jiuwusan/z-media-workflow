@@ -4,7 +4,7 @@ export const rssDownloadQueueLock = ':rss-download-queue';
 /** Redis 中用于续办添加请求的阶段。 */
 export type RssQueuePhase = 'ready' | 'awaiting_add' | 'files' | 'starting';
 
-/** qBittorrent 中可用于确认当前下载任务的字段。 */
+/** qBittorrent 中可用于确认当前下载任务与展示实时进度的字段。 */
 export interface QBittorrentQueueTorrent {
   hash: string;
   name?: string;
@@ -12,6 +12,14 @@ export interface QBittorrentQueueTorrent {
   category: string;
   tags: string[];
   progress: number | null;
+  /** 已选文件的总大小（字节）。 */
+  size?: number;
+  /** 已选文件的剩余待下载字节数。 */
+  amountLeft?: number;
+  /** 实时下载速度（字节/秒）。 */
+  dlSpeed?: number;
+  /** 预计剩余时间（秒）；qBittorrent 无穷大哨兵值或无效值规范为 null。 */
+  eta?: number | null;
   contentPath?: string;
   savePath?: string;
   downloadPath?: string;

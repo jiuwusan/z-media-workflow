@@ -107,6 +107,13 @@ export class RssDownloadController {
     return this.queue.unblockMedia(mediaId);
   }
 
+  /** 只读返回本系统托管的活跃下载任务与 qBittorrent 实时进度摘要。 */
+  @Get('active')
+  @Header('Cache-Control', 'no-store')
+  listActive() {
+    return this.queue.listActive();
+  }
+
   /** 返回最近下载记录及队列阶段。 */
   @Get('queue')
   @Header('Cache-Control', 'no-store')

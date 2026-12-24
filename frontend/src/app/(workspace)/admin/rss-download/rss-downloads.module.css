@@ -9,6 +9,26 @@
 .recordActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 12px; }
 .mediaSearch { width: min(100%, 280px); }
 .recordButtons { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.activeToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; margin-bottom: 14px; }
+.activeSummary { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; font-variant-numeric: tabular-nums; }
+.activeSummary strong { font-size: 14px; color: var(--ink); }
+.activeSummaryMuted { font-size: 13px; color: var(--muted); }
+.activeSpeedTotal { font-size: 13px; color: var(--accent, #1677ff); font-weight: 500; }
+.activeControls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.autoRefreshToggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; user-select: none; }
+.activeEmpty { padding: 28px 12px; }
+.activeTaskCell { display: grid; gap: 3px; min-width: 0; }
+.activeTaskTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.activeTaskTitleRow :global(.ant-tag) { margin-inline-end: 0; }
+.activeEpisodeText { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.activeStateCell { display: grid; gap: 4px; min-width: 0; }
+.activeErrorIcon { color: #dc2626; cursor: help; }
+.activeStateNote { font-size: 12px; color: #b91c1c; line-height: 1.35; overflow-wrap: anywhere; }
+.activeProgressCell { display: grid; gap: 2px; min-width: 0; }
+.activeProgressCell :global(.ant-progress) { margin-bottom: 0; }
+.activeSpeedCell { display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.activeSpeedValue { font-size: 13px; color: var(--ink); font-weight: 500; }
+.activeMetricSub { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .scope { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
 .sourcesAlert { margin-bottom: 14px; }
 .panel [hidden], .panel[hidden] { display: none; }

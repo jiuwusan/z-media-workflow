@@ -12,7 +12,7 @@ import { SystemConfig } from '../model/system-config.entity';
 import { episodeSaveDirectoryName, hasExpectedFilePriorities, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles } from '../util/rss-download-files';
 import { hasRssTorrent } from '../util/rss-download-match';
 import { isJsonObject } from '../util/rss-items';
-import { ownsRssTorrent, rssQueuePhase, runnableRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
+import { activeRssStatuses, ownsRssTorrent, rssQueuePhase, runnableRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
 import { observedTorrentStatus } from '../util/rss-torrent-sync';
 import { DatabaseService } from './database.service';
 import { QBittorrentAddRejected, QBittorrentDownloadService, QBittorrentRenameRejected } from './qbittorrent-download.service';
@@ -138,6 +138,92 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     }));
   }
 
+  /** 纯只读返回本系统托管的活跃下载与待核对任务，聚合 Redis 队列阶段与 qBittorrent 实时指标。 */
+  async listActive() {
+    const repository = await this.database.getRepository(RssMediaRecord);
+    const rows = await repository.find({
+      where: { status: In(activeRssStatuses) },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      relations: { media: true },
+    });
+    if (!rows.length) {
+      return {
+        qbAvailable: true,
+        summary: { totalCount: 0, downloadingCount: 0, preparingCount: 0, needsReviewCount: 0, totalDlSpeed: 0 },
+        items: [],
+      };
+    }
+
+    const [{ torrents, qbAvailable }, schedule] = await Promise.all([
+      this.progressWithStatus(rows),
+      Promise.all(rows.map(row => this.delivery.queue.view(row.id).catch(() => undefined))),
+    ]);
+
+    let downloadingCount = 0;
+    let preparingCount = 0;
+    let needsReviewCount = 0;
+    let totalDlSpeed = 0;
+    const countedHashes = new Set<string>();
+
+    const items = rows.map((row, index) => {
+      const torrent = torrents.get(row.id);
+      const identity = row.media;
+      const totalSize = torrent?.size ?? null;
+      const downloadedSize = totalSize !== null
+        ? (torrent?.amountLeft !== undefined
+          ? Math.max(0, totalSize - torrent.amountLeft)
+          : torrent?.progress !== null && torrent?.progress !== undefined
+            ? Math.round(totalSize * torrent.progress)
+            : null)
+        : null;
+      const dlSpeed = torrent?.dlSpeed ?? null;
+      const eta = torrent?.eta ?? null;
+
+      if (row.status === 'needs_review') needsReviewCount += 1;
+      else if (row.status === 'pending' || row.status === 'submitting') preparingCount += 1;
+      else downloadingCount += 1;
+
+      if (torrent && dlSpeed !== null && !countedHashes.has(torrent.hash)) {
+        countedHashes.add(torrent.hash);
+        totalDlSpeed += dlSpeed;
+      }
+
+      return {
+        id: row.id,
+        mediaId: row.mediaId,
+        type: row.type,
+        name: identity?.name ?? null,
+        nameZh: identity?.nameZh ?? null,
+        displayName: identity?.nameZh ?? identity?.name ?? null,
+        releaseYear: identity?.releaseYear ?? null,
+        seasonNumber: identity?.seasonNumber ?? null,
+        episodes: row.episodes,
+        title: row.title ?? null,
+        rssName: row.rssName,
+        source: row.source,
+        status: row.status,
+        torrentHash: row.torrentHash,
+        phase: schedule[index]?.phase ?? null,
+        reason: row.reason,
+        message: row.message ?? schedule[index]?.message ?? null,
+        nextAttemptAt: schedule[index]?.nextAttemptAt ?? null,
+        downloadProgress: torrent?.progress ?? null,
+        torrentState: torrent?.state ?? null,
+        totalSize,
+        downloadedSize,
+        dlSpeed,
+        eta,
+        createdAt: row.createdAt,
+      };
+    });
+
+    return {
+      qbAvailable,
+      summary: { totalCount: items.length, downloadingCount, preparingCount, needsReviewCount, totalDlSpeed },
+      items,
+    };
+  }
+
   /** 合并 MariaDB 下载状态、Redis 过程提示及上游实时进度。 */
   private async readRecordViews(rows: RssMediaRecord[], media?: RssMedia) {
     if (!rows.length) return { items: [] };
@@ -181,9 +267,17 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
 
   /** 按哈希批量回查，qBittorrent 暂不可用时仍可查看数据库记录。 */
   private async progress(rows: RssMediaRecord[]) {
-    const result = new Map<string, QBittorrentQueueTorrent>();
+    return (await this.progressWithStatus(rows)).torrents;
+  }
+
+  /** 按哈希批量回查并标记 qBittorrent 是否可达，供活跃任务列表降级提示。 */
+  private async progressWithStatus(rows: RssMediaRecord[]): Promise<{
+    torrents: Map<string, QBittorrentQueueTorrent>;
+    qbAvailable: boolean;
+  }> {
+    const torrents = new Map<string, QBittorrentQueueTorrent>();
     const known = rows.filter(row => row.torrentHash);
-    if (!known.length) return result;
+    if (!known.length) return { torrents, qbAvailable: true };
     try {
       const qb = await this.qbittorrent.connect();
       for (let offset = 0; offset < known.length; offset += 100) {
@@ -192,13 +286,14 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         const upstream = new Map((await qb.torrents({ hashes })).map(torrent => [torrent.hash, torrent]));
         for (const row of batch) {
           const torrent = upstream.get(row.torrentHash!);
-          if (torrent && ownsRssTorrent(row, torrent)) result.set(row.id, torrent);
+          if (torrent && ownsRssTorrent(row, torrent)) torrents.set(row.id, torrent);
         }
       }
+      return { torrents, qbAvailable: true };
     } catch {
-      // MariaDB 记录仍可展示。
+      // qBittorrent 离线时仍返回数据库记录，并通过 qbAvailable=false 通知调用方降级展示。
+      return { torrents, qbAvailable: false };
     }
-    return result;
   }
 
   /** 重试有明确失败结果的 RSS 记录，待核对任务仍只能复查。 */

@@ -4,7 +4,8 @@ import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, S
 import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatSeasons, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
-import type { BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
+import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
+import { RssActiveDownloads } from './rss-active-downloads';
 import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
 import type { ParameterEdits } from './rss-media-parameters';
 import { RssDownloadNotifications } from './rss-download-notifications';
@@ -102,6 +103,14 @@ function BlockedWordsInput({
 export default function RssDownloadPage() {
   const [form] = Form.useForm<DownloadConfigFormValues>();
   const blockedWordsDraft = Form.useWatch('blockedWords', form);
+  const [activeTab, setActiveTab] = useState('active');
+  const [activeData, setActiveData] = useState<ActiveDownloadsResponse>();
+  const [loadingActive, setLoadingActive] = useState(true);
+  const [refreshingActive, setRefreshingActive] = useState(false);
+  const [activeError, setActiveError] = useState('');
+  const [autoRefreshActive, setAutoRefreshActive] = useState(true);
+  const activeRequest = useRef(0);
+  const activeInFlight = useRef(false);
   const [settings, setSettings] = useState<DownloadPreferences>();
   const [parameterEdits, setParameterEdits] = useState<ParameterEdits>({});
   const [sources, setSources] = useState<DownloadSources>();
@@ -250,6 +259,46 @@ export default function RssDownloadPage() {
     } finally { setPreviewing(false); }
   }
 
+  /** 读取活跃下载与待核对任务列表；静默轮询时不闪烁表格加载态且避免并发重叠请求。 */
+  const loadActive = useCallback(async (options?: { silent?: boolean }) => {
+    if (options?.silent && activeInFlight.current) return;
+    const request = ++activeRequest.current;
+    activeInFlight.current = true;
+    if (!options?.silent) setRefreshingActive(true);
+    try {
+      const result = await downloadRequest<ActiveDownloadsResponse>('/active');
+      if (result && request === activeRequest.current) {
+        setActiveData(result);
+        setActiveError('');
+      }
+    } catch (error) {
+      if (request === activeRequest.current) setActiveError(failureMessage(error));
+    } finally {
+      if (request === activeRequest.current) {
+        activeInFlight.current = false;
+        setLoadingActive(false);
+        setRefreshingActive(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => { void loadActive(); }, [loadActive]);
+
+  useEffect(() => {
+    if (activeTab !== 'active' || !autoRefreshActive) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadActive({ silent: true });
+    }, 5000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void loadActive({ silent: true });
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeTab, autoRefreshActive, loadActive]);
+
   /** 首次打开下载记录页和手动刷新时只请求媒体列表。 */
   const loadMedia = useCallback(async () => {
     setLoadingMedia(true);
@@ -318,6 +367,7 @@ export default function RssDownloadPage() {
         setMediaNotice(result.cleanupNote
           ? { type: 'warning', text: summary + '，提示：' + result.cleanupNote }
           : { type: 'success', text: summary });
+        void loadActive({ silent: true });
       }
     } catch (error) {
       setMediaError(failureMessage(error));
@@ -363,12 +413,50 @@ export default function RssDownloadPage() {
     try {
       const result = await downloadRequest('/queue/' + id + '/' + action, 'POST', {});
       if (result && selectedMedia.current?.id === media.id) await loadRecords(media);
+      if (result) void loadActive({ silent: true });
     } catch (error) { showError(failureMessage(error)); }
     finally { setBusy(''); }
   }
 
+  /** 从「下载中」页签触发单条重新核对并刷新活跃任务与关联抽屉。 */
+  async function recheckActiveRecord(id: string) {
+    setRecheckId(id);
+    setActiveError('');
+    try {
+      const result = await downloadRequest('/queue/' + id + '/recheck', 'POST', {});
+      if (result) {
+        await loadActive({ silent: true });
+        if (selectedMedia.current) await loadRecords(selectedMedia.current);
+      }
+    } catch (error) {
+      setActiveError(failureMessage(error));
+    } finally {
+      setRecheckId('');
+    }
+  }
+
+  /** 从「下载中」任务行直接打开对应剧季的下载记录抽屉。 */
+  function openMediaFromActive(item: ActiveDownloadItem) {
+    const existing = mediaItems.find(media => media.id === item.mediaId);
+    const target: DownloadMedia = existing ?? {
+      id: item.mediaId,
+      name: item.name,
+      nameZh: item.nameZh,
+      displayName: item.displayName,
+      releaseYear: item.releaseYear,
+      seasonNumber: item.seasonNumber ?? '',
+      createdAt: item.createdAt,
+      isEnded: item.type === 'season',
+      endedAt: null,
+      status: 'active',
+      statusUpdatedAt: null,
+      cleanupNote: null,
+    };
+    void loadRecords(target);
+  }
+
   /** 按需查看 qBittorrent 文件选择。 */
-  async function showFiles(record: DownloadRecord) {
+  async function showFiles(record: Pick<DownloadRecord, 'id' | 'displayName' | 'rssName'>) {
     const title = record.displayName ?? record.rssName ?? '手动添加';
     setFiles({ id: record.id, title });
     try {
@@ -422,7 +510,36 @@ export default function RssDownloadPage() {
       </div>
       {error && <Alert type="error" showIcon title={error} action={!settings && <Button size="small" onClick={() => void loadSettings()}>重试</Button>} />}
       {message && <Alert type="success" showIcon title={message} />}
-      <Tabs className={styles.tabs} defaultActiveKey="records" items={[
+      <Tabs
+        className={styles.tabs}
+        activeKey={activeTab}
+        onChange={key => {
+          setActiveTab(key);
+          if (key === 'active') void loadActive({ silent: true });
+        }}
+        items={[
+        {
+          key: 'active',
+          label: activeData && activeData.summary.totalCount > 0
+            ? `下载中 (${activeData.summary.totalCount})`
+            : '下载中',
+          children: (
+            <RssActiveDownloads
+              data={activeData}
+              loading={loadingActive}
+              refreshing={refreshingActive}
+              error={activeError}
+              autoRefresh={autoRefreshActive}
+              recheckId={recheckId}
+              onAutoRefreshChange={setAutoRefreshActive}
+              onRefresh={() => void loadActive()}
+              onShowFiles={item => void showFiles(item)}
+              onRecheck={id => void recheckActiveRecord(id)}
+              onOpenMedia={openMediaFromActive}
+              onSwitchToRecords={() => setActiveTab('records')}
+            />
+          ),
+        },
         { key: 'records', label: '下载记录', children:
           <section className={'surface ' + styles.panel} aria-label="下载记录">
             {mediaError && <Alert className={styles.sourcesAlert} type="error" showIcon title={mediaError} />}

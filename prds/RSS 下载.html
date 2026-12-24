@@ -114,7 +114,7 @@
     </header>
     <nav class="index" aria-label="文档目录">
       <a href="#scope">范围与流程</a><a href="#parse">AI 识别策略</a><a href="#title-prompt">标题解析提示词</a><a href="#data-model">数据模型</a><a href="#preferences">筛选与下载</a><a href="#download-sequence">种子添加交互图</a>
-      <a href="#redis-queue">Redis 队列</a><a href="#torrent-sync">状态同步</a><a href="#notification-settings">通知配置</a><a href="#replace">整季替换</a><a href="#design">页面设计</a><a href="#acceptance">验收标准</a><a href="#steps">开发步骤</a><a href="#media-split-steps">数据库基线</a><a href="#redis-queue-steps">队列验收</a><a href="#notification-steps">通知配置开发步骤</a>
+      <a href="#redis-queue">Redis 队列</a><a href="#torrent-sync">状态同步</a><a href="#notification-settings">通知配置</a><a href="#replace">整季替换</a><a href="#design">页面设计</a><a href="#acceptance">验收标准</a><a href="#steps">开发步骤</a><a href="#media-split-steps">数据库基线</a><a href="#redis-queue-steps">队列验收</a><a href="#notification-steps">通知配置开发步骤</a><a href="#active-downloads-steps">下载中列表开发步骤</a>
     </nav>
     <main>
       <section id="scope">
@@ -611,7 +611,8 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
         <p>首期默认选择正片视频文件。预览可显示标题推算的待下载集号和已有文件信息，尚未添加的候选显示「待核对文件」。只读预览不会添加种子或下载元数据。<a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29#set-file-priority">qBittorrent 文件优先级接口</a> · <a href="https://github.com/qbittorrent/qBittorrent/blob/release-5.2.3/src/base/bittorrent/torrentimpl.cpp#L1737">元数据到达后停止</a></p>
         <h3>下载队列接口</h3>
         <ul>
-          <li><code>GET /api/rss/download/media</code> 只读取媒体表，返回媒体标识、中/英文名称（<code>nameZh</code>、<code>name</code>）、显示名称、发行年份和季号，供下载记录页签首屏使用。</li>
+          <li><code>GET /api/rss/download/active</code> 纯只读查询本系统托管的活跃下载任务（<code>status</code> 为 <code>pending</code>、<code>submitting</code>、<code>added</code>、<code>downloading</code> 或 <code>needs_review</code>，含手动导入至分集/全集分类的记录，利用现有索引 <code>IX_rss_downloads_status_created_at</code>）。接口关联媒体主副名称与季号、合并 Redis 队列阶段（<code>phase</code>、<code>message</code>、<code>nextAttemptAt</code>），并对有 <code>torrentHash</code> 的任务按归属核对后批量回读 qBittorrent 实时状态（<code>state</code>）、已选文件进度（<code>progress</code>）、已选文件大小（<code>size</code>）、剩余字节（<code>amountLeft</code>）、实时下载速度（<code>dlSpeed</code>）和预计剩余时间（<code>eta</code>，qB 特殊无穷值 <code>8640000</code> 转为 <code>null</code>）。同时返回汇总统计（<code>totalCount</code>、<code>downloadingCount</code>、<code>preparingCount</code>、<code>needsReviewCount</code>、<code>totalDlSpeed</code>）与 <code>qbAvailable</code> 标记；qBittorrent 暂不可达时不报错白屏，降级返回数据库与队列信息并置 <code>qbAvailable: false</code>。接口带 <code>Cache-Control: no-store</code>，需管理员会话，仅读不写库、不争抢队列锁。</li>
+          <li><code>GET /api/rss/download/media</code> 只读取媒体表，返回媒体标识、中/英文名称（<code>nameZh</code>、<code>name</code>）、显示名称、发行年份和季号，供下载记录页签使用。</li>
           <li><code>GET /api/rss/download/media/:mediaId/records</code> 在打开某季的右侧抽屉后调用，按 <code>mediaId</code> 查询该季的下载记录，按入队时间倒序返回，通过 <code>type</code> 区分全集和分集。</li>
           <li><code>GET /api/rss/download/queue</code> 保留全局最近 100 条记录的查询。详情和队列按哈希及标签核对归属，再回读任务进度。接口返回 <code>status</code> 和 <code>message</code>，页面显示已添加、下载中、已下载完成或异常原因。等待阶段、过程提示及下一次处理时间从 Redis 读取。</li>
           <li><code>DELETE /api/rss/download/queue/:id</code> 供管理员删除全集下载记录，只处理数据库记录和对应的清理状态。正在向 qBittorrent 提交的记录需等待提交结束后再操作。删除最后一条全集记录时同步更新媒体的 <code>isEnded</code>，此前因已有全集而暂缓的文章可在下一轮重新匹配。现有 qBittorrent 种子及文件由管理员另行处理。</li>
@@ -636,9 +637,16 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
 
       <section id="design">
         <h2>页面设计</h2>
-        <p>从主菜单进入「RSS 下载」<code>/admin/rss-download</code>。页标题下依次显示「下载记录」「媒体参数」「通知」「配置」，默认打开「下载记录」。桌面和手机使用相同的页签顺序。</p>
+        <p>从主菜单进入「RSS 下载」<code>/admin/rss-download</code>。页标题下依次显示「下载中」「下载记录」「媒体参数」「通知」「配置」，默认打开第 1 个页签「下载中」（存在活跃任务时在页签上显示数量角标，如 <code>下载中 (3)</code>）。桌面和手机使用相同的页签顺序。</p>
         <ul>
-          <li><strong>下载记录。</strong> 首屏显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。「媒体」列采用主副双行展示：中英文名均存在且不一致（忽略首尾空白与大小写）时，主行显示中文名，下方以浅色小号副行展示英文名；仅有中文名时只显示主行不留空副行；仅有英文名时主行直接显示英文名且不重复展示；均缺失时显示 <code>-</code>。点击行内「下载记录」后从右侧打开详情抽屉，按 <code>mediaId</code> 读取分集和全集记录；抽屉标题同步展示中文主名与英文副名（中英文并存且不一致时显示，其余场景不重复）。抽屉内每条记录展示入库时间、下载状态、进度和清理结果，展开可查看集号、文件、命中理由和异常提示。关闭抽屉后回到原媒体列表。</li>
+          <li><strong>下载中（默认第 1 页签）。</strong> 面向具体任务/种子维度实时展示本系统托管的活跃任务（<code>pending</code>、<code>submitting</code>、<code>added</code>、<code>downloading</code>）与异常卡住任务（<code>needs_review</code>），支持自动与手动导入记录：
+            <ul>
+              <li><strong>顶部工具栏</strong>：左侧显示任务总数与实时总下载速度（如 <code>共 3 个任务 · 总速度 14.2 MB/s</code>），当 <code>qbAvailable === false</code> 时顶部展示降级提示「qBittorrent 暂不可达，当前仅显示队列状态」；右侧提供状态筛选（<code>全部</code> / <code>下载中</code> / <code>准备中</code> / <code>待核对</code>）、自动刷新开关（默认开启，5 秒间隔；仅当前处于「下载中」页签且浏览器标签页前台可见时轮询，切走页签或切后台自动暂停）与手动「刷新」按钮。</li>
+              <li><strong>列表字段</strong>：按「任务 / 媒体」（主行显示中文片名 + 季集号如 <code>S01E05</code> 或 <code>S01 全集</code> 及分集/全集标签，副行显示原始种子标题与来源）、「状态」（融合本系统阶段与 qB 实时状态：<code>排队中</code>、<code>等待确认</code>、<code>选集中</code>、<code>下载中</code>、<code>等待做种/无速度</code>、<code>排队下载</code>、<code>获取元数据</code>、<code>校验中</code>、<code>已暂停</code>、<code>待核对</code>，<code>needs_review</code> 高亮提示并附原因说明）、「进度 / 大小」（Ant Design 进度条 + 已下载/已选文件总大小，未进入 qB 时显示阶段说明）、「速度 / 剩余」（下载速度与格式化 ETA，未知时显示 <code>-</code>）、「操作」（<code>查看文件</code>、<code>重新核对</code>、<code>查看剧季</code>；一期不提供暂停/继续等写操作）。</li>
+              <li><strong>交互联动与空状态</strong>：点击「查看文件」复用现有文件清单弹窗，点击「重新核对」触发单条复查并刷新列表，点击「查看剧季」直接打开对应剧季的右侧下载记录抽屉；无活跃任务时展示简洁空态提示，可一键切至「下载记录」。</li>
+            </ul>
+          </li>
+          <li><strong>下载记录。</strong> 显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。「媒体」列采用主副双行展示：中英文名均存在且不一致（忽略首尾空白与大小写）时，主行显示中文名，下方以浅色小号副行展示英文名；仅有中文名时只显示主行不留空副行；仅有英文名时主行直接显示英文名且不重复展示；均缺失时显示 <code>-</code>。点击行内「下载记录」后从右侧打开详情抽屉，按 <code>mediaId</code> 读取分集和全集记录；抽屉标题同步展示中文主名与英文副名（中英文并存且不一致时显示，其余场景不重复）。抽屉内每条记录展示入库时间、下载状态、进度和清理结果，展开可查看集号、文件、命中理由和异常提示。关闭抽屉后回到原媒体列表。</li>
           <li><strong>待导入任务。</strong> 点击入口后查询已在新增时登记、仍待元数据或待核对的手动任务。弹窗显示原分类和原因，并支持按原哈希重新核对。</li>
           <li><strong>媒体参数。</strong> 分辨率、视频编码、音频编码、压制组和动态范围五组同时展开。宽屏并排排列，窄屏依次纵向排列。每组展示全部参数，每项可启用或停用，也可调整优先级，数字越小越优先。后台扫描和本页「识别标题」均可补充字典，新识别项默认停用。「保存参数」一次提交各组的编辑，下一轮只重新匹配 qBittorrent 当前保留的文章。</li>
           <li><strong>通知。</strong> 显示自动配置开关、回调地址、新增和完成通知的实际状态及最近接收时间。每项事件下方以可选中、可折行的纯文本显示实际保存的明文命令。手动模式可编辑地址和事件开关，并单独保存。</li>
@@ -653,8 +661,25 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <div class="mock-workspace">
             <div class="mock-menu"><span>RSS 管理</span><span class="active">RSS 下载</span></div>
             <div class="mock-body">
+              <div class="row"><strong>RSS 下载</strong><span class="state">自动下载已开启</span></div>
+              <ul class="tabs" aria-label="桌面 RSS 下载中页签"><li class="active">下载中 (2)</li><li>下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
+              <div class="mock-panel">
+                <div class="row"><span>共 2 个任务 · 总速度 14.2 MB/s</span><span class="actions"><span class="state">全部</span><span>下载中</span><span>准备中</span><span>待核对 (1)</span><span class="action">自动刷新 5s</span><span class="action">刷新</span></span></div>
+                <div class="entry row"><span><strong>周末剧场 · S02E05</strong> <span class="state">分集</span><br><span class="muted">Weekend.Theater.S02E05.1080p.WEB-DL · 默认订阅</span></span><span><span class="state">下载中</span> · 68% (1.82 GB / 2.68 GB) · 14.2 MB/s · 约 1 分钟 · <span class="action">查看文件</span> <span class="action">查看剧季</span></span></div>
+                <div class="entry row"><span><strong>古乐风华录 · S01 全集</strong> <span class="state">全集</span><br><span class="muted">等待文件检查超时：尚未确认文件清单</span></span><span><span class="state">待核对</span> · <span class="action">重新核对</span> <span class="action">查看剧季</span></span></div>
+              </div>
+            </div>
+          </div>
+          <figcaption>桌面默认进入「下载中」页签，聚合展示下载进度、实时速度、剩余时间及待核对异常，并可直接跳转对应剧季抽屉。</figcaption>
+        </figure>
+
+        <figure class="mock">
+          <div class="mock-top"><strong>Z Media Workflow</strong></div>
+          <div class="mock-workspace">
+            <div class="mock-menu"><span>RSS 管理</span><span class="active">RSS 下载</span></div>
+            <div class="mock-body">
               <div class="row"><strong>RSS 下载</strong><span class="state">自动下载已关闭</span></div>
-              <ul class="tabs" aria-label="桌面 RSS 下载页签"><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
+              <ul class="tabs" aria-label="桌面 RSS 下载页签"><li>下载中</li><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
               <div class="mock-panel">
                 <div class="row"><strong>媒体</strong><span>年份 · 季号 · 操作</span></div>
                 <div class="entry row"><span>周末剧场<br><span class="muted">Weekend Theater</span></span><span>2026 · S01 · <span class="action">下载记录</span></span></div>
@@ -662,16 +687,28 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               </div>
             </div>
           </div>
-          <figcaption>桌面首屏按媒体和季展示，点击行内按钮从右侧打开抽屉并查询该季记录。</figcaption>
+          <figcaption>「下载记录」按媒体和季展示，点击行内按钮从右侧打开抽屉并查询该季记录。</figcaption>
         </figure>
 
         <h3>手机端</h3>
-        <p>从系统抽屉进入「RSS 下载」，在页标题下切换四个页签。下载记录首屏与桌面一致，行内详情从右侧全宽打开，使用卡片展示种子记录。媒体参数按组纵向平铺，滚动即可编辑各组。配置支持单独保存和预览。</p>
+        <p>从系统抽屉进入「RSS 下载」，在页标题下切换五个页签。默认进入「下载中」，移动端采用紧凑任务卡片/横向可滚动列表展示片名集号、进度条、速度及快捷操作；下载记录首屏与桌面一致，行内详情从右侧全宽打开，使用卡片展示种子记录。媒体参数按组纵向平铺，滚动即可编辑各组。配置支持单独保存和预览。</p>
         <div class="phones">
           <figure class="mock">
             <div class="mock-top"><strong>RSS 下载</strong></div>
             <div class="mock-body">
-              <ul class="tabs" aria-label="手机下载记录页签"><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
+              <ul class="tabs" aria-label="手机下载中页签"><li class="active">下载中 (2)</li><li>下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
+              <div class="mock-panel">
+                <div class="row"><strong>共 2 个 · 14.2 MB/s</strong><span class="action">刷新</span></div>
+                <div class="entry"><strong>周末剧场 · S02E05</strong> <span class="state">下载中</span><p class="muted">68% · 1.82/2.68 GB · 14.2 MB/s</p></div>
+                <div class="entry"><strong>古乐风华录 · S01 全集</strong> <span class="state">待核对</span><p class="muted">文件检查超时 · <span class="action">重新核对</span></p></div>
+              </div>
+            </div>
+            <figcaption>手机端默认打开「下载中」，快速浏览下载进度与异常任务。</figcaption>
+          </figure>
+          <figure class="mock">
+            <div class="mock-top"><strong>RSS 下载</strong></div>
+            <div class="mock-body">
+              <ul class="tabs" aria-label="手机下载记录页签"><li>下载中</li><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
               <div class="mock-panel">
                 <div class="row"><strong>周末剧场</strong><span class="action">下载记录</span></div>
                 <p class="muted">Weekend Theater · 2026 · S02</p>
@@ -683,7 +720,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <figure class="mock">
             <div class="mock-top"><strong>RSS 下载</strong></div>
             <div class="mock-body">
-              <ul class="tabs" aria-label="手机媒体参数页签"><li>下载记录</li><li class="active">媒体参数</li><li>通知</li><li>配置</li></ul>
+              <ul class="tabs" aria-label="手机媒体参数页签"><li>下载中</li><li>下载记录</li><li class="active">媒体参数</li><li>通知</li><li>配置</li></ul>
               <div class="mock-panel">
                 <div class="actions"><span class="action">识别标题</span><span class="action primary">保存参数</span></div>
                 <strong>分辨率</strong>
@@ -704,7 +741,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <figure class="mock">
             <div class="mock-top"><strong>RSS 下载</strong><span class="state">已关闭</span></div>
             <div class="mock-body">
-              <ul class="tabs" aria-label="手机配置页签"><li>下载记录</li><li>媒体参数</li><li>通知</li><li class="active">配置</li></ul>
+              <ul class="tabs" aria-label="手机配置页签"><li>下载中</li><li>下载记录</li><li>媒体参数</li><li>通知</li><li class="active">配置</li></ul>
               <div class="mock-panel">
                 <div class="field"><span>分集分类 · 全集分类</span><br>剧集分集 · 整季剧集</div>
                 <div class="field"><span>扫描间隔 · 添加间隔</span><br>15 分钟 · 10 秒</div>
@@ -720,7 +757,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
         <figure class="mock" id="notification-mock">
           <div class="mock-top"><strong>RSS 下载</strong></div>
           <div class="mock-body">
-            <ul class="tabs" aria-label="通知页签示意"><li>下载记录</li><li>媒体参数</li><li class="active">通知</li><li>配置</li></ul>
+            <ul class="tabs" aria-label="通知页签示意"><li>下载中</li><li>下载记录</li><li>媒体参数</li><li class="active">通知</li><li>配置</li></ul>
             <div class="mock-panel">
               <div class="row"><strong>自动配置</strong><span class="state">已开启</span></div>
               <div class="field"><span>当前回调地址</span><br><code>http://192.168.1.20:3000/api/rss/download/callback</code></div>
@@ -778,7 +815,9 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <tr><th scope="row">优先级和去重</th><td>例如 1080p 与 2160p 均启用，若 1080p 的优先级数字更小，则配置中先比较分辨率时应优先选择 1080p。多个合格分集版本只提交一个；重复扫描、重试或服务重启后，同一集已存在任务时不重复添加。</td></tr>
               <tr><th scope="row">季号、集号与展示</th><td>标题为第 1 季且识别到 <code>5,04,4,100</code> 时，本次解析结果及命中规则后的下载记录使用数字季号 <code>1</code>、集号 <code>04,05,100</code>。<code>4</code> 和 <code>04</code> 归为同一集，页面分别展示 <code>S01E04</code>、<code>S01E05</code>、<code>S01E100</code>。</td></tr>
               <tr><th scope="row">整季替换</th><td>第 2 季的整季任务下载完成后，自动删除符合条件的同季旧分集种子及文件，再删除对应的数据库记录；当该剧季全部旧分集记录均已清理完毕后，自动联动 Jellyfin 删除严格匹配旧分集目录且不与新全集或现存任务重叠的旧剧集条目（避免残留 0 集空壳），并同步将 <code>media_recognition_records</code> 中对应条目更新为 <code>removed</code>。即使整季记录中的集号未包含旧分集的集号，或同剧多个旧分集共用同一个分集目录，也可依次清理。其他季、下载中的任务、与新全集目录重叠或非本模块任务继续保留。远端删除未确认时保留记录，数据库删除失败时可重试，Jellyfin 未配置或异常时不阻断主流程。</td></tr>
-              <tr><th scope="row">权限和界面</th><td>管理员从桌面侧栏或手机菜单进入「RSS 下载」，默认显示下载记录，页签依次为下载记录、媒体参数、通知和配置。各自保存，切换时保留草稿，判定预览读取媒体参数和配置草稿且不入队。普通用户的菜单不显示 RSS 管理入口和下载入口，管理接口要求管理员权限。</td></tr>
+              <tr><th scope="row">下载中任务列表</th><td>管理员进入「RSS 下载」默认打开第 1 个页签「下载中」，页签顺序为「下载中」「下载记录」「媒体参数」「通知」「配置」，存在活跃任务时在页签上显示数量角标。列表仅展示本系统托管的 <code>pending</code>、<code>submitting</code>、<code>added</code>、<code>downloading</code> 与 <code>needs_review</code> 任务（不混入非托管种子），正确显示中英文片名/季集号、合并后的系统与 qB 细粒度状态、已选文件进度与大小、实时下载速度与 ETA（<code>eta = 8640000</code> 显示为 <code>-</code>）；支持顶部筛选（全部/下载中/准备中/待核对）以及「查看文件」「重新核对」「查看剧季」操作，不提供暂停/继续写操作。</td></tr>
+              <tr><th scope="row">下载中实时轮询与降级容错</th><td><code>GET /api/rss/download/active</code> 纯只读不写库、不争抢队列锁；前端默认开启 5 秒自动刷新，仅在「下载中」页签激活且页面前台可见时轮询，切换到其他页签或隐藏浏览器标签页后自动暂停。模拟 qBittorrent 不可达时接口返回 <code>qbAvailable: false</code> 并保留数据库和 Redis 队列阶段信息，页面展示降级警告而不白屏。</td></tr>
+              <tr><th scope="row">权限和界面</th><td>管理员从桌面侧栏或手机菜单进入「RSS 下载」，默认显示「下载中」，页签依次为下载中、下载记录、媒体参数、通知和配置。各自保存，切换时保留草稿，判定预览读取媒体参数和配置草稿且不入队。普通用户的菜单不显示 RSS 管理入口和下载入口，管理接口要求管理员权限。</td></tr>
               <tr><th scope="row">通知配置回显</th><td>打开通知页签并刷新，新增和完成通知分别显示 qBittorrent 的实际开关状态及完整明文命令，包括已关闭事件中保留的命令。受管回调显示地址和接收时间，外部程序标明来源。普通用户与未登录请求无法获取命令。模拟 qBittorrent 读取失败时显示原因。</td></tr>
               <tr><th scope="row">自动与手动配置</th><td>无冲突且能识别地址时，打开自动配置开关即可生成两条通知并通过回读确认。模拟多网卡无可用地址、Docker 网络无法识别和已有外部程序时，给出手动配置或确认替换的入口，原设置不被覆盖。关闭自动配置后，验证两个事件仍可分别编辑保存。</td></tr>
               <tr><th scope="row">发回通知</th><td>地址探测失败时，确认两条命令仍按设置写入并回显，同时显示提示。用真实 qBittorrent 触发新增和完成事件，认证通过后分别更新最近接收时间。只写入配置而未收到回调时保持「等待首次接收」。自动下载和定时补偿保持原值。</td></tr>
@@ -845,6 +884,35 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <li><strong>通知页签与验收。</strong> 完成桌面和手机页签，验证实际状态回显、开关与手动保存，再用测试环境联调两种回调。自动下载保持关闭。</li>
         </ol>
         <p class="note">先确认本节方案，再开始第 1 步。每步完成后提供验证结果，收到确认后进入下一步。</p>
+      </section>
+
+      <section id="active-downloads-steps">
+        <h2>下载中列表开发步骤</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">步骤</th><th scope="col">交付内容</th><th scope="col">验收条件与确认节点</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">步骤 1<br>后端活跃任务聚合接口与单测</th>
+                <td>
+                  1. 扩展 <code>QBittorrentQueueTorrent</code> 与 <code>QBittorrentDownloadClient.torrents()</code> 解析 <code>size</code>、<code>amount_left</code>、<code>dlspeed</code>、<code>eta</code>。<br>
+                  2. 在 <code>RssDownloadQueueService</code> 实现纯只读 <code>listActive()</code>，并新增 <code>GET /api/rss/download/active</code>（聚合 MariaDB 活跃记录、Redis 阶段与 qB 实时指标，返回 <code>qbAvailable</code>、<code>summary</code>、<code>items</code>）。<br>
+                  3. 补充后端单元测试覆盖活跃状态筛选、实时字段与 <code>eta = 8640000</code> 边界、任务归属核对及 qB 离线降级。
+                </td>
+                <td>通过 <code>pnpm --filter z-media-workflow-backend test</code> 与 <code>pnpm --filter z-media-workflow-backend build</code>，确认接口只读无副作用后由用户确认进入步骤 2。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 2<br>前端「下载中」页签与全量验收</th>
+                <td>
+                  1. 将「下载中」置为「RSS 下载」第 1 个默认页签（带活跃任务数量角标），独立组件封装顶部概要/筛选/5 秒可见态自动轮询、任务表格（片名季集、状态、进度/大小、速度/ETA）与「查看文件」「重新核对」「查看剧季」联动。<br>
+                  2. 兼容 qB 离线降级提示与空态引导，适配桌面端与移动端。
+                </td>
+                <td>通过 <code>pnpm lint</code>、<code>pnpm build</code>、全量后端单测，并在外部 Chrome / Chrome DevTools 核验页签顺序、实时渲染、筛选与抽屉联动后交付确认。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">先确认需求文档与拆分步骤，确认后按步骤 1 → 步骤 2 依次交付。</p>
       </section>
     </main>
   </article>

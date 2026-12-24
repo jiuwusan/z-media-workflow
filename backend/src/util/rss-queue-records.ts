@@ -5,6 +5,7 @@ import type { RssDownloadStatus, RssMediaRecord } from '../model/rss-media-recor
 
 export const runnableRssStatuses: RssDownloadStatus[] = ['pending', 'submitting'];
 export const startedRssStatuses: RssDownloadStatus[] = ['added', 'downloading', 'completed'];
+export const activeRssStatuses: RssDownloadStatus[] = ['pending', 'submitting', 'added', 'downloading', 'needs_review'];
 
 /** 使用下载记录 ID 生成临时标签，供添加确认和重启恢复使用。 */
 export function temporaryRssTag(row: Pick<RssMediaRecord, 'id'>): string {
