@@ -1,5 +1,5 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryColumn } from 'typeorm';
-import type { MediaKind, RecognitionStatus } from './media-recognition.model';
+import type { MediaKind, MediaRecognitionExtra, RecognitionMatchMethod, RecognitionStatus } from './media-recognition.model';
 
 /** 保留每个 Jellyfin 作品条目的识别状态和已选择结果。 */
 @Entity('media_recognition_records')
@@ -33,9 +33,13 @@ export class MediaRecognitionRecord {
   @Column({ name: 'selected_candidate', type: 'simple-json', nullable: true })
   selectedCandidate!: { name: string; year: number | null; providerIds: Record<string, string> } | null;
 
-  /** 区分常规匹配、单候选片名或年份兜底及手动确认。 */
-  @Column({ name: 'match_method', type: 'varchar', length: 8, nullable: true })
-  matchMethod!: 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | null;
+  /** 通用扩展 JSON 信息，按功能子键保存非表结构附加字段（如 metadata）。 */
+  @Column({ type: 'json', nullable: true })
+  extra!: MediaRecognitionExtra | null;
+
+  /** 区分常规匹配、单候选片名或年份兜底、手动确认及 RSS 简介兜底。 */
+  @Column({ name: 'match_method', type: 'varchar', length: 16, nullable: true })
+  matchMethod!: RecognitionMatchMethod | null;
 
   /** 区分待处理、识别中、待确认、待重试、已识别和已移除。 */
   @Column({ type: 'varchar', length: 16, default: 'pending' })

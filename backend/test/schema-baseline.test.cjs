@@ -8,6 +8,7 @@ const { JellyfinSubscriptionFeedback } = require('../src/model/jellyfin-subscrip
 const { JellyfinSubscriptionVersion } = require('../src/model/jellyfin-subscription-version.entity');
 const { JellyfinSubscription } = require('../src/model/jellyfin-subscription.entity');
 const { JellyfinUser } = require('../src/model/jellyfin-user.entity');
+const { MediaRecognitionRecord } = require('../src/model/media-recognition.entity');
 const { RssMedia } = require('../src/model/rss-media.entity');
 const { RssMediaRecord } = require('../src/model/rss-media-record.entity');
 
@@ -39,8 +40,9 @@ test('database baseline initializes new schemas and preserves existing developme
       'CreateJellyfinSubscriptions1797938100000',
       'AddRssMovieSupport1798171406076',
       'ChangeRssMediaReleaseYearToString1798181473011',
+      'AddDescriptionFallback1798191882119',
     ]);
-    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin, jellyfinSubscriptions, rssMovieSupport, releaseYearString] = migrations;
+    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin, jellyfinSubscriptions, rssMovieSupport, releaseYearString, descriptionFallback] = migrations;
     assert.deepEqual(await source.runMigrations(), []);
     const tables = await source.query('SELECT TABLE_NAME name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');
     assert.deepEqual(tables.map(row => row.name).sort(), [
@@ -184,11 +186,13 @@ test('database baseline initializes new schemas and preserves existing developme
     assert.equal(await jfFbRepo.countBy({ subscriptionId: subId }), 0);
     await jfUserRepo.delete({ id: savedJfUser.id });
 
-    // 验证电影媒体、电影合集起止年份串与 movie 下载记录写入及迁移回退。
+    // 验证电影媒体、电影合集起止年份串、root_dir / description 与 media_recognition_records.extra / match_method 读写及迁移回退。
     const movieMediaRepo = source.getRepository(RssMedia);
     const movieRecordRepo = source.getRepository(RssMediaRecord);
+    const recognitionRepo = source.getRepository(MediaRecognitionRecord);
     const savedMovie = await movieMediaRepo.save(movieMediaRepo.create({
       type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: '2026', seasonNumber: '', isEnded: true,
+      rootDir: '无名火之歃血同盟.Without.Remorse.2026', description: '<img src="https://img.example/p.jpg" />简介',
     }));
     const savedCollection = await movieMediaRepo.save(movieMediaRepo.create({
       type: 'movie', name: 'SAW', nameZh: null, releaseYear: '2004,2017', seasonNumber: '', isEnded: true,
@@ -196,21 +200,48 @@ test('database baseline initializes new schemas and preserves existing developme
     const savedMovieRecord = await movieRecordRepo.save(movieRecordRepo.create({
       mediaId: savedMovie.id, type: 'movie', episodes: '', title: '[电影]Without Remorse 2026', reason: 'movie fixture',
     }));
-    assert.equal((await movieMediaRepo.findOneByOrFail({ id: savedMovie.id })).type, 'movie');
-    assert.equal((await movieMediaRepo.findOneByOrFail({ id: savedMovie.id })).releaseYear, '2026');
+    const descRecId = 'd'.repeat(32);
+    await recognitionRepo.save(recognitionRepo.create({
+      jellyfinItemId: descRecId, jellyfinLibraryId: 'e'.repeat(32), mediaType: 'series',
+      matchMethod: 'rss_desc', status: 'recognized',
+      extra: { metadata: { posterUrl: 'https://img.example/p.jpg', posterStatus: 'failed', posterError: 'timeout', rssMediaId: savedMovie.id } },
+    }));
+    const fetchedMovie = await movieMediaRepo.findOneByOrFail({ id: savedMovie.id });
+    assert.equal(fetchedMovie.type, 'movie');
+    assert.equal(fetchedMovie.releaseYear, '2026');
+    assert.equal(fetchedMovie.rootDir, '无名火之歃血同盟.Without.Remorse.2026');
+    assert.equal(fetchedMovie.description, '<img src="https://img.example/p.jpg" />简介');
     assert.equal((await movieMediaRepo.findOneByOrFail({ id: savedCollection.id })).releaseYear, '2004,2017');
     assert.equal((await movieRecordRepo.findOneByOrFail({ id: savedMovieRecord.id })).type, 'movie');
+    const fetchedDescRec = await recognitionRepo.findOneByOrFail({ jellyfinItemId: descRecId });
+    assert.equal(fetchedDescRec.matchMethod, 'rss_desc');
+    assert.deepEqual(fetchedDescRec.extra, {
+      metadata: { posterUrl: 'https://img.example/p.jpg', posterStatus: 'failed', posterError: 'timeout', rssMediaId: savedMovie.id },
+    });
+
+    // 验证 descriptionFallback 迁移可逆回退并重新升级。
+    await source.undoLastMigration();
+    const extraCol = await source.query(
+      "SELECT COLUMN_NAME name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'media_recognition_records' AND COLUMN_NAME = 'extra'",
+    );
+    assert.deepEqual(extraCol, []);
+    const rootDirCol = await source.query(
+      "SELECT COLUMN_NAME name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rss_media' AND COLUMN_NAME IN ('root_dir', 'description')",
+    );
+    assert.deepEqual(rootDirCol, []);
+    await recognitionRepo.delete({ jellyfinItemId: descRecId });
 
     // 验证 releaseYearString 迁移回退把 '2004,2017' 收敛为起始年 2004 并恢复 SMALLINT，再升级还原为 VARCHAR(16)。
     await source.undoLastMigration();
     const [revertedCollection] = await source.query('SELECT release_year FROM rss_media WHERE id = ?', [savedCollection.id]);
     assert.equal(Number(revertedCollection.release_year), 2004);
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [releaseYearString.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [releaseYearString.name, descriptionFallback.name]);
     assert.equal((await movieMediaRepo.findOneByOrFail({ id: savedCollection.id })).releaseYear, '2004');
 
     await movieRecordRepo.delete({ id: savedMovieRecord.id });
     await movieMediaRepo.delete({ id: savedCollection.id });
     await movieMediaRepo.delete({ id: savedMovie.id });
+    await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
     const mediaTypeCol = await source.query(
@@ -232,7 +263,7 @@ test('database baseline initializes new schemas and preserves existing developme
              ('disabled_admin', ?, ?, 'admin', 1, 0, 2),
              ('real_admin', ?, ?, 'admin', 0, 0, 3)`,
       ['a'.repeat(64), '1'.repeat(32), 'b'.repeat(64), '2'.repeat(32), 'c'.repeat(64), '3'.repeat(32)]);
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name]);
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['users']), []);
     assert.deepEqual(await settings('auth.admin'), {
       username: 'real_admin',
@@ -242,6 +273,7 @@ test('database baseline initializes new schemas and preserves existing developme
     });
 
     // 回退后恢复 users 表中的管理员行并清理 auth.admin
+    await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
@@ -256,7 +288,7 @@ test('database baseline initializes new schemas and preserves existing developme
       session_version: 3,
     }]);
     await source.query('DELETE FROM users');
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name]);
     assert.equal(await settings('auth.admin'), null);
 
     const jellyfinItemId = 'a'.repeat(32);
@@ -292,7 +324,8 @@ test('database baseline initializes new schemas and preserves existing developme
     assert.equal(updatedMedia.status, 'blocked');
     assert.equal(updatedMedia.cleanupNote, '已屏蔽');
 
-    // 回退 releaseYearString / rssMovieSupport / jellyfinSubscriptions / singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
+    // 回退 descriptionFallback / releaseYearString / rssMovieSupport / jellyfinSubscriptions / singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
+    await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
@@ -319,7 +352,7 @@ test('database baseline initializes new schemas and preserves existing developme
     const [zeroId, twelveId] = [randomUUID(), randomUUID()];
     await source.query("INSERT INTO rss_media (id, name, season_number) VALUES (?, 'Zero', 0), (?, 'Twelve', 12)", [zeroId, twelveId]);
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), [
-      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name,
+      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name,
     ]);
     const migratedRows = await source.query('SELECT id, type, season_number FROM rss_media WHERE id IN (?, ?, ?)', [savedMedia.id, zeroId, twelveId]);
     const migratedById = new Map(migratedRows.map(row => [row.id, row]));
@@ -331,15 +364,15 @@ test('database baseline initializes new schemas and preserves existing developme
     await mediaRepo.delete({ id: zeroId });
     await mediaRepo.delete({ id: twelveId });
 
-    // 回退全部 11 项非基线迁移并验证基线不可回退
-    for (let i = 0; i < 11; i++) await source.undoLastMigration();
+    // 回退全部 12 项非基线迁移并验证基线不可回退
+    for (let i = 0; i < 12; i++) await source.undoLastMigration();
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['media_recognition_records']), []);
     await assert.rejects(() => source.undoLastMigration(), /基线不可回退/);
 
     // 验证从基线重新完整迁移
     const nonBaseline = [
       mediaRecognition.name, mediaTimestamps.name, mediaStatus.name, seasonList.name,
-      downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name,
+      downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name,
     ];
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), nonBaseline);
   } finally {

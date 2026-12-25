@@ -13,6 +13,8 @@ export type RssMediaStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked';
 @Index('IX_rss_media_name_zh_season_year', ['nameZh', 'seasonNumber', 'releaseYear'])
 @Index('IX_rss_media_type_name_year', ['type', 'name', 'releaseYear'])
 @Index('IX_rss_media_type_name_zh_year', ['type', 'nameZh', 'releaseYear'])
+@Index('IX_rss_media_type_root_dir', ['type', 'rootDir'])
+@Index('IX_rss_media_type_mixed_dir', ['type', 'mixedDir'])
 @Index('IX_rss_media_status_ended', ['status', 'isEnded', 'endedAt'])
 export class RssMedia {
   /** 媒体的 UUID 标识，剧集按季独立、电影按部独立关联下载记录。 */
@@ -66,4 +68,12 @@ export class RssMedia {
   /** 分集统一保存的混合目录名，首次处理分集时基于媒体信息生成并固化，后续分集复用。 */
   @Column({ name: 'mixed_dir', type: 'varchar', length: 255, nullable: true })
   mixedDir!: string | null;
+
+  /** 剧集全集或电影经重命名确认后的唯一顶层目录名（或单文件名），供媒体识别精确反查。 */
+  @Column({ name: 'root_dir', type: 'varchar', length: 255, nullable: true })
+  rootDir!: string | null;
+
+  /** 裁剪清洗后的 RSS 文章简介 HTML，供远程刮削无候选或无法确认时兜底提取元数据与海报。 */
+  @Column({ type: 'text', nullable: true })
+  description!: string | null;
 }

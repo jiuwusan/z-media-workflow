@@ -17,7 +17,9 @@ const { MediaRecognitionRecord } = require('../src/model/media-recognition.entit
 const { SystemConfig } = require('../src/model/system-config.entity');
 const { DatabaseService } = require('../src/service/database.service');
 const { DeepSeekService } = require('../src/service/deepseek.service');
-const { candidatePosterUrl, JellyfinService } = require('../src/service/jellyfin.service');
+const { candidatePosterUrl, JellyfinClient, JellyfinService } = require('../src/service/jellyfin.service');
+const { RssMedia } = require('../src/model/rss-media.entity');
+const { downloadRemotePoster, extractDescriptionPayload, isPublicHttpUrl } = require('../src/util/rss-description');
 const { MediaRecognitionCompletionService } = require('../src/service/media-recognition-completion.service');
 const { isLaterSeason, MediaRecognitionMatcherService } = require('../src/service/media-recognition-matcher.service');
 const { MediaRecognitionService } = require('../src/service/media-recognition.service');
@@ -1219,4 +1221,356 @@ test('recognized poster endpoint proxies Jellyfin primary image, enforces librar
   const brokenRes = makeRes();
   await controller.poster(libA, itemBroken, brokenRes);
   assert.equal(brokenRes.statusCode, 503);
+});
+
+test('extractDescriptionPayload, SSRF guard, and downloadRemotePoster handle PT HTML, proxy, and MIME validation', async t => {
+  const html = `<fieldset><legend>引用</legend>声明：免责声明</fieldset><br />
+    <img alt="image" src="https://img.hdsky.me/images/2026/12/25/TpYDrd.jpg" /><br />
+    * 片 &nbsp; 名 &nbsp; 大盛来了个女法医<br />
+    * 剧 &nbsp; 情 &nbsp; 青石县女仵作江棠断案。<br />
+    <img alt="image" src="https://img.hdsky.me/images/2022/05/27/j60gH.png" /><br />
+    <b>【影片参数】</b><img src="https://img.hdsky.me/images/screen1.jpg" />`;
+  const payload = extractDescriptionPayload(html);
+  assert.deepEqual(payload.imageUrls, [
+    'https://img.hdsky.me/images/2026/12/25/TpYDrd.jpg',
+    'https://img.hdsky.me/images/2022/05/27/j60gH.png',
+  ]);
+  assert.equal(payload.text.includes('免责声明'), false);
+  assert.ok(payload.text.includes('大盛来了个女法医'));
+  assert.ok(payload.text.includes('青石县女仵作江棠断案'));
+
+  // SSRF 防护拒绝内网与非公网地址。
+  assert.equal(isPublicHttpUrl('https://img.hdsky.me/images/TpYDrd.jpg'), true);
+  for (const bad of [
+    'http://127.0.0.1/a.jpg', 'http://localhost/a.jpg', 'http://10.0.0.1/a.jpg',
+    'http://192.168.1.10/a.jpg', 'http://169.254.169.254/latest', 'http://[::1]/a.jpg',
+    'file:///etc/passwd', 'https://user:pass@img.hdsky.me/a.jpg',
+  ]) {
+    assert.equal(isPublicHttpUrl(bad), false, bad);
+  }
+  await assert.rejects(() => downloadRemotePoster('http://127.0.0.1/a.jpg'), /内网地址/);
+
+  // 正常下载与格式拦截 + HTTP 代理转发。
+  const samplePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const origin = createServer((req, res) => {
+    if (req.url === '/poster.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' }).end(samplePng);
+      return;
+    }
+    if (req.url === '/bad.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html>not image</html>');
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => origin.close(resolve)));
+  const originPort = origin.address().port;
+
+  const direct = await downloadRemotePoster(`http://127.0.0.1:${originPort}/poster.png`, { allowPrivate: true });
+  assert.equal(direct.contentType, 'image/png');
+  assert.deepEqual(direct.buffer, samplePng);
+  await assert.rejects(() => downloadRemotePoster(`http://127.0.0.1:${originPort}/bad.html`, { allowPrivate: true }), /格式不受支持/);
+  await assert.rejects(() => downloadRemotePoster(`http://127.0.0.1:${originPort}/missing`, { allowPrivate: true }), /HTTP 404/);
+
+  const proxyRequests = [];
+  const proxyServer = createServer((req, res) => {
+    proxyRequests.push({ url: req.url, auth: req.headers['proxy-authorization'] });
+    res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  });
+  await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => proxyServer.close(resolve)));
+  const proxied = await downloadRemotePoster('http://img.example.com/poster.jpg', {
+    proxy: { host: '127.0.0.1', port: proxyServer.address().port, username: 'u', password: 'p' },
+  });
+  assert.equal(proxied.contentType, 'image/jpeg');
+  assert.equal(proxyRequests.length, 1);
+  assert.equal(proxyRequests[0].url, 'http://img.example.com/poster.jpg');
+  assert.equal(proxyRequests[0].auth, 'Basic ' + Buffer.from('u:p').toString('base64'));
+});
+
+test('parseRssDescription validates DeepSeek JSON and drops hallucinated poster URLs', async () => {
+  let answer = {
+    name: '大盛来了个女法医',
+    originalTitle: 'Da Sheng Lai Le Ge Nv Fa Yi',
+    productionYear: 2026,
+    premiereDate: '2026-12-25',
+    genres: ['悬疑', '古装', '悬疑'],
+    overview: '青石县女仵作江棠断案。',
+    people: [{ name: '海歌', role: 'Director' }, { name: '江棠', role: 'Actor' }],
+    posterUrl: 'https://img.hdsky.me/images/2026/12/25/TpYDrd.jpg',
+  };
+  const matcher = new MediaRecognitionMatcherService({ json: async () => answer });
+  const desc = '<img src="https://img.hdsky.me/images/2026/12/25/TpYDrd.jpg" /><br />* 片名 大盛来了个女法医';
+  const parsed = await matcher.parseRssDescription({ sourceName: '大盛来了个女法医.S01.2026.Mixed', mediaType: 'series', description: desc });
+  assert.deepEqual(parsed, {
+    name: '大盛来了个女法医',
+    originalTitle: 'Da Sheng Lai Le Ge Nv Fa Yi',
+    productionYear: 2026,
+    premiereDate: '2026-12-25',
+    genres: ['悬疑', '古装'],
+    overview: '青石县女仵作江棠断案。',
+    people: [{ name: '海歌', role: 'Director' }, { name: '江棠', role: 'Actor' }],
+    posterUrl: 'https://img.hdsky.me/images/2026/12/25/TpYDrd.jpg',
+  });
+
+  // 编造不在输入 imageUrls 里的海报链接会被剥离为 null。
+  answer = { ...answer, posterUrl: 'https://evil.example/fake.jpg' };
+  const hallucinated = await matcher.parseRssDescription({ sourceName: 'x', mediaType: 'series', description: desc });
+  assert.equal(hallucinated.posterUrl, null);
+
+  // 无法确认片名时返回 null。
+  answer = { ...answer, name: null };
+  assert.equal(await matcher.parseRssDescription({ sourceName: 'x', mediaType: 'series', description: desc }), null);
+});
+
+test('JellyfinClient merges item metadata with LockData, unlocks on demand, and uploads Base64 primary poster', async t => {
+  const requests = [];
+  const adminId = 'f'.repeat(32);
+  const itemId = 'a'.repeat(32);
+  let storedItem = { Id: itemId, Name: 'raw-folder', Path: '/tv/raw-folder', Tags: ['keep-me'], LockData: false };
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString('utf8');
+    requests.push({ method: req.method, url: req.url, contentType: req.headers['content-type'], body });
+    if (req.method === 'GET' && req.url === '/Users') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
+        { Id: adminId, Name: 'admin', Policy: { IsAdministrator: true, IsDisabled: false } },
+      ]));
+      return;
+    }
+    if (req.method === 'GET' && req.url === `/Users/${adminId}/Items/${itemId}`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(storedItem));
+      return;
+    }
+    if (req.method === 'POST' && req.url === `/Items/${itemId}`) {
+      storedItem = JSON.parse(body);
+      res.writeHead(204).end();
+      return;
+    }
+    if (req.method === 'POST' && req.url === `/Items/${itemId}/Images/Primary`) {
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const client = new JellyfinClient(`http://127.0.0.1:${server.address().port}`, 'api-key');
+  await client.updateItemMetadata(itemId, {
+    name: '大盛来了个女法医',
+    originalTitle: 'Da Sheng',
+    productionYear: 2026,
+    premiereDate: '2026-12-25',
+    genres: ['悬疑'],
+    overview: '剧情简介',
+    people: [{ name: '海歌', role: 'Director' }],
+  });
+  assert.equal(storedItem.Name, '大盛来了个女法医');
+  assert.equal(storedItem.LockData, true);
+  assert.deepEqual(storedItem.Tags, ['keep-me']);
+  assert.equal(storedItem.PremiereDate, '2026-12-25T00:00:00.0000000Z');
+  assert.deepEqual(storedItem.People, [{ Name: '海歌', Type: 'Director' }]);
+
+  await client.unlockItem(itemId);
+  assert.equal(storedItem.LockData, false);
+  assert.deepEqual(storedItem.LockedFields, []);
+
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  await client.uploadPrimaryPoster(itemId, { contentType: 'image/jpeg', buffer: jpg });
+  const uploadReq = requests.find(r => r.url.endsWith('/Images/Primary'));
+  assert.equal(uploadReq.contentType, 'image/jpeg');
+  assert.equal(uploadReq.body, jpg.toString('base64'));
+});
+
+test('RSS description fallback writes metadata on empty/unmatched candidates, tolerates poster failure, skips movie collections, and supports retryPoster and manual unlock', async t => {
+  const posterServer = createServer((req, res) => {
+    if (req.url === '/ok.jpg') {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      return;
+    }
+    res.writeHead(502).end();
+  });
+  await new Promise(resolve => posterServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => posterServer.close(resolve)));
+  // 通过本地代理转发，既走真实公网 URL 校验又能在隔离测试中访问本地 mock 图床。
+  const proxyServer = createServer((req, res) => {
+    if (req.url.endsWith('/ok.jpg')) {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+      return;
+    }
+    res.writeHead(502).end();
+  });
+  await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => proxyServer.close(resolve)));
+
+  const seriesLib = { id: seriesLibraryId, name: '短剧', mediaType: 'series', locations: ['/tv'] };
+  const movieLib = { id: movieLibraryId, name: '电影', mediaType: 'movie', locations: ['/movies'] };
+  const rssMediaRows = [
+    {
+      id: 'rss-short-1', type: 'series', nameZh: '大盛来了个女法医', name: null, releaseYear: '2026',
+      mixedDir: '大盛来了个女法医.S01.2026.Mixed', rootDir: null,
+      description: '<img src="http://img.example.com/ok.jpg" /><br />* 片名 大盛来了个女法医',
+    },
+    {
+      id: 'rss-movie-1', type: 'movie', nameZh: '冷门影片', name: null, releaseYear: '2026',
+      mixedDir: null, rootDir: '冷门影片.2026',
+      description: '<img src="http://img.example.com/fail.jpg" /><br />* 片名 冷门影片',
+    },
+    {
+      id: 'rss-pack-1', type: 'movie', nameZh: null, name: 'SAW', releaseYear: '2004,2017',
+      mixedDir: null, rootDir: 'SAW.1-8.2004-2017',
+      description: '<img src="http://img.example.com/ok.jpg" /><br />* 片名 电锯惊魂合集',
+    },
+  ];
+  const recognitionRows = new Map();
+  const metadataWrites = [];
+  const posterUploads = [];
+  const unlocks = [];
+  const applied = [];
+
+  const mockDb = {
+    getRepository: async entity => {
+      if (entity === RssMedia) {
+        return {
+          find: async ({ where }) => rssMediaRows.filter(row => where.some(cond =>
+            row.type === cond.type
+            && ((cond.mixedDir !== undefined && row.mixedDir === cond.mixedDir)
+              || (cond.rootDir !== undefined && row.rootDir === cond.rootDir)),
+          )),
+        };
+      }
+      return {
+        findOneBy: async where => recognitionRows.get(where.jellyfinItemId) ?? null,
+        update: async (where, changes) => {
+          const row = recognitionRows.get(where.jellyfinItemId);
+          if (!row) return { affected: 0 };
+          Object.assign(row, changes);
+          return { affected: 1 };
+        },
+      };
+    },
+  };
+  let lockHolder = null;
+  const mockRedis = {
+    evaluate: async (script, _keys, args) => {
+      if (script.includes('NX')) {
+        if (lockHolder) return null;
+        lockHolder = args[0];
+        return 'OK';
+      }
+      if (script.includes('DEL')) {
+        if (lockHolder === args[0]) lockHolder = null;
+        return 1;
+      }
+      if (script.includes('PEXPIRE')) return lockHolder === args[0] ? 1 : 0;
+      if (script.includes('HGET')) return JSON.stringify({
+        name: '大盛来了个女法医', year: 2026, path: '/tv/大盛来了个女法医.S01.2026.Mixed',
+        candidate: { name: '大盛来了个女法医', year: 2026, providerIds: { Tmdb: '999999' }, raw: { Name: '大盛来了个女法医' } },
+      });
+      return 1;
+    },
+  };
+  const mockConfigs = {
+    get: async () => ({
+      proxy: { host: '127.0.0.1', port: proxyServer.address().port, username: '', password: '' },
+    }),
+  };
+  const mockMatcher = {
+    parse: async name => name.includes('女法医')
+      ? { nameZh: '大盛来了个女法医', nameEn: null, year: 2026, seasonNumber: '01' }
+      : name.includes('冷门')
+        ? { nameZh: '冷门影片', nameEn: null, year: 2026 }
+        : { nameZh: null, nameEn: 'Saw II', year: 2005 },
+    match: async () => ({ candidate: null, message: '未找到匹配候选' }),
+    matchSingleCandidate: () => null,
+    parseRssDescription: async ({ description }) => description.includes('女法医')
+      ? { name: '大盛来了个女法医', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-25', genres: ['悬疑'], overview: '短剧简介', people: [], posterUrl: 'http://img.example.com/ok.jpg' }
+      : { name: '冷门影片', originalTitle: null, productionYear: 2026, premiereDate: null, genres: [], overview: '电影简介', people: [], posterUrl: 'http://img.example.com/fail.jpg' },
+  };
+  const mockClient = {
+    candidates: async (_lib, _id, name) => name === '冷门影片'
+      ? [{ name: '同名旧片', year: 1999, providerIds: { Tmdb: '1' }, raw: {} }]
+      : [],
+    mediaPaths: async ids => new Map(ids.map(itemId => [itemId, recognitionRows.get(itemId)?.path ?? null])),
+    mediaProviderIds: async () => new Map(),
+    updateItemMetadata: async (itemId, data) => { metadataWrites.push({ itemId, data }); },
+    uploadPrimaryPoster: async (itemId, image) => { posterUploads.push({ itemId, size: image.buffer.byteLength }); },
+    unlockItem: async itemId => { unlocks.push(itemId); },
+    apply: async (itemId, candidate) => { applied.push({ itemId, candidate }); },
+  };
+  const service = new MediaRecognitionService(
+    { connect: async () => mockClient },
+    mockDb,
+    mockRedis,
+    mockConfigs,
+    mockMatcher,
+  );
+  service.saveTask = async () => {};
+
+  // 1. 短剧无候选 -> 通过 mixed_dir 命中 rss_media，元数据+海报全部写入成功。
+  const shortId = id(301);
+  const shortRes = await service.identify(
+    seriesLib, mockClient, {}, shortId, '大盛来了个女法医.S01.2026.Mixed', '/tv/大盛来了个女法医.S01.2026.Mixed', { customTag: 'keep' },
+  );
+  assert.equal(shortRes.status, 'rss_desc');
+  assert.equal(shortRes.parsedName, '大盛来了个女法医');
+  assert.equal(shortRes.extra.customTag, 'keep');
+  assert.equal(shortRes.extra.metadata.posterStatus, 'uploaded');
+  assert.equal(shortRes.extra.metadata.rssMediaId, 'rss-short-1');
+  assert.equal(metadataWrites.length, 1);
+  assert.equal(posterUploads.length, 1);
+
+  // 2. 电影存在候选但 AI 无法确认匹配 -> 通过 root_dir 命中 rss_media，海报下载 502 失败但仍标为已识别。
+  const movieId = id(302);
+  const movieRes = await service.identify(
+    movieLib, mockClient, {}, movieId, 'Cold.Film.2026', '/movies/冷门影片.2026/Cold.Film.2026.mkv', null,
+  );
+  assert.equal(movieRes.status, 'rss_desc');
+  assert.equal(movieRes.extra.metadata.posterStatus, 'failed');
+  assert.match(movieRes.extra.metadata.posterError, /HTTP 502/);
+  assert.match(movieRes.message, /海报写入失败/);
+
+  // 3. 跨年电影合集（releaseYear="2004,2017"）禁止套用合集简介，保持 retry。
+  const packChildId = id(303);
+  const packRes = await service.identify(
+    movieLib, mockClient, {}, packChildId, 'Saw.II.2005', '/movies/SAW.1-8.2004-2017/Saw.II.2005.mkv', null,
+  );
+  assert.equal(packRes.status, 'retry');
+  assert.equal(metadataWrites.length, 2);
+
+  // 4. 详情页 retryPoster：失败仍保留 recognized 并记录最新错误；换为可用 URL 后重试成功。
+  recognitionRows.set(movieId, {
+    jellyfinLibraryId: movieLibraryId, jellyfinItemId: movieId, status: 'recognized', matchMethod: 'rss_desc',
+    path: '/movies/冷门影片.2026/Cold.Film.2026.mkv',
+    extra: movieRes.extra, message: movieRes.message, recognizedAt: new Date(), lastAttemptAt: new Date(),
+  });
+  await assert.rejects(() => service.retryPoster(movieLibraryId, movieId), /HTTP 502/);
+  assert.equal(recognitionRows.get(movieId).status, 'recognized');
+  assert.equal(recognitionRows.get(movieId).extra.metadata.posterStatus, 'failed');
+
+  recognitionRows.get(movieId).extra.metadata.posterUrl = 'http://img.example.com/ok.jpg';
+  const retried = await service.retryPoster(movieLibraryId, movieId);
+  assert.equal(retried.extra.metadata.posterStatus, 'uploaded');
+  assert.equal(retried.extra.metadata.posterError, null);
+  assert.equal(retried.message, '已通过 RSS 简介写入元数据与海报');
+  assert.equal(posterUploads.length, 2);
+
+  // 5. 对 rss_desc 已识别条目手动改选 TMDB 候选时先解锁 LockData 并仅移除 extra.metadata，保留 extra 其他子键。
+  recognitionRows.set(shortId, {
+    jellyfinLibraryId: seriesLibraryId, jellyfinItemId: shortId, status: 'processing', matchMethod: 'manual',
+    path: '/tv/大盛来了个女法医.S01.2026.Mixed',
+    selectedCandidate: { name: '大盛来了个女法医', year: 2026, providerIds: {} },
+    extra: shortRes.extra,
+  });
+  lockHolder = 'tok';
+  await service.applyManualJob(seriesLibraryId, shortId, {
+    name: '大盛来了个女法医', year: 2026, path: '/tv/大盛来了个女法医.S01.2026.Mixed',
+    candidate: { name: '大盛来了个女法医', year: 2026, providerIds: { Tmdb: '999999' }, raw: { Name: '大盛来了个女法医' } },
+  }, 'lock', 'tok');
+  assert.deepEqual(unlocks, [shortId]);
+  assert.deepEqual(recognitionRows.get(shortId).extra, { customTag: 'keep' });
+  assert.equal(applied.length, 1);
 });

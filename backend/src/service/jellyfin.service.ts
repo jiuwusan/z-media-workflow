@@ -7,6 +7,15 @@ import { SystemConfigService } from './system-config.service';
 
 export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
 export type JellyfinPosterImage = { contentType: string; buffer: Buffer };
+export type JellyfinMetadataUpdate = {
+  name: string;
+  originalTitle: string | null;
+  productionYear: number | null;
+  premiereDate: string | null;
+  genres: string[];
+  overview: string | null;
+  people: Array<{ name: string; role: 'Director' | 'Writer' | 'Actor' }>;
+};
 export type JellyfinSeriesSummary = { id: string; name: string; path: string | null };
 export type JellyfinMovieSummary = { id: string; name: string; path: string | null };
 export type JellyfinSeasonSummary = { id: string; seasonNumber: number | null; path: string | null };
@@ -72,8 +81,20 @@ function addedAt(value: unknown): string | null {
 }
 
 export class JellyfinClient {
+  private cachedAdminUserId?: string;
+
   /** 固定一次检查使用的服务地址和 API Key。 */
   constructor(private readonly baseUrl: string, private readonly apiKey: string) {}
+
+  /** 获取任意可用管理员用户 ID，用于读取完整条目 DTO 以安全合并写回元数据。 */
+  private async adminUserId(): Promise<string> {
+    if (this.cachedAdminUserId) return this.cachedAdminUserId;
+    const users = await this.users();
+    const admin = users.find(user => user.isAdministrator && !user.isDisabled) ?? users.find(user => user.isAdministrator);
+    if (!admin) throw new ServiceUnavailableException('Jellyfin 未找到可用的管理员账号');
+    this.cachedAdminUserId = admin.id;
+    return admin.id;
+  }
 
   /** 读取电影和剧集媒体库，保留实际挂载目录。 */
   async libraries(): Promise<RecognitionLibrary[]> {
@@ -373,6 +394,65 @@ export class JellyfinClient {
   /** 提交原始候选，HTTP 成功表示已响应，候选是否应用由后续检查确认。 */
   async apply(itemId: string, candidate: JellyfinCandidate): Promise<void> {
     await this.request('/Items/RemoteSearch/Apply/' + itemId + '?replaceAllImages=false', candidate.raw, 45_000);
+  }
+
+  /** 读取单个 Jellyfin 条目的完整 BaseItemDto，确保后续局部更新不会清空既有字段。 */
+  async getItem(itemId: string): Promise<Record<string, unknown>> {
+    const adminId = await this.adminUserId();
+    const result = await this.request(`/Users/${encodeURIComponent(adminId)}/Items/${encodeURIComponent(itemId)}`);
+    if (!isJsonObject(result)) throw new ServiceUnavailableException('Jellyfin 条目详情响应格式无效');
+    return result;
+  }
+
+  /** 读取并安全合并 RSS 简介元数据写回 Jellyfin，同时启用 LockData 防止定时刷新覆盖。 */
+  async updateItemMetadata(itemId: string, metadata: JellyfinMetadataUpdate): Promise<void> {
+    const current = await this.getItem(itemId);
+    const merged: Record<string, unknown> = {
+      ...current,
+      Name: metadata.name,
+      LockData: true,
+    };
+    if (metadata.originalTitle) merged.OriginalTitle = metadata.originalTitle;
+    if (metadata.overview) merged.Overview = metadata.overview;
+    if (metadata.productionYear !== null) merged.ProductionYear = metadata.productionYear;
+    if (metadata.premiereDate) merged.PremiereDate = `${metadata.premiereDate}T00:00:00.0000000Z`;
+    if (metadata.genres.length) merged.Genres = metadata.genres;
+    if (metadata.people.length) {
+      merged.People = metadata.people.map(person => ({ Name: person.name, Type: person.role }));
+    }
+    await this.request('/Items/' + encodeURIComponent(itemId), merged, 30_000, 'POST');
+  }
+
+  /** 在手动改选 TMDB 等远程候选前解除 LockData，避免 Jellyfin 忽略后续远程刮削结果。 */
+  async unlockItem(itemId: string): Promise<void> {
+    const current = await this.getItem(itemId);
+    if (current.LockData !== true && (!Array.isArray(current.LockedFields) || !current.LockedFields.length)) return;
+    await this.request('/Items/' + encodeURIComponent(itemId), { ...current, LockData: false, LockedFields: [] }, 30_000, 'POST');
+  }
+
+  /** 按 Jellyfin 规范将海报位图以 Base64 文本上传为条目主海报（Primary）。 */
+  async uploadPrimaryPoster(itemId: string, image: JellyfinPosterImage): Promise<void> {
+    const signal = AbortSignal.timeout(30_000);
+    let response: Response;
+    try {
+      response = await fetch(
+        this.baseUrl + '/Items/' + encodeURIComponent(itemId) + '/Images/Primary',
+        {
+          method: 'POST',
+          headers: {
+            'X-Emby-Token': this.apiKey,
+            'Content-Type': image.contentType,
+          },
+          body: image.buffer.toString('base64'),
+          redirect: 'error',
+          signal,
+        },
+      );
+    } catch {
+      throw new ServiceUnavailableException(signal.aborted ? '上传 Jellyfin 海报超时' : '无法上传 Jellyfin 海报');
+    }
+    await response.body?.cancel().catch(() => undefined);
+    if (!response.ok) throw new JellyfinHttpError(response.status);
   }
 
   /** 读取条目在 Jellyfin 中实际生效的主海报；无主海报（404）时返回 null。 */

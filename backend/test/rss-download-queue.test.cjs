@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const { QBittorrentDownloadClient } = require('../src/service/qbittorrent-download.service.ts');
 const { RssDownloadQueueService } = require('../src/service/rss-download-queue.service.ts');
 const { RssDownloadSyncService } = require('../src/service/rss-download-sync.service.ts');
-const { episodeSaveDirectoryName, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles, hasExpectedFilePriorities } = require('../src/util/rss-download-files.ts');
+const { episodeSaveDirectoryName, extractTorrentRootDir, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles, hasExpectedFilePriorities } = require('../src/util/rss-download-files.ts');
 const { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } = require('../src/util/rss-torrent-sync.ts');
 
 function file(index, name, priority = 1) { return { index, name, priority }; }
@@ -725,6 +725,7 @@ test('manual movie import accepts cross-year collections and rejects needs_revie
   assert.equal(insertedMedia.length, 1);
   assert.equal(insertedMedia[0].type, 'movie');
   assert.equal(insertedMedia[0].releaseYear, '2004,2017');
+  assert.equal(insertedMedia[0].rootDir, 'SAW.1-8.2004-2017.BluRay.1080p.x265-BeiTai');
   assert.deepEqual(insertedRecords[0].torrentFiles, [0, 1]);
   assert.equal(manual.has(hashPack), false);
 
@@ -1183,13 +1184,14 @@ test('movie queue downloads all files without filePrio, prefixes independent top
   assert.equal(h.requests[1].newPath, `无名火之歃血同盟.${root}`);
   assert.deepEqual(h.row.torrentFiles, [0, 1, 2, 3]);
   assert.equal(h.row.episodes, '');
-  assert.equal(h.mediaUpdates.length, 0);
+  // 电影目录完成中文前缀重命名后固化最终顶层目录到 rss_media.root_dir。
+  assert.deepEqual(h.mediaUpdates, [{ id: 'media', rootDir: `无名火之歃血同盟.${root}` }]);
 
-  // 单文件电影不生成 .Mixed 目录也不改名，同样不调用 filePrio。
+  // 单文件电影不生成 .Mixed 目录也不改名，同样不调用 filePrio，但固化单文件名到 root_dir。
   const single = await queueHarness(t);
   single.row.type = 'movie';
   single.row.episodes = '';
-  single.row.media = { id: 'media', type: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: '', releaseYear: 2026, mixedDir: null };
+  single.row.media = { id: 'media', type: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: '', releaseYear: '2026', mixedDir: null, rootDir: null };
   single.torrent.category = 'movies';
   single.torrent.save_path = '/Medias/movies';
   single.torrent.content_path = '/Medias/movies/Mu.Hou.Zhi.Yan.2026.mkv';
@@ -1202,7 +1204,14 @@ test('movie queue downloads all files without filePrio, prefixes independent top
   assert.equal(single.requests.some(r => r.action === 'filePrio'), false);
   assert.equal(single.requests.some(r => r.action === 'renameFolder' || r.action === 'renameFile'), false);
   assert.deepEqual(single.row.torrentFiles, [0]);
-  assert.equal(single.mediaUpdates.length, 0);
+  assert.deepEqual(single.mediaUpdates, [{ id: 'media', rootDir: 'Mu.Hou.Zhi.Yan.2026.mkv' }]);
+});
+
+test('extractTorrentRootDir returns unique top folder or single filename and null for loose multi-file torrents', () => {
+  assert.equal(extractTorrentRootDir([file(0, 'Movie.2026/Movie.2026.mkv'), file(1, 'Movie.2026/Movie.2026.ass')]), 'Movie.2026');
+  assert.equal(extractTorrentRootDir([file(0, 'Movie.2026.mkv')]), 'Movie.2026.mkv');
+  assert.equal(extractTorrentRootDir([file(0, 'ep01.mkv'), file(1, 'ep02.mkv')]), null);
+  assert.equal(extractTorrentRootDir([]), null);
 });
 
 test('manual movie category helpers resolve category uniquely, keep all enabled files, and detect movie completion', () => {

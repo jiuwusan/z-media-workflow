@@ -5,7 +5,7 @@ import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNu
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { failureText, fetchRecognitionPoster, recognitionRequest, recognitionTime } from './media-recognition-api';
-import type { CompletionRecord, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask } from './media-recognition-api';
+import type { CompletionRecord, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask, RetryPosterResult } from './media-recognition-api';
 import { ManualRecognitionDrawer } from './media-recognition-manual-drawer';
 import styles from './media-recognition.module.css';
 
@@ -17,7 +17,7 @@ const recordStatus: Record<RecognitionRecord['status'], string> = {
 };
 const matchMethods: Record<NonNullable<RecognitionRecord['matchMethod']>, string> = {
   exact: '片名与年份完全匹配', title: '片名或原名唯一匹配', ai: 'AI 判定',
-  nameOnly: '单候选，片名完全匹配', yearOnly: '单候选，年份完全匹配', manual: '手动确认',
+  nameOnly: '单候选，片名完全匹配', yearOnly: '单候选，年份完全匹配', manual: '手动确认', rss_desc: 'RSS 简介兜底',
 };
 type RecordStatusFilter = 'all' | RecognitionRecord['status'];
 const recordStatusOptions = [
@@ -102,6 +102,8 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
   const [recordsNotice, setRecordsNotice] = useState('');
   const [clearingRemoved, setClearingRemoved] = useState(false);
   const [detail, setDetail] = useState<RecognitionRecord>();
+  const [retryingPoster, setRetryingPoster] = useState(false);
+  const [retryPosterError, setRetryPosterError] = useState('');
   const [manualRecord, setManualRecord] = useState<RecognitionRecord>();
   const taskVersion = task && [task.id, task.status, task.registered, task.recognized, task.retry, task.removed].join(':');
   const busy = task?.status === 'checking' || task?.status === 'waiting';
@@ -146,6 +148,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
           return;
         }
         setRecordResult({ query: recordsQuery, items: result.items, total: result.total, removedTotal: result.removedTotal ?? 0 });
+        setDetail(current => current ? result.items.find(item => item.jellyfinItemId === current.jellyfinItemId) ?? current : current);
         const recentSubmission = Date.now() - submissionRefreshWindowMs;
         refreshSoon = result.items.some(item => item.status === 'processing' ||
           (item.status === 'confirming' && item.lastAttemptAt !== null && new Date(item.lastAttemptAt).getTime() > recentSubmission));
@@ -201,6 +204,40 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
     setManualRecord(undefined);
     if (status === 'retry' || status === 'recognized') filterRecords('all');
     setReload(value => value + 1);
+  }
+
+  /** 对详情抽屉中海报写入失败的 RSS 简介兜底条目重试下载并上传主海报。 */
+  async function retryDetailPoster(target: RecognitionRecord) {
+    if (retryingPoster) return;
+    setRetryingPoster(true);
+    setRetryPosterError('');
+    try {
+      const updated = await recognitionRequest<RetryPosterResult>(
+        `${route}/records/${encodeURIComponent(target.jellyfinItemId)}/retry-poster`,
+        { method: 'POST', body: {} },
+      );
+      if (updated) {
+        const patch = (item: RecognitionRecord): RecognitionRecord => item.jellyfinItemId === updated.jellyfinItemId
+          ? {
+              ...item,
+              status: updated.status,
+              matchMethod: updated.matchMethod,
+              extra: updated.extra,
+              message: updated.message,
+              lastAttemptAt: updated.lastAttemptAt,
+              recognizedAt: updated.recognizedAt,
+            }
+          : item;
+        setDetail(current => current ? patch(current) : current);
+        setRecordResult(current => current ? { ...current, items: current.items.map(patch) } : current);
+        setReload(value => value + 1);
+      }
+    } catch (error) {
+      setRetryPosterError(failureText(error));
+      setReload(value => value + 1);
+    } finally {
+      setRetryingPoster(false);
+    }
   }
 
   /** 提交主动检查并刷新任务视图。 */
@@ -287,7 +324,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
       {recordsError && <Alert type="error" showIcon title={recordsError} />}
       {recordsNotice && <Alert type="success" showIcon closable title={recordsNotice} onClose={() => setRecordsNotice('')} />}
       {recordResult?.query === recordsQuery ? <>
-        {recordResult.items.length ? <RecordsTable items={recordResult.items} onOpen={setDetail} onIdentify={setManualRecord} /> :
+        {recordResult.items.length ? <RecordsTable items={recordResult.items} onOpen={record => { setRetryPosterError(''); setDetail(record); }} onIdentify={setManualRecord} /> :
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={status === 'all' && !keyword ? '该媒体库暂无识别记录' : '没有符合条件的识别记录'} />}
         {recordResult.total > pageSize && <Pagination className={styles.pagination} current={page} pageSize={pageSize}
@@ -295,15 +332,34 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
       </> : !recordsError && <Skeleton active paragraph={{ rows: 3 }} title={false} />}
     </section>
 
-    <Drawer title={detail ? mediaName(detail) : '识别详情'} open={Boolean(detail)} onClose={() => setDetail(undefined)}
+    <Drawer title={detail ? mediaName(detail) : '识别详情'} open={Boolean(detail)} onClose={() => { setDetail(undefined); setRetryPosterError(''); }}
       size="min(520px, 100vw)" focusable={{ trap: true, focusTriggerAfterClose: true }}>
       {detail && <>
         {detail.status === 'recognized' && (
           <RecognizedDetailHero
-            key={`${detail.jellyfinItemId}:${detail.recognizedAt ?? detail.lastAttemptAt ?? ''}`}
+            key={`${detail.jellyfinItemId}:${detail.lastAttemptAt ?? detail.recognizedAt ?? ''}:${detail.extra?.metadata?.posterStatus ?? ''}`}
             libraryId={libraryId}
             mediaType={mediaType}
             record={detail}
+          />
+        )}
+        {detail.status === 'recognized' && detail.extra?.metadata?.posterUrl && detail.extra.metadata.posterStatus === 'failed' && (
+          <Alert
+            className={styles.posterRetryAlert}
+            type="warning"
+            showIcon
+            title={retryPosterError || `海报写入失败：${detail.extra.metadata.posterError ?? '请点击重试'}`}
+            action={
+              <Button
+                type="primary"
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={retryingPoster}
+                onClick={() => void retryDetailPoster(detail)}
+              >
+                重试写入海报
+              </Button>
+            }
           />
         )}
         <Descriptions className={styles.details} column={1} size="small" items={[
@@ -345,7 +401,8 @@ function RecognizedDetailHero({ libraryId, mediaType, record }: {
   const [poster, setPoster] = useState<{ status: 'loading' } | { status: 'loaded'; url: string } | { status: 'missing' } | { status: 'error' }>({
     status: 'loading',
   });
-  const version = record.recognizedAt ?? record.lastAttemptAt;
+  const version = record.lastAttemptAt ?? record.recognizedAt;
+  const fallbackFailed = record.extra?.metadata?.posterStatus === 'failed';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -397,9 +454,9 @@ function RecognizedDetailHero({ libraryId, mediaType, record }: {
           />
         )}
         {(poster.status === 'missing' || poster.status === 'error') && (
-          <span className={styles.detailPosterFallback} aria-hidden="true">
+          <span className={fallbackFailed ? styles.detailPosterFailed : styles.detailPosterFallback} aria-hidden="true">
             <PictureOutlined />
-            <span>{poster.status === 'missing' ? '暂无海报' : '海报加载失败'}</span>
+            <span>{fallbackFailed ? '海报写入失败' : poster.status === 'missing' ? '暂无海报' : '海报加载失败'}</span>
           </span>
         )}
       </div>

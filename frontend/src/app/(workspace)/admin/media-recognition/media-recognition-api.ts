@@ -16,17 +16,36 @@ export type RecognitionTask = {
   checkAfter?: string;
   message: string | null;
 };
+export type RecognitionFallbackMetadata = {
+  posterUrl: string | null;
+  posterStatus: 'uploaded' | 'failed' | 'none';
+  posterError: string | null;
+  rssMediaId: string | null;
+};
+export type RecognitionExtra = {
+  metadata?: RecognitionFallbackMetadata;
+};
 export type RecognitionRecord = {
   jellyfinItemId: string;
   sourceName: string | null;
   parsedName: string | null;
   parsedYear: number | null;
   selectedCandidate: { name: string; year: number | null; providerIds: Record<string, string> } | null;
-  matchMethod: 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | null;
+  extra?: RecognitionExtra | null;
+  matchMethod: 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | 'rss_desc' | null;
   status: 'pending' | 'processing' | 'confirming' | 'retry' | 'recognized' | 'removed';
   message: string | null;
   lastAttemptAt: string | null;
   lastTaskId: string | null;
+  recognizedAt: string | null;
+};
+export type RetryPosterResult = {
+  jellyfinItemId: string;
+  status: RecognitionRecord['status'];
+  matchMethod: RecognitionRecord['matchMethod'];
+  extra: RecognitionExtra | null;
+  message: string | null;
+  lastAttemptAt: string | null;
   recognizedAt: string | null;
 };
 export type ManualRecognitionFields = { name: string | null; nameEn: string | null; year: number | null };

@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { cleanRssDescription } = require('../src/util/rss-description.ts');
 const { parseRssDownloadPreferences, filterRssCandidate, matchesBlockedRssMedia, planRssDownloads } = require('../src/util/rss-download-match.ts');
 const { RssDownloadMatchService } = require('../src/service/rss-download-match.service.ts');
 const { RssDownloadPreferencesService } = require('../src/service/rss-download-preferences.service.ts');
@@ -542,4 +543,40 @@ test('movies use movieCategory safety switch, pick highest-priority version per 
     mediaType: 'series', name: 'North Shore', nameZh: null, seasonNumber: '01', releaseYear: '2024,2026', episodes: '01',
   }), options, movieSettings, allCategories);
   assert.equal(seriesRange.status, 'needs_review');
+});
+
+test('cleanRssDescription strips MediaInfo/screenshot tails and planRssDownloads persists description without clobbering existing values', () => {
+  const hdskyRaw = '<img alt="image" src="https://img.hdsky.me/images/2026/12/25/TpYDrd.jpg" /><br />* 片名 大盛来了个女法医<br />* 剧情 悬疑故事<br /><b>【影片参数】</b><br />General Information:<br />File Name: xxx';
+  const cleaned = cleanRssDescription(hdskyRaw);
+  assert.ok(cleaned.includes('TpYDrd.jpg'));
+  assert.ok(cleaned.includes('大盛来了个女法医'));
+  assert.equal(cleaned.includes('影片参数'), false);
+  assert.equal(cleaned.includes('General Information'), false);
+  assert.equal(cleanRssDescription('<br />\r\n &nbsp; <br />'), null);
+  assert.equal(cleanRssDescription('   '), null);
+
+  const settings = parseRssDownloadPreferences(preferences).settings;
+  const firstCandidate = filterRssCandidate({
+    ...entry('EP1', 'a', { name: null, nameZh: '大盛来了个女法医', seasonNumber: '01', releaseYear: '2026', episodes: '01' }),
+    article: { id: 'EP1', title: 'EP1', torrentURL: 'https://example.invalid/ep1', description: '<br /><br />' },
+  }, options, settings, categories);
+  const firstPlan = planRssDownloads([firstCandidate], [], []);
+  assert.equal(firstPlan.pendingMedia[0].description, null);
+
+  // 后续分集带来非空简介时自动补全已有 rss_media.description。
+  const secondCandidate = filterRssCandidate({
+    ...entry('EP2', 'a', { name: null, nameZh: '大盛来了个女法医', seasonNumber: '01', releaseYear: '2026', episodes: '02' }),
+    article: { id: 'EP2', title: 'EP2', torrentURL: 'https://example.invalid/ep2', description: hdskyRaw },
+  }, options, settings, categories);
+  const secondPlan = planRssDownloads([secondCandidate], firstPlan.pendingMedia, firstPlan.pending);
+  assert.equal(secondPlan.updatedMedia.length, 1);
+  assert.equal(secondPlan.updatedMedia[0].description, cleaned);
+
+  // 已有非空 description 时不被后续空简介覆盖。
+  const thirdCandidate = filterRssCandidate({
+    ...entry('EP3', 'a', { name: null, nameZh: '大盛来了个女法医', seasonNumber: '01', releaseYear: '2026', episodes: '03' }),
+    article: { id: 'EP3', title: 'EP3', torrentURL: 'https://example.invalid/ep3', description: '<br />' },
+  }, options, settings, categories);
+  const thirdPlan = planRssDownloads([thirdCandidate], secondPlan.updatedMedia, [...firstPlan.pending, ...secondPlan.pending]);
+  assert.equal(thirdPlan.updatedMedia.length, 0);
 });

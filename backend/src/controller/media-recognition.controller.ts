@@ -103,6 +103,18 @@ export class MediaRecognitionController {
     }
   }
 
+  /** 对 RSS 简介兜底的已识别条目重试下载并上传主海报至 Jellyfin。 */
+  @Post('libraries/:libraryId/records/:itemId/retry-poster')
+  @Header('Cache-Control', 'no-store')
+  retryPoster(
+    @Param('libraryId') libraryId: string,
+    @Param('itemId') itemId: string,
+    @Headers('content-type') contentType: string | undefined,
+  ) {
+    requireJson(contentType);
+    return this.recognition.retryPoster(readLibraryId(libraryId), readItemId(itemId));
+  }
+
   /** 读取待重试或已识别条目的手动查询默认值。 */
   @Get('libraries/:libraryId/records/:itemId/identify')
   @Header('Cache-Control', 'no-store')

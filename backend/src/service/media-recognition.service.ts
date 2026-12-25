@@ -3,10 +3,16 @@ import { posix } from 'node:path';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { In, IsNull, LessThan, LessThanOrEqual, MoreThan, Not, Or } from 'typeorm';
 import type { FindOptionsWhere, Repository } from 'typeorm';
+import { jellyfinSubscriptionConfigName } from '../model/jellyfin-subscription.model';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
 import { defaultRefreshWaitSeconds, mediaRecognitionConfigName } from '../model/media-recognition.model';
-import type { JellyfinMedia, MediaCompletionJob, RecognitionCheck, RecognitionLibrary, RecognitionProgress, RecognitionStatus } from '../model/media-recognition.model';
+import type { JellyfinMedia, MediaCompletionJob, MediaRecognitionExtra, MediaRecognitionFallbackMetadata, RecognitionCheck, RecognitionLibrary, RecognitionProgress, RecognitionStatus } from '../model/media-recognition.model';
+import { RssMedia } from '../model/rss-media.entity';
+import { normalizeSubscriptionSettings } from '../util/jellyfin-subscription-snapshot';
+import { relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
+import { downloadRemotePoster } from '../util/rss-description';
+import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
 import type { JellyfinCandidate, JellyfinClient, JellyfinPosterImage } from './jellyfin.service';
@@ -51,6 +57,32 @@ function sameItem(a: JellyfinMedia | undefined, b: JellyfinMedia): boolean {
 function sourceName(library: RecognitionLibrary, rawPath: string | null): string | null {
   const { base, name } = posix.parse(rawPath?.replaceAll('\\', '/') ?? '');
   return (library.mediaType === 'movie' ? name : base) || null;
+}
+
+/** 提取 Jellyfin 条目相对媒体库根目录的第一层路径段，用于与 rss_media.mixed_dir / root_dir 精确关联。 */
+function extractLibraryTopSegment(library: RecognitionLibrary, rawPath: string | null | undefined): string | null {
+  if (!rawPath || !Array.isArray(library.locations) || !library.locations.length) return null;
+  const located = library.mediaType === 'movie'
+    ? relativeMovieLibraryPath([library], rawPath)
+    : relativeSeriesLibraryPath([library], rawPath);
+  const segment = located?.relativePath.split('/')[0]?.trim();
+  return segment && segment !== '.' && segment !== '..' ? segment : null;
+}
+
+/** 合并写入 extra.metadata，保留 extra 中其他扩展子键。 */
+function mergeExtraMetadata(
+  current: MediaRecognitionExtra | null | undefined,
+  metadata: MediaRecognitionFallbackMetadata,
+): MediaRecognitionExtra {
+  return { ...(current ?? {}), metadata };
+}
+
+/** 移除 extra.metadata，保留 extra 中其他扩展子键；无剩余子键时返回 null。 */
+function clearExtraMetadata(current: MediaRecognitionExtra | null | undefined): MediaRecognitionExtra | null {
+  if (!current) return null;
+  const rest: MediaRecognitionExtra = { ...current };
+  delete rest.metadata;
+  return Object.keys(rest).length ? rest : null;
 }
 
 /** 至少有一个共同来源的标识一致，且所有共同来源的标识均无冲突。 */
@@ -200,6 +232,71 @@ export class MediaRecognitionService {
     return image;
   }
 
+  /** 对 RSS 简介兜底已识别条目重新下载并上传主海报至 Jellyfin，失败时不回退已识别状态。 */
+  async retryPoster(libraryId: string, itemId: string) {
+    const [lock] = this.keys(libraryId);
+    const token = await this.claimManualLock(lock);
+    if (!token) throw new ConflictException('该媒体库正在处理识别，请稍后重试海报');
+    try {
+      const repository = await this.database.getRepository(MediaRecognitionRecord);
+      const record = await repository.findOneBy({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+      if (!record) throw new NotFoundException('媒体识别记录不存在');
+      if (record.status !== 'recognized') {
+        throw new BadRequestException('仅支持对已识别条目重试写入海报');
+      }
+      const metadata = record.extra?.metadata;
+      if (!metadata?.posterUrl) {
+        throw new BadRequestException('该记录没有可重试的海报链接');
+      }
+      const client = await this.jellyfin.connect();
+      const paths = await client.mediaPaths([itemId]);
+      if (!paths.has(itemId)) throw new NotFoundException('Jellyfin 已移除此条目');
+
+      const lastAttemptAt = new Date();
+      try {
+        const proxy = await this.readPosterProxy();
+        const image = await downloadRemotePoster(metadata.posterUrl, { proxy });
+        await client.uploadPrimaryPoster(itemId, image);
+        const nextExtra = mergeExtraMetadata(record.extra, {
+          ...metadata,
+          posterStatus: 'uploaded',
+          posterError: null,
+        });
+        const message = '已通过 RSS 简介写入元数据与海报';
+        await repository.update({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId }, {
+          extra: nextExtra,
+          message,
+          lastAttemptAt,
+        });
+        return {
+          jellyfinItemId: itemId,
+          status: record.status,
+          matchMethod: record.matchMethod,
+          extra: nextExtra,
+          message,
+          lastAttemptAt: lastAttemptAt.toISOString(),
+          recognizedAt: record.recognizedAt?.toISOString() ?? null,
+        };
+      } catch (error) {
+        const reason = (error instanceof Error ? error.message : '海报写入失败').slice(0, 200);
+        const nextExtra = mergeExtraMetadata(record.extra, {
+          ...metadata,
+          posterStatus: 'failed',
+          posterError: reason,
+        });
+        const message = ('已通过 RSS 简介写入元数据，海报写入失败：' + reason).slice(0, 255);
+        await repository.update({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId }, {
+          extra: nextExtra,
+          message,
+          lastAttemptAt,
+        });
+        throw new ServiceUnavailableException(reason);
+      }
+    } finally {
+      await this.releaseManualLock(lock, token);
+    }
+  }
+
   /** 已识别时回填当前作品，待重试时采用已有解析结果或上次查询条件。 */
   async manualFields(libraryId: string, itemId: string) {
     const { record } = await this.manualRecord(libraryId, itemId);
@@ -314,6 +411,10 @@ export class MediaRecognitionService {
         const actualIds = (await client.mediaProviderIds([itemId])).get(itemId);
         previouslyApplied = matchesProviderIds(previousIds, actualIds) && matchesProviderIds(job.candidate.providerIds, actualIds);
       }
+      // 曾通过 RSS 简介写入元数据并锁库的条目，改选 TMDB 等远程候选前先解除 LockData。
+      if (!previouslyApplied && record.extra?.metadata && typeof client.unlockItem === 'function') {
+        await client.unlockItem(itemId);
+      }
     } catch (error) {
       const reason = (error instanceof Error ? error.message : '手动识别提交失败').slice(0, 255);
       const saved = await repository.update(criteria, { lastAttemptAt, status: 'retry', matchMethod: null, message: reason });
@@ -322,23 +423,26 @@ export class MediaRecognitionService {
     }
     if (await this.redis.evaluate("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end",
       [lock], [token, leaseMs]) !== 1) throw new ServiceUnavailableException('已失去手动识别任务执行权');
+    const nextExtra = record.extra?.metadata ? clearExtraMetadata(record.extra) : undefined;
     if (previouslyApplied) {
       const { name, year, providerIds } = job.candidate;
       await repository.update(criteria, {
         status: 'recognized', recognizedAt: new Date(), selectedCandidate: { name, year, providerIds },
+        ...(nextExtra !== undefined ? { extra: nextExtra } : {}),
         message: 'Jellyfin 已应用所选候选',
       });
       return;
     }
     await this.submitCandidate(repository, criteria, client, job.candidate, {
       parsedName: job.name, parsedYear: job.year, matchMethod: 'manual',
+      ...(nextExtra !== undefined ? { extra: nextExtra } : {}),
     });
   }
 
   /** 先保存待确认记录再发起请求，避免进程中断后重复提交同一候选。 */
   private async submitCandidate(repository: Repository<MediaRecognitionRecord>,
     criteria: FindOptionsWhere<MediaRecognitionRecord> & { jellyfinItemId: string; jellyfinLibraryId: string }, client: JellyfinClient,
-    candidate: JellyfinCandidate, fields: Pick<MediaRecognitionRecord, 'parsedName' | 'parsedYear' | 'matchMethod'>,
+    candidate: JellyfinCandidate, fields: Pick<MediaRecognitionRecord, 'parsedName' | 'parsedYear' | 'matchMethod'> & { extra?: MediaRecognitionExtra | null },
     libraryName?: string,
   ) {
     const lastAttemptAt = new Date();
@@ -561,7 +665,7 @@ export class MediaRecognitionService {
       { jellyfinLibraryId: library.id, status: 'processing' as const, matchMethod: Or(IsNull(), Not('manual')) },
       retryCriteria,
     ];
-    const select = { jellyfinItemId: true, status: true, selectedCandidate: true };
+    const select = { jellyfinItemId: true, status: true, selectedCandidate: true, extra: true };
     if (focus.length) {
       const prioritizedRows = await repository.find({
         where: eligible.map(criteria => ({ ...criteria, jellyfinItemId: In(focus) })),
@@ -585,7 +689,7 @@ export class MediaRecognitionService {
 
   /** 核对现存路径并逐条处理，已识别记录不会被重新提交。 */
   private async recognizeBatch(library: RecognitionLibrary, client: JellyfinClient, task: RecognitionCheck,
-    rows: Pick<MediaRecognitionRecord, 'jellyfinItemId' | 'status' | 'selectedCandidate'>[],
+    rows: Array<Pick<MediaRecognitionRecord, 'jellyfinItemId' | 'status' | 'selectedCandidate'> & { extra?: MediaRecognitionExtra | null }>,
   ) {
     if (!rows.length) return;
     const repository = await this.database.getRepository(MediaRecognitionRecord);
@@ -614,17 +718,31 @@ export class MediaRecognitionService {
           continue;
         }
       }
-      const original = sourceName(library, paths.get(id) ?? null);
+      const rawPath = paths.get(id) ?? null;
+      const original = sourceName(library, rawPath);
       const claimed = await repository.update({ ...criteria, status: pendingStatuses }, {
         status: 'processing', sourceName: original, lastAttemptAt: new Date(), lastTaskId: task.id,
       });
       if (claimed.affected !== 1) continue;
-      const result = await this.identify(library, client, task, id, original);
+      const result = await this.identify(library, client, task, id, original, rawPath, row.extra);
       await this.saveTask(task);
       const attempt = { ...criteria, status: 'processing' as const, lastTaskId: task.id };
       if (result.status === 'submit') {
         const { candidate, parsedName, parsedYear, matchMethod } = result;
         await this.submitCandidate(repository, attempt, client, candidate, { parsedName, parsedYear, matchMethod }, library.name);
+      } else if (result.status === 'rss_desc') {
+        const saved = await repository.update(attempt, {
+          parsedName: result.parsedName,
+          parsedYear: result.parsedYear,
+          selectedCandidate: result.selectedCandidate,
+          extra: result.extra,
+          matchMethod: 'rss_desc',
+          status: 'recognized',
+          recognizedAt: new Date(),
+          lastAttemptAt: new Date(),
+          message: result.message,
+        });
+        if (saved.affected === 1) task.recognized++;
       } else {
         const saved = await repository.update(attempt, result);
         if (saved.affected === 1) {
@@ -635,8 +753,16 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 按中文、英文顺序尝试常规匹配，再考虑单候选兜底。 */
-  private async identify(library: RecognitionLibrary, client: JellyfinClient, task: RecognitionCheck, id: string, original: string | null) {
+  /** 按中文、英文顺序尝试常规匹配，再考虑单候选兜底；远程无候选或无法确认时尝试 RSS 简介兜底。 */
+  private async identify(
+    library: RecognitionLibrary,
+    client: JellyfinClient,
+    task: RecognitionCheck,
+    id: string,
+    original: string | null,
+    rawPath: string | null = null,
+    existingExtra: MediaRecognitionExtra | null = null,
+  ) {
     const fields = { parsedName: null as string | null, parsedYear: null as number | null,
       selectedCandidate: null as MediaRecognitionRecord['selectedCandidate'], matchMethod: null as MediaRecognitionRecord['matchMethod'] };
     try {
@@ -668,10 +794,15 @@ export class MediaRecognitionService {
       const best = fallback.find(match => match.method === 'nameOnly') ?? fallback[0];
       if (best) {
         if (fallback.some(match => match.method === best.method && !matchesProviderIds(best.candidate.providerIds, match.candidate.providerIds))) {
+          const descFallback = await this.tryRssDescriptionFallback(library, client, task, id, original, rawPath, fields, existingExtra);
+          if (descFallback) return descFallback;
           return { ...fields, status: 'retry' as const, message: '中文和英文查询的单候选指向不同作品' };
         }
         return { ...fields, parsedName: best.name, status: 'submit' as const, candidate: best.candidate, matchMethod: best.method };
       }
+      // 远程候选为空或均无法确认时，尝试按 mixed_dir / root_dir 反查 RSS description 兜底回写。
+      const descFallback = await this.tryRssDescriptionFallback(library, client, task, id, original, rawPath, fields, existingExtra);
+      if (descFallback) return descFallback;
       const message = failures.length > 1
         ? failures.map(({ language, reason }) => `${language}：${reason.slice(0, 120)}`).join('；')
         : failures[0]?.reason ?? 'AI 无法从文件名或目录名确定片名';
@@ -679,6 +810,93 @@ export class MediaRecognitionService {
     } catch (error) {
       return { ...fields, status: 'retry' as const, message: error instanceof ServiceUnavailableException ? error.message : '媒体识别暂未完成，请稍后重试' };
     }
+  }
+
+  /** 读取全局 HTTP 代理配置，供海报下载复用；未配置时返回 null。 */
+  private async readPosterProxy() {
+    if (typeof this.configs?.get !== 'function') return null;
+    try {
+      const raw = await this.configs.get(jellyfinSubscriptionConfigName);
+      const settings = normalizeSubscriptionSettings(raw);
+      return settings.proxy;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 按 Jellyfin 相对路径首段精确查找唯一的带 description 的 rss_media，并跳过跨年电影合集。 */
+  private async findFallbackRssMedia(library: RecognitionLibrary, rawPath: string | null): Promise<RssMedia | null> {
+    const topSegment = extractLibraryTopSegment(library, rawPath);
+    if (!topSegment || typeof this.database?.getRepository !== 'function') return null;
+    const repo = await this.database.getRepository(RssMedia);
+    if (typeof repo?.find !== 'function') return null;
+    const rows = await repo.find({
+      where: [
+        { type: library.mediaType, mixedDir: topSegment },
+        { type: library.mediaType, rootDir: topSegment },
+      ],
+    });
+    const unique = [...new Map(rows.map(row => [row.id, row])).values()]
+      .filter(row => typeof row.description === 'string' && row.description.trim().length > 0);
+    if (unique.length !== 1) return null;
+    const matched = unique[0];
+    if (library.mediaType === 'movie' && isMovieCollectionYear(matched.releaseYear)) return null;
+    return matched;
+  }
+
+  /** 使用 DeepSeek 解析关联的 RSS description 并直接回写 Jellyfin 元数据与主海报；海报失败仍标为已识别。 */
+  private async tryRssDescriptionFallback(
+    library: RecognitionLibrary,
+    client: JellyfinClient,
+    task: RecognitionCheck,
+    id: string,
+    original: string,
+    rawPath: string | null,
+    fields: { parsedName: string | null; parsedYear: number | null },
+    existingExtra: MediaRecognitionExtra | null,
+  ) {
+    if (typeof this.matcher?.parseRssDescription !== 'function' || typeof client?.updateItemMetadata !== 'function') {
+      return null;
+    }
+    const rssMedia = await this.findFallbackRssMedia(library, rawPath);
+    if (!rssMedia?.description) return null;
+    await this.saveTask(task);
+    const parsed = await this.matcher.parseRssDescription({
+      sourceName: original,
+      mediaType: library.mediaType,
+      description: rssMedia.description,
+    });
+    if (!parsed) return null;
+    await this.saveTask(task);
+    await client.updateItemMetadata(id, parsed);
+
+    let metadata: MediaRecognitionFallbackMetadata;
+    let message: string;
+    if (!parsed.posterUrl) {
+      metadata = { posterUrl: null, posterStatus: 'none', posterError: null, rssMediaId: rssMedia.id };
+      message = '已通过 RSS 简介写入元数据（简介未包含海报）';
+    } else {
+      try {
+        const proxy = await this.readPosterProxy();
+        const image = await downloadRemotePoster(parsed.posterUrl, { proxy });
+        await client.uploadPrimaryPoster(id, image);
+        metadata = { posterUrl: parsed.posterUrl, posterStatus: 'uploaded', posterError: null, rssMediaId: rssMedia.id };
+        message = '已通过 RSS 简介写入元数据与海报';
+      } catch (error) {
+        const reason = (error instanceof Error ? error.message : '海报写入失败').slice(0, 180);
+        metadata = { posterUrl: parsed.posterUrl, posterStatus: 'failed', posterError: reason, rssMediaId: rssMedia.id };
+        message = ('已通过 RSS 简介写入元数据，海报写入失败：' + reason).slice(0, 255);
+      }
+    }
+    const finalYear = parsed.productionYear ?? fields.parsedYear;
+    return {
+      status: 'rss_desc' as const,
+      parsedName: parsed.name,
+      parsedYear: finalYear,
+      selectedCandidate: { name: parsed.name, year: finalYear, providerIds: {} },
+      extra: mergeExtraMetadata(existingExtra, metadata),
+      message,
+    };
   }
 
   /** 在同一 Redis 操作内确认执行权、保存进度和续租或释放租约。 */

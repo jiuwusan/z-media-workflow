@@ -4,6 +4,21 @@ export const defaultRefreshWaitSeconds = 30;
 export type MediaKind = 'movie' | 'series';
 export const recognitionStatuses = ['pending', 'processing', 'confirming', 'retry', 'recognized', 'removed'] as const;
 export type RecognitionStatus = typeof recognitionStatuses[number];
+export type RecognitionMatchMethod = 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | 'rss_desc';
+
+/** RSS 简介兜底回写的海报与关联元数据状态。 */
+export interface MediaRecognitionFallbackMetadata {
+  posterUrl: string | null;
+  posterStatus: 'uploaded' | 'failed' | 'none';
+  posterError: string | null;
+  rssMediaId: string | null;
+}
+
+/** 媒体识别记录的通用 JSON 扩展容器，按功能子键扩展附加信息。 */
+export interface MediaRecognitionExtra {
+  metadata?: MediaRecognitionFallbackMetadata;
+}
+
 export type RecognitionLibrary = { id: string; name: string; mediaType: MediaKind; locations: string[] };
 export type JellyfinMedia = { id: string; addedAt: string; path: string | null };
 export type MediaTimeBoundary = { addedAt: string; itemIds: string[] };

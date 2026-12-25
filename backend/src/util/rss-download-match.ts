@@ -7,6 +7,7 @@ import type { RssItem } from '../model/rss.model';
 import { defaultScanIntervalMinutes, technicalCategories } from '../model/rss-media.model';
 import type { RssTitleAnalysis, TechnicalOption } from '../model/rss-media.model';
 import { isJsonObject } from './rss-items';
+import { cleanRssDescription } from './rss-description';
 import { canonicalSpec, isMovieCollectionYear, normalizeReleaseYear, normalizeSeasons, overlappingSeasons, seasonsOverlap } from './rss-media-title';
 
 export const defaultRetentionDays = 60;
@@ -291,6 +292,7 @@ export function planRssDownloads(
       continue;
     }
     const isMovie = rssMediaType(analysis.mediaType) === 'movie';
+    const description = cleanRssDescription(article.description);
     const normalizedYear = normalizeReleaseYear(analysis.releaseYear);
     if (!normalizedYear || (!isMovie && isMovieCollectionYear(normalizedYear))) {
       outcomes.set(decision, { ...decision, status: 'needs_review', reason: '标题缺少明确的发行年份' });
@@ -322,7 +324,8 @@ export function planRssDownloads(
         identity = {
           id: randomUUID(), type: 'movie', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh,
           releaseYear: normalizedAnalysis.releaseYear, seasonNumber: '', isEnded: true,
-          createdAt: null, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null,
+          createdAt: null, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null,
+          mixedDir: null, rootDir: null, description,
         };
         identities.push(identity);
         pendingMedia.push(identity);
@@ -330,6 +333,7 @@ export function planRssDownloads(
         identity.name ??= normalizedAnalysis.name;
         identity.nameZh ??= normalizedAnalysis.nameZh;
         identity.releaseYear ??= normalizedAnalysis.releaseYear;
+        identity.description ??= description;
         identity.isEnded = true;
         updatedMedia.set(identity.id, identity);
       }
@@ -381,14 +385,16 @@ export function planRssDownloads(
     if (!identity) {
       identity = { id: randomUUID(), type: 'series', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
         seasonNumber: normalizedSeason, isEnded: false, createdAt: null, endedAt: null,
-        status: 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null };
+        status: 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null, rootDir: null, description };
       identities.push(identity);
       pendingMedia.push(identity);
     } else if (normalizedAnalysis.isSeasonPackCandidate || (!identity.name && normalizedAnalysis.name)
-        || (!identity.nameZh && normalizedAnalysis.nameZh) || (identity.releaseYear === null && normalizedAnalysis.releaseYear !== null)) {
+        || (!identity.nameZh && normalizedAnalysis.nameZh) || (identity.releaseYear === null && normalizedAnalysis.releaseYear !== null)
+        || (!identity.description && description)) {
       identity.name ??= normalizedAnalysis.name;
       identity.nameZh ??= normalizedAnalysis.nameZh;
       identity.releaseYear ??= normalizedAnalysis.releaseYear;
+      identity.description ??= description;
       updatedMedia.set(identity.id, identity);
     }
     if (normalizedAnalysis.isSeasonPackCandidate) identity.isEnded = true;

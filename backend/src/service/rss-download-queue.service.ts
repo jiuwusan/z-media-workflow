@@ -9,7 +9,7 @@ import { RssMedia } from '../model/rss-media.entity';
 import type { RssMediaStatus } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
-import { episodeSaveDirectoryName, hasExpectedFilePriorities, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles } from '../util/rss-download-files';
+import { episodeSaveDirectoryName, extractTorrentRootDir, hasExpectedFilePriorities, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles } from '../util/rss-download-files';
 import { hasRssTorrent } from '../util/rss-download-match';
 import { isJsonObject } from '../util/rss-items';
 import { activeRssStatuses, ownsRssTorrent, rssQueuePhase, runnableRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
@@ -528,6 +528,10 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       await this.save(repository, row, lease, { episodes: selection.episodes, torrentFiles: selection.enabled });
     }
 
+    if (isMovie || isSeason) {
+      await this.persistRootDir(row.media, files, lease);
+    }
+
     const [current] = await qb.torrents({ hashes: activeTorrent.hash });
     if (!current || !ownsRssTorrent(row, current) || current.category !== category || runningState.test(current.state)) {
       return this.defer(repository, row, lease, '任务归属、分类或停止状态变化，等待核对', maxProbes);
@@ -548,6 +552,16 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     await this.confirmLease(lease);
     await qb.start(activeTorrent.hash);
     return { delayMs: retryDelay, probe: true };
+  }
+
+  /** 全集或电影目录重命名确认后，持久化种子唯一的顶层目录名（或单文件名）供媒体识别反查。 */
+  private async persistRootDir(media: RssMedia, files: Array<{ name: string }>, lease: RssQueueLease): Promise<void> {
+    const rootDir = extractTorrentRootDir(files);
+    if (!rootDir || media.rootDir === rootDir) return;
+    await this.confirmLease(lease);
+    const mediaRepo = await this.database.getRepository(RssMedia);
+    await mediaRepo.update({ id: media.id }, { rootDir });
+    media.rootDir = rootDir;
   }
 
   /** 优先复用已固化的分集混合目录；首次处理分集时基于媒体信息生成并原子写入 rss_media.mixed_dir，避免后续补齐字段引发目录漂移。 */

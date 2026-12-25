@@ -137,8 +137,12 @@ export class RssDownloadMatchService {
       if (planned.pending.length) {
         await repository.insert(planned.pending.map(row => ({ ...row, createdAt })));
       }
-      for (const { id, name, nameZh, releaseYear, isEnded } of planned.updatedMedia) {
-        await media.update({ id }, { name, nameZh, releaseYear, isEnded, ...(isEnded ? { endedAt: createdAt } : {}) });
+      for (const { id, name, nameZh, releaseYear, isEnded, description } of planned.updatedMedia) {
+        await media.update({ id }, {
+          name, nameZh, releaseYear, isEnded,
+          ...(description ? { description } : {}),
+          ...(isEnded ? { endedAt: createdAt } : {}),
+        });
       }
       return planned;
     });

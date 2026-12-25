@@ -27,6 +27,20 @@ function sanitizeDirectorySegment(value: string | null | undefined): string {
   return cleaned === '.' || cleaned === '..' ? '' : cleaned;
 }
 
+/** 从种子文件清单提取唯一的顶层目录名（或单文件名），散放多个根目录文件时返回 null。 */
+export function extractTorrentRootDir(files: Array<Pick<QBittorrentQueueFile, 'name'>>): string | null {
+  if (!files.length) return null;
+  const roots = new Set<string>();
+  for (const file of files) {
+    const first = file.name.replaceAll('\\', '/').replace(/^\/+/u, '').split('/')[0]?.trim();
+    if (!first || first === '.' || first === '..') return null;
+    roots.add(first);
+    if (roots.size > 1) return null;
+  }
+  const [root] = roots;
+  return root && root.length <= 255 ? root : null;
+}
+
 /** 仅在种子有独立顶层目录时补齐全集中文前缀，保留原发布名和所有子路径。 */
 export function planSeasonDirectoryRename(
   torrent: Pick<QBittorrentQueueTorrent, 'savePath' | 'downloadPath' | 'contentPath'>,

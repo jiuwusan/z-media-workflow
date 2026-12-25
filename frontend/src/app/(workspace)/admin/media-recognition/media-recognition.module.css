@@ -132,7 +132,8 @@
 }
 
 .detailPosterLoading,
-.detailPosterFallback {
+.detailPosterFallback,
+.detailPosterFailed {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -142,10 +143,22 @@
   height: 100%;
   color: #94a3b8;
   font-size: 22px;
+  padding: 6px;
+  text-align: center;
 }
 
-.detailPosterFallback span {
+.detailPosterFailed {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
+.detailPosterFallback span,
+.detailPosterFailed span {
   font-size: 12px;
+}
+
+.posterRetryAlert {
+  margin-bottom: 16px;
 }
 
 .detailHeroMeta {

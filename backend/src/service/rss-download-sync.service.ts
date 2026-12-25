@@ -11,6 +11,7 @@ import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
 import type { MediaCompletionJob } from '../model/media-recognition.model';
 import { completionDoneKey, completionDueKey, completionJobsKey, receiveTorrentEvent } from '../util/media-completion-queue';
+import { extractTorrentRootDir } from '../util/rss-download-files';
 import { matchesBlockedRssMedia, resolveRssMedia } from '../util/rss-download-match';
 import { isMovieCollectionYear, normalizeReleaseYear } from '../util/rss-media-title';
 import { ownsRssTorrent, rssQueuePhase, rssRecordPages, startedRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
@@ -287,11 +288,17 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
         const identity = resolveRssMedia(candidates, movieAnalysis);
         if (identity === 'ambiguous') return;
         const createdAt = new Date();
+        const rootDir = extractTorrentRootDir(files);
         const mediaId = identity?.id ?? (await media.insert({
           type: 'movie', name: movieAnalysis.name, nameZh: movieAnalysis.nameZh, releaseYear: movieAnalysis.releaseYear,
-          seasonNumber: '', isEnded: true, createdAt, endedAt: createdAt,
+          seasonNumber: '', isEnded: true, createdAt, endedAt: createdAt, rootDir,
         })).identifiers[0].id;
-        if (identity && !identity.isEnded) await media.update({ id: mediaId }, { isEnded: true, endedAt: createdAt });
+        if (identity) {
+          const changes: Partial<RssMedia> = {};
+          if (!identity.isEnded) { changes.isEnded = true; changes.endedAt = createdAt; }
+          if (rootDir && identity.rootDir !== rootDir) changes.rootDir = rootDir;
+          if (Object.keys(changes).length) await media.update({ id: mediaId }, changes);
+        }
         const inserted = await downloads.insert({
           mediaId, type: 'movie', ...selected, title, rssName: null, rssLink: null, torrentURL: null,
           torrentHash: torrent.hash, reason: '新增时已选择分类 ' + candidate.category, source: 'manual', status, message: null, createdAt,
@@ -341,11 +348,17 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
       if (identity === 'ambiguous') return;
       const whole = candidate.type === 'season';
       const createdAt = new Date();
+      const rootDir = whole ? extractTorrentRootDir(files) : null;
       const mediaId = identity?.id ?? (await media.insert({
         type: 'series', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
-        seasonNumber: normalizedAnalysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null,
+        seasonNumber: normalizedAnalysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null, rootDir,
       })).identifiers[0].id;
-      if (identity && whole && !identity.isEnded) await media.update({ id: mediaId }, { isEnded: true, endedAt: createdAt });
+      if (identity && whole) {
+        const changes: Partial<RssMedia> = {};
+        if (!identity.isEnded) { changes.isEnded = true; changes.endedAt = createdAt; }
+        if (rootDir && identity.rootDir !== rootDir) changes.rootDir = rootDir;
+        if (Object.keys(changes).length) await media.update({ id: mediaId }, changes);
+      }
       const inserted = await downloads.insert({
         mediaId, type: candidate.type, ...selected, title, rssName: null, rssLink: null, torrentURL: null,
         torrentHash: torrent.hash, reason: '新增时已选择分类 ' + candidate.category, source: 'manual', status, message: null, createdAt,
