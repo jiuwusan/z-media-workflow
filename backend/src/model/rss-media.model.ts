@@ -20,7 +20,7 @@ export interface KnownRssMedia {
   type?: RssMediaType;
   name: string | null;
   nameZh: string | null;
-  releaseYear: number | null;
+  releaseYear: string | null;
   seasonNumber: string;
 }
 
@@ -30,7 +30,7 @@ export interface RssTitleAnalysis {
   name: string | null;
   nameZh: string | null;
   seasonNumber: string | null;
-  releaseYear: number | null;
+  releaseYear: string | null;
   episodes: string;
   resolution: string | null;
   audioCodec: string | null;

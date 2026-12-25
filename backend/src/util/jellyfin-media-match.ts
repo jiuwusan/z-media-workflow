@@ -1,5 +1,6 @@
 import type { RecognitionLibrary } from '../model/media-recognition.model';
 import { hasOwnContentPath } from './rss-download-replacement';
+import { normalizeReleaseYear } from './rss-media-title';
 
 const chineseDigits: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 
@@ -96,9 +97,11 @@ export function pathMatchesMediaName(relativePath: string, name: string | null, 
   return new RegExp('(?<![a-z0-9])' + escaped + '(?![a-z0-9])', 'iu').test(normalizedPath);
 }
 
-/** 核对路径是否包含带数字边界的 4 位发行年份。 */
-export function pathMatchesMediaYear(relativePath: string, releaseYear: number): boolean {
-  return new RegExp('(?<!\\d)' + String(releaseYear) + '(?!\\d)', 'u').test(relativePath);
+/** 核对路径是否包含带数字边界的发行年份（电影合集起止年要求同时包含起始年与结束年）。 */
+export function pathMatchesMediaYear(relativePath: string, releaseYear: string | number): boolean {
+  const normalized = normalizeReleaseYear(releaseYear);
+  if (!normalized) return false;
+  return normalized.split(',').every(year => new RegExp('(?<!\\d)' + year + '(?!\\d)', 'u').test(relativePath));
 }
 
 /** 提取路径中独立出现的 4 位年份（1900–2099），忽略紧贴中文或英文字母的片名数字，用于后续季放宽年份时的跨年代冲突检查。 */

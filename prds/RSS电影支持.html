@@ -127,7 +127,7 @@
               <li><strong>兼容多样化分类前缀</strong>：不限定固定字面量，统一兼容中英文/复合/细分前缀（如 <code>[电影]</code>、<code>[Movies/电影]</code>、<code>[Movie]</code>、<code>[华语电影]</code>、<code>[欧美电影]</code>、<code>[4K电影]</code>、<code>[电视剧]</code>、<code>[TV Series/剧集(分集)]</code>、<code>[美剧]</code>、<code>[综艺]</code>、<code>[TV Shows/综艺]</code>）以及<strong>完全没有分类前缀</strong>的标题。</li>
               <li><strong>电影判定</strong>：分类前缀明确指向电影（如含「电影」「Movie」「Film」等语义）且标题不含季/集/期号，或无分类前缀（或仅为通用清晰度/来源标签）且标题主体仅含片名 + 4 位发行年份 + 技术规格、完全无季/集/期/全集等剧集特征时，输出 <code>mediaType: "movie"</code>、<code>seasonNumber: null</code>、<code>episodes: ""</code>、<code>isSeasonPackCandidate: false</code>；中文名或英文名至少其一明确即可 <code>parseStatus: "parsed"</code>。</li>
               <li><strong>剧集判定</strong>：剧集、电视剧、短剧、综艺等仍输出 <code>mediaType: "series"</code>，保持原有单季/多季与集号规则不变。</li>
-              <li><strong>冲突与非目标保护</strong>：若前缀与主体矛盾（例如前缀写 <code>[电影]</code> 但主体含 <code>S01E01</code>/<code>全12集</code>，或前缀写 <code>[电视剧]</code> 却完全无季集证据）、无法判断媒体类型、多部电影合集（如三部曲合集），或属于音乐/体育/软件/游戏/特典/PV/预告/花絮/样片时，一律标记 <code>parseStatus: "needs_review"</code>。</li>
+              <li><strong>冲突与非目标保护</strong>：若前缀与主体矛盾（例如前缀写 <code>[电影]</code> 但主体含 <code>S01E01</code>/<code>全12集</code>，或前缀写 <code>[电视剧]</code> 却完全无季集证据）、无法判断媒体类型、无明确起止年份区间或同年的多部电影合集，或属于音乐/体育/软件/游戏/特典/PV/预告/花絮/样片时，一律标记 <code>parseStatus: "needs_review"</code>（带明确起止年份区间的电影合集规则见 <a href="./RSS电影合集支持.html">RSS电影合集支持.html</a>）。</li>
             </ul>
           </li>
           <li><strong>本地快速识别（<code>identifyKnownTitle</code>）</strong>：对库中已有电影记录（<code>rss_media.type = 'movie'</code>），采用剥离任意首部可选方括号前缀后的发布主体匹配——仅当首部前缀不含剧集/综艺/音乐等冲突语义、标题不含任何季/集/期/全集标记、片名 + 4 位年份唯一命中库内已知电影且技术规格均可由字典唯一确定时，直接本地识别为电影，跨平台（如 HDSky 与 HHClub 同时发布同部电影多版本）也能命中本地识别并避免重复调用 AI。</li>

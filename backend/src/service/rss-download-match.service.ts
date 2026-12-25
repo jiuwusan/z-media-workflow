@@ -10,7 +10,7 @@ import { rssDownloadConfigName } from '../model/rss-media.model';
 import type { TechnicalOption } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
 import { filterRssCandidate, hasRssTorrent, matchesBlockedRssMedia, parseRssDownloadPreferences, planRssDownloads, resolveRssMedia, rssDownloadFeedId, rssMediaType } from '../util/rss-download-match';
-import { parseSeasonList } from '../util/rss-media-title';
+import { isMovieCollectionYear, parseSeasonList } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { RedisService } from './redis.service';
 import { RssDownloadPreferencesService } from './rss-download-preferences.service';
@@ -174,9 +174,14 @@ export class RssDownloadMatchService {
       if (kind === 'series' && analysis.seasonNumber == null) continue;
       urls.add(article.torrentURL);
       const { name, nameZh, releaseYear, seasonNumber } = analysis;
-      // 含后续季（S02+）时屏蔽拦截忽略年份差异，需按片名加载全部年份记录供 matchesBlockedRssMedia 核对。
+      // 含后续季（S02+）时屏蔽拦截忽略年份差异，需按片名加载全部年份记录供 matchesBlockedRssMedia 核对；
+      // 电影合集（如 "2004,2017"）与缺年份历史单部电影严格隔离，无需额外加载 IsNull 记录。
       const hasLaterSeason = kind === 'series' && seasonNumber !== null && parseSeasonList(seasonNumber).some(season => season > 1);
-      const years = releaseYear === null || hasLaterSeason ? [undefined] : [releaseYear, IsNull()];
+      const years = releaseYear === null || hasLaterSeason
+        ? [undefined]
+        : isMovieCollectionYear(releaseYear)
+          ? [releaseYear]
+          : [releaseYear, IsNull()];
       for (const year of years) {
         const scope: FindOptionsWhere<RssMedia> = { type: kind, ...(year === undefined ? {} : { releaseYear: year }) };
         if (name) scopes.set(JSON.stringify([kind, year, 'en', name.toLowerCase()]), { ...scope, name });

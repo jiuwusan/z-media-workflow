@@ -16,6 +16,7 @@ import { AddWebhookSystemConfigs1797487200000 } from '../model/migrations/179748
 import { MigrateSingleAdminToSystemConfigs1797558000000 } from '../model/migrations/1797558000000_migrate_single_admin_to_system_configs';
 import { CreateJellyfinSubscriptions1797938100000 } from '../model/migrations/1797938100000_create_jellyfin_subscriptions';
 import { AddRssMovieSupport1798171406076 } from '../model/migrations/1798171406076_add_rss_movie_support';
+import { ChangeRssMediaReleaseYearToString1798181473011 } from '../model/migrations/1798181473011_change_rss_media_release_year_to_string';
 import { RssMedia } from '../model/rss-media.entity';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { SystemConfig } from '../model/system-config.entity';
@@ -41,7 +42,7 @@ export function databaseOptions(): DataSourceOptions {
       AddRssMediaStatus1797382800000, ChangeRssMediaSeasonNumberToList1797406200000,
       AddRssDownloadsTitle1797408200000, AddRssMediaMixedDir1797482400000, AddWebhookSystemConfigs1797487200000,
       MigrateSingleAdminToSystemConfigs1797558000000, CreateJellyfinSubscriptions1797938100000,
-      AddRssMovieSupport1798171406076,
+      AddRssMovieSupport1798171406076, ChangeRssMediaReleaseYearToString1798181473011,
     ],
     // MariaDB 的建表等 DDL 会隐式提交，表结构变更通过显式迁移管理。
     migrationsTransactionMode: 'none',

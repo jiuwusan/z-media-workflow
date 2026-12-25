@@ -1,7 +1,7 @@
 import type { QBittorrentQueueFile, QBittorrentQueueTorrent } from '../model/rss-download-queue.model';
 import type { RssMediaRecord } from '../model/rss-media-record.entity';
 import type { RssMedia } from '../model/rss-media.entity';
-import { normalizeEpisodes, parseSeasonList } from './rss-media-title';
+import { isMovieCollectionYear, normalizeEpisodes, normalizeReleaseYear, parseSeasonList } from './rss-media-title';
 
 const maxEpisodeDirLength = 200;
 
@@ -85,10 +85,8 @@ export function episodeSaveDirectoryName(
     : seasons.length > 1
       ? 'S' + String(seasons[0]).padStart(2, '0') + '-S' + String(seasons[seasons.length - 1]).padStart(2, '0')
       : '';
-  const yearPart = typeof media.releaseYear === 'number' && Number.isInteger(media.releaseYear)
-    && media.releaseYear >= 1900 && media.releaseYear <= 2999
-    ? String(media.releaseYear)
-    : '';
+  const normalizedYear = normalizeReleaseYear(media.releaseYear);
+  const yearPart = normalizedYear && !isMovieCollectionYear(normalizedYear) ? normalizedYear : '';
   const tailPart = [seasonPart, yearPart, 'Mixed'].filter(Boolean).join('.');
   const maxNameLength = maxEpisodeDirLength - tailPart.length - 1;
   if (maxNameLength <= 0) return null;

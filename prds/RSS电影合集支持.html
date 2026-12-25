@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RSS 电影合集支持需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --tint: #f0f9ff;
+      --subtle: #f8fafc;
+      --paper: #fff;
+      --ok-bg: #ecfdf5;
+      --ok-ink: #047857;
+      --warn-bg: #fffbeb;
+      --warn-ink: #b45309;
+      --movie-bg: #f5f3ff;
+      --movie-ink: #6d28d9;
+      --pack-bg: #fff7ed;
+      --pack-ink: #c2410c;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fb;
+      font: 15px/1.72 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    .document { max-width: 1000px; margin: 28px auto; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+    header { padding: 34px 44px 28px; background: var(--tint); border-top: 5px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .88rem; }
+    h1 { margin: .45rem 0 .5rem; font-size: clamp(1.75rem, 3.6vw, 2.3rem); line-height: 1.25; letter-spacing: -.02em; }
+    nav { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; padding: 14px 44px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    nav a { color: var(--accent-dark); text-decoration: none; font-weight: 500; }
+    nav a:hover { text-decoration: underline; }
+    main { padding: 0 44px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.28rem; margin: 0 0 .65rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
+    h3 { font-size: 1.04rem; margin: 1.25rem 0 .45rem; }
+    p, ul, ol { margin: .5rem 0 .85rem; }
+    ul, ol { padding-inline-start: 1.45rem; }
+    li + li { margin-top: .32rem; }
+    code { padding: 1px 5px; border-radius: 5px; background: var(--tint); color: var(--accent-dark); font-size: .9em; overflow-wrap: anywhere; }
+    pre { margin: .7rem 0 1rem; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); font-size: .86rem; overflow-x: auto; line-height: 1.55; }
+    pre code { padding: 0; background: transparent; color: var(--ink); }
+    .note { margin: 1rem 0; padding: .7rem .95rem; background: var(--tint); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; }
+    .table-wrap { overflow-x: auto; margin: .8rem 0 1.1rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .6rem .75rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--subtle); color: var(--muted); font-weight: 600; }
+    tbody th { font-weight: 600; }
+    .mock { margin: 1rem 0 1.25rem; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #f4f7fb; font-size: .85rem; }
+    .mock-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 14px; background: #fff; border-bottom: 1px solid var(--line); }
+    .mock-body { padding: 14px; display: grid; gap: 12px; }
+    .mock-panel { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 10px; }
+    .mock-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+    .mock-entry { padding-top: 9px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+    .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: .76rem; font-weight: 500; }
+    .pill-blue { background: var(--tint); color: var(--accent-dark); }
+    .pill-movie { background: var(--movie-bg); color: var(--movie-ink); }
+    .pill-pack { background: var(--pack-bg); color: var(--pack-ink); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .btn { display: inline-block; padding: 2px 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); font-size: .8rem; }
+    .muted { color: var(--muted); font-size: .8rem; }
+    .mock figcaption { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); background: #fff; }
+    @media (max-width: 680px) {
+      .document { margin: 0; border-radius: 0; border: 0; }
+      header, nav, main { padding-inline: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-25</p>
+      <h1>RSS 电影合集支持（起止年份区间）</h1>
+      <p>在既有「RSS 下载兼容电影」能力之上，参照剧集多季合集（<code>season_number</code> 逗号分隔）的极简模型，将 <code>rss_media.release_year</code> 升级为规范字符串：单部电影/剧集存单年份（如 <code>"2026"</code>），带明确起止年份区间的电影合集存起止两年（如 <code>"2004,2017"</code>）。沿用「1 颗合集种子 = 1 条电影媒体记录」与「默认全文件下载（不做回调文件核实）」的现有链路。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#scope">背景与范围</a>
+      <a href="#rules">核心业务规则</a>
+      <a href="#data-model">数据模型与迁移</a>
+      <a href="#api">接口变更</a>
+      <a href="#design">页面设计</a>
+      <a href="#steps">交付步骤</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="scope">
+        <h2>背景与范围</h2>
+        <p>PT 站点常见将同一系列多部电影打包为一个种子发布，典型标题样例：</p>
+        <pre><code>SAW.1-8.2004-2017.BluRay.1080p.DTS-HD.MA.7.1.x265.10bit-BeiTai</code></pre>
+        <p>在旧规则中，多部电影合集在 AI 解析阶段会被统一标记为 <code>needs_review</code>，无法自动入库；且手动导入 <code>importManual</code> 未校验 <code>parseStatus === 'parsed'</code>，可能导致未识别清楚的合集种子被误入库为单部电影。</p>
+        <p><strong>本需求范围</strong>：</p>
+        <ul>
+          <li>将 <code>rss_media.release_year</code> 由整型迁移为字符串，统一表达单年（<code>"2026"</code>）与电影合集起止年份（<code>"2004,2017"</code>）。</li>
+          <li>升级 AI 标题解析、本地快速识别、去重/屏蔽匹配、手动导入校验及 Jellyfin 电影库路径年份核对。</li>
+          <li>升级前端「下载中」「下载记录」「判定预览」与详情抽屉的年份区间展示和搜索过滤。</li>
+          <li><strong>明确不做</strong>：不在添加回调中额外核实或扫描文件列表回写年份，保持电影默认全文件下载逻辑不变；<strong>提取不到有效年份时（无论剧集、单部电影还是电影合集）均不允许入库，直接丢弃</strong>；不允许同年多部合集入库；不拆分 1 颗种子为多条媒体记录。</li>
+        </ul>
+      </section>
+
+      <section id="rules">
+        <h2>核心业务规则</h2>
+
+        <h3>1. 规范发行年份格式（<code>normalizeReleaseYear</code>）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">形态</th><th scope="col">存储值示例</th><th scope="col">适用对象</th><th scope="col">语义与校验规则</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">单段年份</th>
+                <td><code>"2026"</code></td>
+                <td>单部电影、剧集</td>
+                <td>4 位合法年份（<code>1800</code>–<code>2199</code>），明确表示<strong>非电影合集</strong>。</td>
+              </tr>
+              <tr>
+                <th scope="row">起止两段年份</th>
+                <td><code>"2004,2017"</code></td>
+                <td>仅限电影合集（<code>mediaType = 'movie'</code>）</td>
+                <td>半角逗号分隔的 2 个 4 位年份，且必须严格满足 <code>起始年 &lt; 结束年</code>（如 <code>2004 &lt; 2017</code>）。</td>
+              </tr>
+              <tr>
+                <th scope="row">空值（仅历史兼容）</th>
+                <td><code>null</code></td>
+                <td>仅保留历史存量记录兼容</td>
+                <td><strong>所有新识别的剧集、单部电影与电影合集提取不到有效年份时均不允许入库</strong>，一律标为 <code>needs_review</code> 丢弃。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2. 严格丢弃边界（不允许入库）</h3>
+        <ul>
+          <li><strong>提取不到有效年份（剧集与电影统一适用）</strong>：无论是剧集（含多季合集）、单部电影还是电影合集（如 <code>[电影]指环王三部曲 1080p BluRay x265</code>、无年份剧集分集/全集），只要标题提取不到有效发行年份（剧集/单部电影缺少 4 位年份，或电影合集缺少起止年份区间），AI 均须输出 <code>parseStatus: "needs_review"</code> 且过滤层与手动导入层双重兜底拦截，<strong>均不允许自动入库，也不允许手动导入入库（丢弃）</strong>。</li>
+          <li><strong>同年多部电影合集</strong>（如两部电影起止年份同为 2024）：属极端少数，AI 输出 <code>parseStatus: "needs_review"</code>，校验层同时拒绝 <code>start === end</code> 的两段年份，<strong>不允许入库</strong>。</li>
+          <li><strong>剧集多段年份</strong>：剧集仅允许单段年份（<code>"YYYY"</code>），若 AI 对 <code>series</code> 返回逗号年份区间视为非法响应。</li>
+        </ul>
+
+        <h3>3. 标题识别（AI 提示词 + 本地快速识别）</h3>
+        <ul>
+          <li><strong>AI 提示词（<code>rss-media-prompt.ts</code>）</strong>：
+            <ul>
+              <li>明确区分单部电影与带明确起止年份区间（如 <code>2004-2017</code>、<code>1997~2003</code>）的电影合集；仅基于标题证据提取起止两年，输出 <code>mediaType: "movie"</code>、<code>releaseYear: "2004,2017"</code>、<code>seasonNumber: null</code>、<code>episodes: ""</code>、<code>isSeasonPackCandidate: false</code>、<code>parseStatus: "parsed"</code>。</li>
+              <li><strong>强制年份要求</strong>：剧集（单季/多季）和单部电影必须提取到明确 4 位单年份（<code>"YYYY"</code>），电影合集必须提取到明确起止年份（<code>"YYYY,YYYY"</code>）；提取不到年份时必须输出 <code>releaseYear: null</code>、<code>parseStatus: "needs_review"</code> 并填写原因。禁止 AI 凭常识补全或编造年份。</li>
+              <li>无年份标题、同年多部电影合集、混合剧集与电影的合集或非目标媒体，一律标记 <code>parseStatus: "needs_review"</code>。</li>
+            </ul>
+          </li>
+          <li><strong>AI 响应校验（<code>RssMediaDeepSeekService</code>）</strong>：兼容 AI 返回数字（如 <code>2026</code>）、单年字符串（<code>"2026"</code>）或区间字符串（<code>"2004,2017"</code> / <code>"2004-2017"</code>），统一经 <code>normalizeReleaseYear</code> 规范为 <code>"YYYY"</code> 或 <code>"YYYY,YYYY"</code>（要求 <code>start &lt; end</code>）；当 <code>parseStatus === 'parsed'</code> 时必须同时满足 <code>releaseYear !== null</code>（且剧集不得含逗号）。</li>
+          <li><strong>本地快速识别（<code>readRssTitleIdentity</code> / <code>identifyKnownTitle</code>）</strong>：
+            <ul>
+              <li>剧集与单部电影：沿用单一年份提取，结果转为字符串 <code>"YYYY"</code>。</li>
+              <li>电影合集：当无季/集/期号且前缀不含非电影类别，发布段存在明确的跨年年份区间（如 <code>2004-2017</code>，提取到恰好 2 个不同年份且升序 <code>start &lt; end</code>）时，识别为 <code>mediaType: 'movie'</code>、<code>releaseYear: "2004,2017"</code>，可直接匹配库中已有同区间电影合集记录，避免重复调用 AI。</li>
+            </ul>
+          </li>
+        </ul>
+
+        <h3>4. 去重、屏蔽、下载与手动导入</h3>
+        <ul>
+          <li><strong>单部与合集严格隔离</strong>：
+            <ul>
+              <li>判断辅助函数 <code>isMovieCollectionYear(releaseYear)</code>：包含逗号（即 <code>"YYYY,YYYY"</code>）视为电影合集，否则为非合集（单部电影）。</li>
+              <li>在 <code>resolveRssMedia</code> 与 <code>matchesBlockedRssMedia</code> 中，电影记录仅在「同为合集」或「同为单部」时参与匹配：<strong>电影合集（<code>"2004,2017"</code>）绝不与单部电影（<code>"2004"</code> 或 <code>null</code>）合并、去重或互相误屏蔽</strong>。</li>
+              <li>同系列同起止年份的电影合集（如 <code>SAW 2004,2017</code> 出现多个分辨率/压制组版本），沿用同批技术参数优先级择优与跨批去重规则。</li>
+            </ul>
+          </li>
+          <li><strong>下载队列与回调保持现有逻辑不变</strong>：电影（含合集）添加至 qBittorrent <code>movieCategory</code> 后，继续默认全文件下载、不调用 <code>filePrio</code>、不因添加回调额外核实文件列表或回写年份；独立顶层目录且有中文名时沿用中文前缀规范。</li>
+          <li><strong>过滤与手动导入双重兜底</strong>：<code>filterRssCandidate</code> 与 <code>importManual</code> 均强制校验 <code>analysis.parseStatus === 'parsed' &amp;&amp; Boolean(analysis.releaseYear)</code>。缺少年份的剧集、单部电影、电影合集、同年多部合集及其他 <code>needs_review</code> 种子，自动扫描返回 <code>needs_review</code> 丢弃，手动导入拒绝入库并进入待人工核对列表，不再误登记。</li>
+        </ul>
+
+        <h3>5. 到期清理、一键屏蔽与 Jellyfin 电影库联动删除</h3>
+        <ul>
+          <li>电影合集入库即 <code>is_ended = true</code>、<code>ended_at = created_at</code>，沿用统一的完结保留天数、永久保留与一键屏蔽机制。</li>
+          <li><strong>Jellyfin 路径年份核对（<code>pathMatchesMediaYear</code>）</strong>：
+            <ul>
+              <li>单年（如 <code>"2004"</code>）：核对相对路径包含带数字边界的 <code>2004</code>。</li>
+              <li>合集起止年（如 <code>"2004,2017"</code>）：核对相对路径<strong>同时包含</strong>带数字边界的起始年与结束年（例如 <code>SAW.1-8.2004-2017.../Saw.IV.2007....mkv</code> 与 <code>.../Jigsaw.2017....mkv</code> 的相对路径均含合集目录名 <code>2004-2017</code>），从而精确联动删除合集目录下的全部 Jellyfin 电影条目，且不会误删独立单部电影目录（如 <code>Saw.2004/</code>）。</li>
+            </ul>
+          </li>
+        </ul>
+      </section>
+
+      <section id="data-model">
+        <h2>数据模型与迁移</h2>
+        <p>保持 <code>synchronize: false</code>，新增 1 个显式 TypeORM 迁移（<code>13位毫秒时间戳_change_rss_media_release_year_to_string.ts</code>）：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">表名</th><th scope="col">变更内容</th><th scope="col">迁移与回退说明</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>rss_media</code></th>
+                <td>将 <code>release_year</code> 列由 <code>SMALLINT UNSIGNED NULL</code> 修改为 <code>VARCHAR(16) NULL</code>。</td>
+                <td>
+                  1. <code>up</code>：既有整型年份自动转换为等值字符串（如 <code>2026</code> → <code>'2026'</code>），<code>NULL</code> 保持 <code>NULL</code>；现有 5 个含 <code>release_year</code> 的联合索引保持不变（InnoDB 键长远低于 3072 字节上限）。<br>
+                  2. <code>down</code>：回退前需确保无含逗号的合集记录（或隔离库空/单年数据验证回退），恢复为 <code>SMALLINT UNSIGNED NULL</code>。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">其他实体字段、<code>rss_downloads</code> 表及 <code>system_configs</code> 无需新增列或配置项。</p>
+      </section>
+
+      <section id="api">
+        <h2>接口变更</h2>
+        <p>沿用既有 <code>/api/rss/download/*</code> 路由和响应结构，仅将 <code>releaseYear</code> 的数据类型由 <code>number | null</code> 统一调整为 <code>string | null</code>：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">接口</th><th scope="col">字段变更</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>GET /api/rss/download/media</code></th><td>每项 <code>releaseYear</code> 返回 <code>"2026"</code>、<code>"2004,2017"</code> 或 <code>null</code>。</td></tr>
+              <tr><th scope="row"><code>GET /api/rss/download/active</code></th><td>每项 <code>releaseYear</code> 返回 <code>string | null</code>。</td></tr>
+              <tr><th scope="row"><code>POST /api/rss/download/preview</code></th><td>每项 <code>analysis.releaseYear</code> 返回 <code>string | null</code>。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计</h2>
+        <p>保持「RSS 下载」<code>/admin/rss-download</code> 既有页面布局与五个页签不变，仅优化电影合集年份的展示与搜索体验：</p>
+        <ul>
+          <li><strong>年份格式化规则（<code>formatReleaseYear</code>）</strong>：单年 <code>"2026"</code> 显示为 <code>2026</code>；合集 <code>"2004,2017"</code> 显示为 <code>2004–2017</code>；<code>null</code> 显示为 <code>-</code>。</li>
+          <li><strong>下载记录表格</strong>：「年份」列宽由 <code>64px</code> 调整为 <code>96px</code>，保证 <code>2004–2017</code> 单行完整展示不换行；电影合集行在 <code>电影</code> 标签后附轻量橙色 <code>合集</code> 标签，与单部电影直观区分。</li>
+          <li><strong>下载中页签与详情抽屉</strong>：电影合集在主标题副文本和抽屉标题中展示 <code>2004–2017</code> 与 <code>电影</code> / <code>合集</code> 标签，下载记录卡片继续展示「默认全文件下载」。</li>
+          <li><strong>搜索匹配</strong>：下载记录搜索框支持输入单年份（如 <code>2004</code>、<code>2008</code>、<code>2017</code>，区间内任意年份均可命中 <code>2004,2017</code>）或区间文本（如 <code>2004-2017</code> / <code>2004–2017</code>）检索电影合集。</li>
+        </ul>
+
+        <h3>页面原型示意</h3>
+        <figure class="mock">
+          <div class="mock-top"><strong>下载记录 &amp; 下载中页签 · 电影合集展示</strong><span class="muted">单部与合集通过年份格式与标签清晰区分</span></div>
+          <div class="mock-body">
+            <div class="mock-panel">
+              <div class="mock-row">
+                <div><span class="btn">搜索片名、年份或季号</span> <span class="pill pill-blue">全部</span> <span class="btn">剧集</span> <span class="btn">电影</span></div>
+                <div><span class="btn">待导入任务</span> <span class="btn">刷新</span></div>
+              </div>
+              <div class="mock-entry">
+                <div>
+                  <strong>电锯惊魂</strong> <span class="pill pill-movie">电影</span> <span class="pill pill-pack">合集</span><br>
+                  <span class="muted">SAW</span>
+                </div>
+                <div><code>2004–2017</code> · 季号 <code>-</code> · <span class="pill pill-warn">待删除 · 2027-02-23</span> · <span class="btn">下载记录</span> <span class="btn">永久保留</span> <span class="btn">屏蔽</span></div>
+              </div>
+              <div class="mock-entry">
+                <div>
+                  <strong>不完整的我们</strong> <span class="pill pill-movie">电影</span><br>
+                  <span class="muted">Adhure Hum Adhure Tum</span>
+                </div>
+                <div><code>2026</code> · 季号 <code>-</code> · <span class="pill pill-warn">待删除 · 2027-02-23</span> · <span class="btn">下载记录</span> <span class="btn">永久保留</span> <span class="btn">屏蔽</span></div>
+              </div>
+            </div>
+
+            <div class="mock-panel">
+              <div class="mock-row"><strong>下载中（含电影合集任务）</strong><span class="muted">默认全文件下载，不做回调文件核实</span></div>
+              <div class="mock-entry">
+                <div>
+                  <strong>电锯惊魂</strong> <span class="muted">2004–2017</span> <span class="pill pill-movie">电影</span> <span class="pill pill-pack">合集</span><br>
+                  <span class="muted">SAW.1-8.2004-2017.BluRay.1080p.DTS-HD.MA.7.1.x265.10bit-BeiTai · 默认订阅</span>
+                </div>
+                <div><span class="pill pill-blue">下载中</span> 35% · 25.47 / 72.78 GB · 24.8 MB/s · <span class="btn">查看文件</span> <span class="btn">查看剧季</span></div>
+              </div>
+            </div>
+          </div>
+          <figcaption>单部电影展示单年份 <code>2026</code>，电影合集展示 <code>2004–2017</code> 与 <code>合集</code> 标签；搜索 <code>2008</code> 或 <code>2004-2017</code> 均可命中该合集。</figcaption>
+        </figure>
+      </section>
+
+      <section id="steps">
+        <h2>交付步骤</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">步骤</th><th scope="col">交付内容</th><th scope="col">验收条件与确认节点</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">步骤 1<br>迁移、模型、标题解析与后端全链路</th>
+                <td>
+                  1. 新增显式迁移将 <code>rss_media.release_year</code> 改为 <code>VARCHAR(16) NULL</code>，更新实体与模型类型为 <code>string | null</code>。<br>
+                  2. 新增 <code>normalizeReleaseYear</code> / <code>isMovieCollectionYear</code> 工具，升级 AI 提示词、<code>RssMediaDeepSeekService</code> 校验与本地快速识别 <code>readRssTitleIdentity</code> / <code>identifyKnownTitle</code>。<br>
+                  3. 更新 <code>resolveRssMedia</code>、<code>matchesBlockedRssMedia</code>、<code>RssDownloadMatchService</code>、<code>episodeSaveDirectoryName</code> 与 <code>importManual</code>（补齐 <code>parseStatus === 'parsed'</code> 校验）；保持电影默认全文件下载逻辑不变。<br>
+                  4. 升级 <code>pathMatchesMediaYear</code> 与 <code>RssMediaRetentionService</code> 支持起止年份区间核对 Jellyfin 电影合集路径。
+                </td>
+                <td>在隔离数据库验证迁移 <code>up</code> / <code>down</code> 可逆；补齐并运行全量后端单元测试与构建通过，确认后进入步骤 2。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 2<br>前端展示、搜索适配与全量验收</th>
+                <td>
+                  1. 前端 API 类型与页面组件将 <code>releaseYear</code> 适配为 <code>string | null</code>，新增年份格式化展示（<code>2004–2017</code>）与电影合集标签。<br>
+                  2. 调整表格「年份」列宽并支持按区间内单年或区间文本检索电影合集。<br>
+                  3. 执行 <code>pnpm lint</code>、<code>pnpm build</code>、全量后端单测及外部 Chrome 浏览器页面验收。
+                </td>
+                <td>对照验收标准逐项核对通过，交付改动说明、验证结果与本地预览地址。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">请确认本需求文档与两步交付计划；确认后将先执行步骤 1，并在开发库/隔离库完成验证后向你汇报。</p>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">迁移与历史兼容</th><td>隔离库验证 <code>release_year</code> 从 <code>SMALLINT UNSIGNED NULL</code> 升级为 <code>VARCHAR(16) NULL</code> 及回退可逆；已有剧集和单部电影年份平滑转为 <code>"YYYY"</code>，原有排序、分集混合目录与替换保护无回归。</td></tr>
+              <tr><th scope="row">合法电影合集识别</th><td><code>SAW.1-8.2004-2017.BluRay.1080p.DTS-HD.MA.7.1.x265.10bit-BeiTai</code> 解析为 <code>mediaType: 'movie'</code>、<code>releaseYear: '2004,2017'</code>、<code>seasonNumber: null</code>、<code>episodes: ''</code>、<code>parseStatus: 'parsed'</code>；再次遇到已入库同合集的其他版本可命中本地快速识别。</td></tr>
+              <tr><th scope="row">缺年份与非法合集丢弃</th><td>提取不到年份的剧集（单季/多季）、单部电影、无年份区间的电影合集（如 <code>指环王三部曲 1080p</code>）以及同年多部合集（起止同年）均返回 <code>parseStatus: 'needs_review'</code>；自动扫描直接丢弃不入库，手动导入 <code>importManual</code> 同样拒绝入库并进入待人工核对列表。</td></tr>
+              <tr><th scope="row">单部与合集隔离及去重</th><td>电影合集（<code>"2004,2017"</code>）与单部电影（<code>"2004"</code> 或 <code>null</code>）互不合并、互不去重、互不误屏蔽；同系列同年份区间合集多版本按优先级择优并跨批去重。</td></tr>
+              <tr><th scope="row">默认全下载保持不变</th><td>电影合集添加至 qBittorrent 后沿用默认全文件下载逻辑，不调用 <code>filePrio</code>，不在添加回调阶段扫描文件列表改写年份。</td></tr>
+              <tr><th scope="row">Jellyfin 合集联动清理</th><td>到期清理或一键屏蔽电影合集时，<code>pathMatchesMediaYear</code> 要求相对路径同时包含起止年份，精准匹配并删除合集目录下全部电影条目，不误删独立单部电影。</td></tr>
+              <tr><th scope="row">前端展示与搜索</th><td>「下载记录」「下载中」「判定预览」与详情抽屉将 <code>"2004,2017"</code> 展示为 <code>2004–2017</code> 并附 <code>合集</code> 标签；搜索 <code>2004</code>、<code>2008</code>、<code>2017</code> 或 <code>2004-2017</code> 均可命中对应电影合集。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

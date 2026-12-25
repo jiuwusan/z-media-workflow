@@ -7,8 +7,10 @@ import {
   downloadEpisodes,
   formatByteSize,
   formatEta,
+  formatReleaseYear,
   formatSeasons,
   formatTransferSpeed,
+  isMovieCollectionYear,
   mediaTitleParts,
 } from './rss-download-api';
 import type { ActiveDownloadItem, ActiveDownloadsResponse } from './rss-download-api';
@@ -91,7 +93,10 @@ function describeActiveState(item: ActiveDownloadItem): ActiveStateBadge {
 
 /** 组合任务主标题中的媒体年份（电影）或季集标识（剧集）。 */
 function taskMetaLabel(item: ActiveDownloadItem): string {
-  if (item.type === 'movie') return item.releaseYear !== null ? String(item.releaseYear) : '';
+  if (item.type === 'movie') {
+    const year = formatReleaseYear(item.releaseYear);
+    return year === '-' ? '' : year;
+  }
   if (item.episodes) return downloadEpisodes(item.seasonNumber, item.episodes, item.type === 'season');
   const season = formatSeasons(item.seasonNumber);
   if (season === '-') return item.type === 'season' ? '全集' : '集号待确认';
@@ -198,8 +203,9 @@ export function RssActiveDownloads({
                 const mediaLabel = primary ?? item.rssName ?? '未命名媒体';
                 const sourceLabel = item.source === 'manual' ? '手动添加' : (item.rssName ?? 'RSS 订阅');
                 const metaLabel = taskMetaLabel(item);
+                const isCollection = item.type === 'movie' && isMovieCollectionYear(item.releaseYear);
                 const typeTag = item.type === 'movie'
-                  ? <Tag color="purple">电影</Tag>
+                  ? <><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</>
                   : item.type === 'season'
                     ? <Tag color="processing">全集</Tag>
                     : <Tag>分集</Tag>;

@@ -14,7 +14,7 @@ const option = (category, value, priority = 100) => ({ category, value, priority
 const options = [option('resolution', '1080p', 5), option('resolution', '2160p', 10),
   option('videoCodec', 'hevc'), option('blockedWord', 'sample')];
 const analysis = {
-  name: 'North Shore', nameZh: null, seasonNumber: '02', releaseYear: 2026, episodes: '04,05,06',
+  name: 'North Shore', nameZh: null, seasonNumber: '02', releaseYear: '2026', episodes: '04,05,06',
   parseStatus: 'parsed', parseError: null, resolution: '1080p', videoCodec: 'H265', audioCodec: 'AAC',
   releaseGroup: null, dynamicRanges: [], isSeasonPackCandidate: false,
 };
@@ -118,7 +118,7 @@ function matchHarness(delivery = { deliver: async () => new Set() }) {
   const media = { findBy: async scopes => mediaRows.filter(row => scopes.some(scope =>
     (scope.seasonNumber === undefined || row.seasonNumber === scope.seasonNumber)
       && (scope.name ? row.name?.toLowerCase() === scope.name.toLowerCase() : row.nameZh === scope.nameZh)
-      && (scope.releaseYear === undefined || (typeof scope.releaseYear === 'number'
+      && (scope.releaseYear === undefined || (typeof scope.releaseYear === 'string'
         ? row.releaseYear === scope.releaseYear : row.releaseYear === null)))),
     insert: async entries => { mediaRows.push(...entries); },
     update: async ({id},changes) => { Object.assign(mediaRows.find(row=>row.id===id),changes); },
@@ -222,8 +222,8 @@ test('queue delivery runs after commit and a lost response retains the affected 
 test('preview reads episode records only for matched media and checks candidate URLs separately', async () => {
   const h = matchHarness();
   h.mediaRows.push(
-    {id:'relevant',name:'North Shore',nameZh:null,seasonNumber:2,releaseYear:2026,isEnded:false},
-    {id:'unrelated',name:'North Shore',nameZh:null,seasonNumber:3,releaseYear:2026,isEnded:false},
+    {id:'relevant',name:'North Shore',nameZh:null,seasonNumber:'02',releaseYear:'2026',isEnded:false},
+    {id:'unrelated',name:'North Shore',nameZh:null,seasonNumber:'03',releaseYear:'2026',isEnded:false},
   );
   h.rows.push(
     {id:'matched-record',mediaId:'relevant',type:'episode',episodes:'05,06',torrentURL:'https://example.invalid/old'},
@@ -347,43 +347,44 @@ test('retention and extra-video filter settings validate bounds and default clea
 test('blocked media prevents re-ingestion by matching either English or Chinese name with season and compatible year (later seasons ignore year)', () => {
   const settings = parseRssDownloadPreferences(preferences).settings;
   const blockedS1 = {
-    id: 'blocked-s1', name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01',
+    id: 'blocked-s1', name: 'North Shore', nameZh: '北海岸', releaseYear: '2026', seasonNumber: '01',
     isEnded: false, createdAt: null, endedAt: null, status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null,
   };
   const blockedS2 = {
-    id: 'blocked-s2', name: 'Good Partner', nameZh: '好搭档2', releaseYear: 2026, seasonNumber: '02',
+    id: 'blocked-s2', name: 'Good Partner', nameZh: '好搭档2', releaseYear: '2026', seasonNumber: '02',
     isEnded: false, createdAt: null, endedAt: null, status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null,
   };
   // S01 仍严格核对双方非空年份
-  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'north shore', nameZh: '另一译名', releaseYear: 2026, seasonNumber: '01' }), true);
-  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'Other Name', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'north shore', nameZh: '另一译名', releaseYear: '2026', seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'Other Name', nameZh: '北海岸', releaseYear: '2026', seasonNumber: '01' }), true);
   assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: null, releaseYear: null, seasonNumber: '01' }), true);
-  assert.equal(matchesBlockedRssMedia({ ...blockedS1, releaseYear: null }, { name: 'North Shore', nameZh: null, releaseYear: 2026, seasonNumber: '01' }), true);
-  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: '北海岸', releaseYear: 2025, seasonNumber: '01' }), false);
-  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '02' }), false);
-  assert.equal(matchesBlockedRssMedia({ ...blockedS1, status: 'active' }, { name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01' }), false);
-  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2026, seasonNumber: '01' }), true);
-  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2025, seasonNumber: '01' }), false);
-  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2025, seasonNumber: '01,02' }), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, releaseYear: null }, { name: 'North Shore', nameZh: null, releaseYear: '2026', seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: '北海岸', releaseYear: '2025', seasonNumber: '01' }), false);
+  assert.equal(matchesBlockedRssMedia(blockedS1, { name: 'North Shore', nameZh: '北海岸', releaseYear: '2026', seasonNumber: '02' }), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, status: 'active' }, { name: 'North Shore', nameZh: '北海岸', releaseYear: '2026', seasonNumber: '01' }), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: '2026', seasonNumber: '01' }), true);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: '2025', seasonNumber: '01' }), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: '2025', seasonNumber: '01,02' }), false);
 
   // 重叠季号全部 > 01 时忽略年份差异（如屏蔽 好搭档2 2026 S02 后同步拦截 Good Partner 2024 S02）
-  assert.equal(matchesBlockedRssMedia(blockedS2, { name: 'Good Partner', nameZh: '好搭档', releaseYear: 2024, seasonNumber: '02' }), true);
-  assert.equal(matchesBlockedRssMedia(blockedS2, { name: 'Good Partner', nameZh: '好搭档', releaseYear: 2024, seasonNumber: '01,02' }), true);
-  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: 2024, seasonNumber: '02' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS2, { name: 'Good Partner', nameZh: '好搭档', releaseYear: '2024', seasonNumber: '02' }), true);
+  assert.equal(matchesBlockedRssMedia(blockedS2, { name: 'Good Partner', nameZh: '好搭档', releaseYear: '2024', seasonNumber: '01,02' }), true);
+  assert.equal(matchesBlockedRssMedia({ ...blockedS1, seasonNumber: '01,02' }, { name: 'North Shore', nameZh: null, releaseYear: '2024', seasonNumber: '02' }), true);
 
-  const altZh = filterRssCandidate(entry('ALT', 'a', { name: 'north shore', nameZh: '北岸风云', releaseYear: 2026, seasonNumber: '01' }), options, settings, categories);
+  const altZh = filterRssCandidate(entry('ALT', 'a', { name: 'north shore', nameZh: '北岸风云', releaseYear: '2026', seasonNumber: '01' }), options, settings, categories);
   const noYear = filterRssCandidate(entry('NOYR', 'a', { name: null, nameZh: '北海岸', releaseYear: null, seasonNumber: '01' }), options, settings, categories);
-  const diffYearS1 = filterRssCandidate(entry('DIFF-S1', 'a', { name: 'North Shore', nameZh: '北海岸', releaseYear: 2024, seasonNumber: '01' }), options, settings, categories);
-  const diffYearS2 = filterRssCandidate(entry('DIFF-S2', 'a', { name: 'Good Partner', nameZh: '好搭档', releaseYear: 2024, seasonNumber: '02' }), options, settings, categories);
+  assert.equal(noYear.status, 'needs_review');
+  const diffYearS1 = filterRssCandidate(entry('DIFF-S1', 'a', { name: 'North Shore', nameZh: '北海岸', releaseYear: '2024', seasonNumber: '01' }), options, settings, categories);
+  const diffYearS2 = filterRssCandidate(entry('DIFF-S2', 'a', { name: 'Good Partner', nameZh: '好搭档', releaseYear: '2024', seasonNumber: '02' }), options, settings, categories);
   const plan = planRssDownloads([altZh, noYear, diffYearS1, diffYearS2], [blockedS1, blockedS2], []);
   assert.deepEqual(plan.decisions.map(item => [item.article.id, item.status, item.reason]), [
     ['ALT', 'blocked', '媒体已屏蔽，禁止再入库'],
-    ['NOYR', 'blocked', '媒体已屏蔽，禁止再入库'],
+    ['NOYR', 'needs_review', '标题缺少明确的发行年份'],
     ['DIFF-S1', 'matched', plan.decisions[2].reason],
     ['DIFF-S2', 'blocked', '媒体已屏蔽，禁止再入库'],
   ]);
   assert.equal(plan.pending.length, 1);
-  assert.equal(plan.pendingMedia[0].releaseYear, 2024);
+  assert.equal(plan.pendingMedia[0].releaseYear, '2024');
   assert.equal(plan.pendingMedia[0].seasonNumber, '01');
   assert.equal(plan.pendingMedia[0].status, 'active');
 });
@@ -392,7 +393,7 @@ test('match service loads cross-year blocked records when scanning later-season 
   const h = matchHarness();
   // 默认 analysis 为 North Shore S02 2026；库中存在不同年份（2024）的同剧 S02 已屏蔽记录
   h.mediaRows.push({
-    id: 'blocked-cross-year', name: 'North Shore', nameZh: '北海岸', releaseYear: 2024, seasonNumber: '02',
+    id: 'blocked-cross-year', name: 'North Shore', nameZh: '北海岸', releaseYear: '2024', seasonNumber: '02',
     isEnded: false, status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null,
   });
   const preview = await h.service.preview();
@@ -407,7 +408,7 @@ test('match service loads cross-year blocked records when scanning later-season 
 test('multi-season pack plans as ended season record and defers overlapping single-season episodes', () => {
   const settings = parseRssDownloadPreferences(preferences).settings;
   const multi = filterRssCandidate(entry('MULTI', 'a', {
-    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '01,02', episodes: '', isSeasonPackCandidate: true,
+    name: null, nameZh: '贵妃生存法则', releaseYear: '2023', seasonNumber: '01,02', episodes: '', isSeasonPackCandidate: true,
   }), options, settings, categories);
   const first = planRssDownloads([multi], [], []);
   assert.equal(first.pending.length, 1);
@@ -416,13 +417,13 @@ test('multi-season pack plans as ended season record and defers overlapping sing
   assert.equal(first.pendingMedia[0].isEnded, true);
 
   const s1Ep = filterRssCandidate(entry('S1E01', 'a', {
-    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '01', episodes: '01', isSeasonPackCandidate: false,
+    name: null, nameZh: '贵妃生存法则', releaseYear: '2023', seasonNumber: '01', episodes: '01', isSeasonPackCandidate: false,
   }), options, settings, categories);
   const s2Pack = filterRssCandidate(entry('S2ALL', 'b', {
-    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '02', episodes: '', isSeasonPackCandidate: true,
+    name: null, nameZh: '贵妃生存法则', releaseYear: '2023', seasonNumber: '02', episodes: '', isSeasonPackCandidate: true,
   }), options, settings, categories);
   const s3Ep = filterRssCandidate(entry('S3E01', 'a', {
-    name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: '03', episodes: '01', isSeasonPackCandidate: false,
+    name: null, nameZh: '贵妃生存法则', releaseYear: '2023', seasonNumber: '03', episodes: '01', isSeasonPackCandidate: false,
   }), options, settings, categories);
   const second = planRssDownloads([s1Ep, s2Pack, s3Ep], first.pendingMedia, first.pending);
   assert.deepEqual(second.decisions.map(item => [item.article.id, item.status]), [
@@ -441,7 +442,7 @@ test('movies use movieCategory safety switch, pick highest-priority version per 
   assert.equal(movieSettings.movieCategory, 'movies');
 
   const movieAnalysis = {
-    mediaType: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: null, releaseYear: 2026,
+    mediaType: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: null, releaseYear: '2026',
     episodes: '', resolution: '1080p', videoCodec: 'H265', audioCodec: 'AAC',
     releaseGroup: 'HDSWEB', dynamicRanges: [], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
   };
@@ -451,6 +452,10 @@ test('movies use movieCategory safety switch, pick highest-priority version per 
   const mNoCat = filterRssCandidate(entry('M-1080', 'a', movieAnalysis), options, noMovieSettings, allCategories);
   assert.equal(mNoCat.status, 'category_unavailable');
   assert.equal(mNoCat.reason, '电影分类不可用');
+
+  // 电影提取不到年份时丢弃（needs_review），不入队。
+  const mNoYear = filterRssCandidate(entry('M-NOYEAR', 'a', { ...movieAnalysis, releaseYear: null }), options, movieSettings, allCategories);
+  assert.equal(mNoYear.status, 'needs_review');
 
   // 同批出现同电影 2160p（优先级 10）与 1080p（优先级 5），择优只入队 1080p，另一条标为 duplicate。
   const m1080 = filterRssCandidate(entry('M-1080', 'a', { ...movieAnalysis, resolution: '1080p' }), options, movieSettings, allCategories);
@@ -464,6 +469,7 @@ test('movies use movieCategory safety switch, pick highest-priority version per 
   assert.equal(first.pending[0].episodes, '');
   assert.equal(first.pendingMedia.length, 1);
   assert.equal(first.pendingMedia[0].type, 'movie');
+  assert.equal(first.pendingMedia[0].releaseYear, '2026');
   assert.equal(first.pendingMedia[0].seasonNumber, '');
   assert.equal(first.pendingMedia[0].isEnded, true);
   assert.deepEqual(first.decisions.map(item => [item.article.id, item.status]), [
@@ -474,7 +480,7 @@ test('movies use movieCategory safety switch, pick highest-priority version per 
   // 跨批再出现同片名其他版本不洗版；但同名剧集仍可独立入库，互不干扰。
   const mLater = filterRssCandidate(entry('M-LATER', 'b', { ...movieAnalysis, resolution: '2160p' }), options, movieSettings, allCategories);
   const sameNameSeries = filterRssCandidate(entry('S-EP1', 'a', {
-    mediaType: 'series', name: null, nameZh: '幕后之眼', seasonNumber: '01', releaseYear: 2026, episodes: '01',
+    mediaType: 'series', name: null, nameZh: '幕后之眼', seasonNumber: '01', releaseYear: '2026', episodes: '01',
   }), options, movieSettings, allCategories);
   const second = planRssDownloads([mLater, sameNameSeries], first.pendingMedia, first.pending);
   assert.deepEqual(second.decisions.map(item => [item.article.id, item.status]), [
@@ -484,14 +490,56 @@ test('movies use movieCategory safety switch, pick highest-priority version per 
   assert.equal(second.pending.length, 1);
   assert.equal(second.pending[0].type, 'episode');
 
-  // 屏蔽电影仅阻断同片名电影，不阻断同名剧集，且严格核对双方非空年份。
+  // 屏蔽电影仅阻断同片名电影，不阻断同名剧集，且严格隔离单部与合集。
   const blockedMovie = {
     id: 'blocked-movie', type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟',
-    releaseYear: 2026, seasonNumber: '', isEnded: true, createdAt: null, endedAt: null,
+    releaseYear: '2026', seasonNumber: '', isEnded: true, createdAt: null, endedAt: null,
     status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null, mixedDir: null,
   };
-  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: 'without remorse', nameZh: null, releaseYear: 2026, seasonNumber: null }), true);
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: 'without remorse', nameZh: null, releaseYear: '2026', seasonNumber: null }), true);
   assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: null, nameZh: '无名火之歃血同盟', releaseYear: null, seasonNumber: null }), true);
-  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: 'Without Remorse', nameZh: null, releaseYear: 2021, seasonNumber: null }), false);
-  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'series', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026, seasonNumber: '01' }), false);
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: 'Without Remorse', nameZh: null, releaseYear: '2021', seasonNumber: null }), false);
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: 'Without Remorse', nameZh: null, releaseYear: '2021,2026', seasonNumber: null }), false);
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'series', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: '2026', seasonNumber: '01' }), false);
+
+  // 跨年电影合集（如 SAW 2004,2017）独立成条，不与单部 Saw 2004 合并/去重/误屏蔽，但同区间合集正常去重。
+  const sawSingle = {
+    id: 'saw-single', type: 'movie', name: 'SAW', nameZh: '电锯惊魂', releaseYear: '2004',
+    seasonNumber: '', isEnded: true, createdAt: null, endedAt: null, status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null, mixedDir: null,
+  };
+  const sawLegacyNull = {
+    id: 'saw-legacy-null', type: 'movie', name: 'SAW', nameZh: null, releaseYear: null,
+    seasonNumber: '', isEnded: true, createdAt: null, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null,
+  };
+  const sawPack1080 = filterRssCandidate(entry('SAW-1080', 'a', {
+    mediaType: 'movie', name: 'SAW', nameZh: null, seasonNumber: null, releaseYear: '2004,2017',
+    episodes: '', resolution: '1080p', videoCodec: 'H265', audioCodec: 'DTS-HD MA', releaseGroup: 'BeiTai',
+  }), options, movieSettings, allCategories);
+  const sawPack2160 = filterRssCandidate(entry('SAW-2160', 'b', {
+    mediaType: 'movie', name: 'SAW', nameZh: null, seasonNumber: null, releaseYear: '2004,2017',
+    episodes: '', resolution: '2160p', videoCodec: 'H265', audioCodec: 'DTS-HD MA', releaseGroup: 'BeiTai',
+  }), options, movieSettings, allCategories);
+  assert.equal(sawPack1080.status, 'matched');
+  const packPlan = planRssDownloads([sawPack2160, sawPack1080], [sawSingle, sawLegacyNull], []);
+  assert.equal(packPlan.pending.length, 1);
+  assert.equal(packPlan.pending[0].title, 'SAW-1080');
+  assert.equal(packPlan.pendingMedia.length, 1);
+  assert.equal(packPlan.pendingMedia[0].releaseYear, '2004,2017');
+  assert.deepEqual(packPlan.decisions.map(item => [item.article.id, item.status]), [
+    ['SAW-2160', 'duplicate'],
+    ['SAW-1080', 'matched'],
+  ]);
+  // 已屏蔽合集仅阻断同区间合集，不阻断单部 Saw 2004。
+  const blockedPack = { ...packPlan.pendingMedia[0], status: 'blocked' };
+  assert.equal(matchesBlockedRssMedia(blockedPack, { mediaType: 'movie', name: 'SAW', nameZh: null, releaseYear: '2004,2017', seasonNumber: null }), true);
+  assert.equal(matchesBlockedRssMedia(blockedPack, { mediaType: 'movie', name: 'SAW', nameZh: null, releaseYear: '2004', seasonNumber: null }), false);
+  // 同年区间或剧集年份区间在 filterRssCandidate 层兜底丢弃。
+  const sameYearPack = filterRssCandidate(entry('SAME-YR', 'a', {
+    mediaType: 'movie', name: 'Dual', nameZh: null, seasonNumber: null, releaseYear: '2024,2024', episodes: '',
+  }), options, movieSettings, allCategories);
+  assert.equal(sameYearPack.status, 'needs_review');
+  const seriesRange = filterRssCandidate(entry('SERIES-RNG', 'a', {
+    mediaType: 'series', name: 'North Shore', nameZh: null, seasonNumber: '01', releaseYear: '2024,2026', episodes: '01',
+  }), options, movieSettings, allCategories);
+  assert.equal(seriesRange.status, 'needs_review');
 });

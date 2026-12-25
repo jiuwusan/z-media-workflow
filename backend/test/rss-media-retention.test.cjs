@@ -680,3 +680,30 @@ test('JellyfinClient.searchMovies and listMovies query IncludeItemTypes=Movie', 
   assert.deepEqual(await client.listMovies('lib-movie'), [{ id: idB, name: '不完整的我们', path: '/media/movies/Adhure.Hum.Adhure.Tum.2026.mkv' }]);
   assert.equal(queries.length, 2);
 });
+
+test('movie collection cleanup matches both start and end years in path and spares standalone single movies', async () => {
+  const packItem1 = '1'.repeat(32);
+  const packItem8 = '8'.repeat(32);
+  const standalone2004 = '4'.repeat(32);
+  const standalone2017 = '7'.repeat(32);
+  const h = createHarness({
+    libraries: [{ id: 'lib-movie', name: '电影', mediaType: 'movie', locations: ['/media/movies'] }],
+    mediaList: [{
+      id: 'm-saw-pack', type: 'movie', name: 'SAW', nameZh: null,
+      releaseYear: '2004,2017', seasonNumber: '', isEnded: true, endedAt: endedRecent, status: 'active',
+      statusUpdatedAt: null, cleanupNote: null,
+    }],
+    jellyfinMoviesByTerm: new Map(),
+    jellyfinMoviesByLibrary: new Map([['lib-movie', [
+      { id: packItem1, name: '电锯惊魂', path: '/media/movies/SAW.1-8.2004-2017.BluRay.1080p-BeiTai/Saw.2004.mkv' },
+      { id: packItem8, name: '电锯惊魂8', path: '/media/movies/SAW.1-8.2004-2017.BluRay.1080p-BeiTai/Jigsaw.2017.mkv' },
+      { id: standalone2004, name: '电锯惊魂', path: '/media/movies/Saw.2004.BluRay.1080p/Saw.2004.mkv' },
+      { id: standalone2017, name: '电锯惊魂8', path: '/media/movies/SAW.Jigsaw.2017.BluRay/Jigsaw.2017.mkv' },
+    ]]]),
+  });
+
+  const blocked = await h.service.blockMedia('m-saw-pack', now);
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.cleanupNote, null);
+  assert.deepEqual(h.deletedJellyfinIds, [packItem1, packItem8]);
+});

@@ -14,8 +14,8 @@ const melody = '[电视剧]The Melody of Love S01 2026 2160p TX WEB-DL H.265 HDR
 const artillery = '[TV Series/剧集(分集）]Pao Shen S01E17-E24 2015 2160p WEB-DL AAC H265-HDSWEB[炮神 / God of Artillery 第17-24集 | 主演: 于震 刘小锋 张光北]';
 const seasonPack = '[电视剧]Still a Family S01 2026 2160p TX WEB-DL H.265 DV DDP5.1-HHWEB[多喜一家人 / 荷风吹 | 全34集 | 4K 杜比视界]';
 const knownMedia = [
-  { name: 'The Melody of Love', nameZh: '古乐风华录', releaseYear: 2026, seasonNumber: '01' },
-  { name: 'God of Artillery', nameZh: '炮神', releaseYear: 2015, seasonNumber: '01' },
+  { name: 'The Melody of Love', nameZh: '古乐风华录', releaseYear: '2026', seasonNumber: '01' },
+  { name: 'God of Artillery', nameZh: '炮神', releaseYear: '2015', seasonNumber: '01' },
 ];
 const options = [
   { category: 'resolution', value: '2160p', displayName: '2160p', aliases: ['4K'], enabled: true },
@@ -29,7 +29,7 @@ const options = [
 ];
 const recognized = {
   mediaType: 'series',
-  name: 'The Melody of Love', nameZh: '古乐风华录', releaseYear: 2026, seasonNumber: '01', episodes: '22,23',
+  name: 'The Melody of Love', nameZh: '古乐风华录', releaseYear: '2026', seasonNumber: '01', episodes: '22,23',
   resolution: '2160p', videoCodec: 'H265', audioCodec: 'DDP', releaseGroup: 'HHWEB',
   dynamicRanges: ['HDR'], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
 };
@@ -172,6 +172,7 @@ test('DeepSeek receives only the title and validates structured output', async t
   assert.equal((await service.analyze(melody)).seasonNumber, '01');
   content = JSON.stringify({ ...recognized, name: null, nameZh: '贵妃生存法则', releaseYear: 2023, seasonNumber: 'S01-S02', episodes: '', isSeasonPackCandidate: true });
   const multi = await service.analyze('贵妃生存法则 Gui Fei Sheng Cun Fa Ze S01-S02 2023 2160p WEB-DL AAC H265-HDSWEB');
+  assert.equal(multi.releaseYear, '2023');
   assert.equal(multi.seasonNumber, '01,02');
   assert.equal(multi.isSeasonPackCandidate, true);
   assert.equal(multi.episodes, '');
@@ -179,15 +180,40 @@ test('DeepSeek receives only the title and validates structured output', async t
   await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
   content = JSON.stringify({ ...recognized, seasonNumber: 'invalid' });
   await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  // 剧集与电影均强制要求明确年份，且剧集不允许年份区间。
+  content = JSON.stringify({ ...recognized, releaseYear: null });
+  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  content = JSON.stringify({ ...recognized, releaseYear: '2024,2026' });
+  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
 
-  // 校验电影结构化输出（兼容 HDSky / HHClub / 无前缀等平台样例）以及冲突拒绝。
+  // 校验电影结构化输出（兼容单部电影、带跨年起止年份的电影合集）以及冲突/缺年份/同年合集拒绝。
   const movieSample = {
-    mediaType: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026,
+    mediaType: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: '2026',
     seasonNumber: null, episodes: '', resolution: '2160p', videoCodec: 'H265', audioCodec: 'AAC',
     releaseGroup: 'HHWEB', dynamicRanges: ['HDR'], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
   };
   content = JSON.stringify(movieSample);
   assert.deepEqual(await service.analyze('[电影]Without Remorse 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟 | 4K HDR]'), movieSample);
+  const collectionSample = {
+    mediaType: 'movie', name: 'SAW', nameZh: null, releaseYear: '2004,2017',
+    seasonNumber: null, episodes: '', resolution: '1080p', videoCodec: 'H265', audioCodec: 'DTS-HD MA',
+    releaseGroup: 'BeiTai', dynamicRanges: [], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
+  };
+  content = JSON.stringify({ ...collectionSample, releaseYear: '2004-2017' });
+  assert.deepEqual(
+    await service.analyze('SAW.1-8.2004-2017.BluRay.1080p.DTS-HD.MA.7.1.x265.10bit-BeiTai'),
+    collectionSample,
+  );
+  // 同年多部合集、倒序区间或缺少明确年份时拒绝 parsed。
+  content = JSON.stringify({ ...collectionSample, releaseYear: '2024,2024' });
+  await assert.rejects(() => service.analyze('Some.1-2.2024-2024.1080p'), /响应不符合预期/);
+  content = JSON.stringify({ ...collectionSample, releaseYear: '2017,2004' });
+  await assert.rejects(() => service.analyze('SAW.1-8.2017-2004.1080p'), /响应不符合预期/);
+  content = JSON.stringify({ ...movieSample, releaseYear: null });
+  await assert.rejects(() => service.analyze('[电影]Without Remorse 2160p'), /响应不符合预期/);
+  const noYearReview = { ...movieSample, releaseYear: null, parseStatus: 'needs_review', parseError: '标题缺少明确的发行年份' };
+  content = JSON.stringify(noYearReview);
+  assert.deepEqual(await service.analyze('[电影]指环王三部曲 1080p BluRay x265-Group'), noYearReview);
   // 电影不得带季号、集号或整季标记。
   content = JSON.stringify({ ...movieSample, seasonNumber: '01' });
   await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
@@ -199,17 +225,21 @@ test('DeepSeek receives only the title and validates structured output', async t
   await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
 });
 
-test('local recognition supports known movies across different site prefixes and rejects conflicting prefixes or episode markers', async () => {
+test('local recognition supports known movies and cross-year movie collections across site prefixes and rejects conflicts', async () => {
   const movieMedia = [
-    { type: 'movie', name: null, nameZh: '幕后之眼', releaseYear: 2026, seasonNumber: '' },
-    { type: 'movie', name: 'Adhure Hum Adhure Tum', nameZh: '不完整的我们', releaseYear: 2026, seasonNumber: '' },
-    { type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026, seasonNumber: '' },
-    { type: 'series', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026, seasonNumber: '01' },
+    { type: 'movie', name: null, nameZh: '幕后之眼', releaseYear: '2026', seasonNumber: '' },
+    { type: 'movie', name: 'Adhure Hum Adhure Tum', nameZh: '不完整的我们', releaseYear: '2026', seasonNumber: '' },
+    { type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: '2026', seasonNumber: '' },
+    { type: 'movie', name: 'SAW', nameZh: null, releaseYear: '2004,2017', seasonNumber: '' },
+    { type: 'movie', name: 'SAW', nameZh: '电锯惊魂', releaseYear: '2004', seasonNumber: '' },
+    { type: 'series', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: '2026', seasonNumber: '01' },
   ];
   const movieOptions = [
     ...options,
     { category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], enabled: false },
     { category: 'videoCodec', value: 'avc', displayName: 'AVC', aliases: ['H.264', 'H264'], enabled: false },
+    { category: 'audioCodec', value: 'dts-hd-ma', displayName: 'DTS-HD MA', aliases: ['DTS-HD.MA'], enabled: false },
+    { category: 'releaseGroup', value: 'beitai', displayName: 'BeiTai', aliases: [], enabled: false },
   ];
   const { service, calls } = setupRecognition({ media: movieMedia, entries: movieOptions });
 
@@ -220,6 +250,7 @@ test('local recognition supports known movies across different site prefixes and
   assert.equal(hdsky.source, 'local');
   assert.equal(hdsky.mediaType, 'movie');
   assert.equal(hdsky.nameZh, '幕后之眼');
+  assert.equal(hdsky.releaseYear, '2026');
   assert.equal(hdsky.seasonNumber, null);
   assert.equal(hdsky.episodes, '');
   assert.equal(hdsky.resolution, '2160p');
@@ -240,12 +271,21 @@ test('local recognition supports known movies across different site prefixes and
   const subPrefix = await service.inspect('[华语电影]Without Remorse 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟]');
   assert.equal(subPrefix.source, 'local');
   assert.equal(subPrefix.mediaType, 'movie');
+
+  // 跨年电影合集本地快速识别（不与同片名单部电影 SAW 2004 混淆）
+  const sawPack = await service.inspect('SAW.1-8.2004-2017.BluRay.1080p.DTS-HD.MA.7.1.x265.10bit-BeiTai');
+  assert.equal(sawPack.source, 'local');
+  assert.equal(sawPack.mediaType, 'movie');
+  assert.equal(sawPack.name, 'SAW');
+  assert.equal(sawPack.nameZh, null);
+  assert.equal(sawPack.releaseYear, '2004,2017');
   assert.equal(calls.length, 0);
 
-  // 非电影前缀 [电视剧] 但无季集、或电影前缀却带季集号，均回退 AI 核对。
+  // 非电影前缀 [电视剧] 但无季集、电影前缀却带季集号、同年区间 2024-2024 均回退 AI 核对。
   assert.equal((await service.inspect('[电视剧]Without Remorse 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟]')).source, 'ai');
   assert.equal((await service.inspect('[电影]Without Remorse S01E01 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟]')).source, 'ai');
-  assert.equal(calls.length, 2);
+  assert.equal((await service.inspect('SAW.1-2.2024-2024.BluRay.1080p.x265-BeiTai')).source, 'ai');
+  assert.equal(calls.length, 3);
 });
 
 test('DeepSeekService disables thinking except for explicit reasoner models and reports length truncation clearly', async t => {

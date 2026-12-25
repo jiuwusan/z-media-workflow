@@ -625,7 +625,7 @@ test('manual torrent import refuses blocked media matched by either name with se
   const hash = 'b'.repeat(40);
   const manual = new Map([[hash, JSON.stringify({ torrentHash: hash, category: 'episodes', type: 'episode', receivedAt: '2026-12-16T00:00:00.000Z' })]]);
   const inserted = [];
-  const blockedMedia = { id: 'blocked-m', name: 'North Shore', nameZh: '北海岸', releaseYear: 2026, seasonNumber: '01,02', status: 'blocked' };
+  const blockedMedia = { id: 'blocked-m', name: 'North Shore', nameZh: '北海岸', releaseYear: '2026', seasonNumber: '01,02', status: 'blocked' };
   const redis = {
     evaluate: async (script, _keys, args) => {
       if (script.includes('HGET')) return manual.get(args[0]) ?? null;
@@ -657,13 +657,81 @@ test('manual torrent import refuses blocked media matched by either name with se
   };
   const sync = new RssDownloadSyncService(
     database, redis, { connect: async () => qb }, { get: async () => ({ episodeCategory: 'episodes', seasonCategory: 'seasons' }) },
-    {}, { inspect: async () => ({ name: 'north shore', nameZh: '不同译名', releaseYear: null, seasonNumber: '01', episodes: '01' }) }, {},
+    {}, { inspect: async () => ({ mediaType: 'series', name: 'north shore', nameZh: '不同译名', releaseYear: '2026', seasonNumber: '01', episodes: '01', parseStatus: 'parsed', parseError: null }) }, {},
   );
   const result = await sync.onEvent({ event: 'completed', torrentHash: hash });
   assert.deepEqual(result, { accepted: true });
   assert.deepEqual(inserted, []);
   const pending = JSON.parse(manual.get(hash));
   assert.equal(pending.message, '媒体已屏蔽，禁止入库');
+});
+
+test('manual movie import accepts cross-year collections and rejects needs_review or yearless titles', async () => {
+  const hashPack = 'c'.repeat(40);
+  const hashNoYear = 'd'.repeat(40);
+  const manual = new Map([
+    [hashPack, JSON.stringify({ torrentHash: hashPack, category: 'movies', type: 'movie', receivedAt: '2026-12-25T00:00:00.000Z' })],
+    [hashNoYear, JSON.stringify({ torrentHash: hashNoYear, category: 'movies', type: 'movie', receivedAt: '2026-12-25T00:00:00.000Z' })],
+  ]);
+  const insertedMedia = [];
+  const insertedRecords = [];
+  const redis = {
+    evaluate: async (script, _keys, args) => {
+      if (script.includes('HGET')) return manual.get(args[0]) ?? null;
+      if (script.includes('HSET')) { manual.set(args[0], args[1]); return 1; }
+      if (script.includes('HDEL')) { manual.delete(args[0]); return 1; }
+      return null;
+    },
+  };
+  const database = {
+    withAdvisoryLock: async (_key, work) => work(),
+    getRepository: async () => ({ findBy: async () => [] }),
+    transaction: async work => work({
+      getRepository: entity => {
+        if (entity.name === 'SystemConfig') return { findOne: async () => ({}) };
+        if (entity.name === 'RssMedia') return {
+          findBy: async () => [],
+          insert: async row => { insertedMedia.push(row); return { identifiers: [{ id: 'media-pack' }] }; },
+        };
+        if (entity.name === 'RssMediaRecord') return {
+          findOneBy: async () => null,
+          insert: async row => { insertedRecords.push(row); return { identifiers: [{ id: 'rec-pack' }] }; },
+        };
+      },
+    }),
+  };
+  const qb = {
+    torrents: async ({ hashes }) => hashes === hashPack
+      ? [{ hash: hashPack, tags: [], state: 'stalledUP', category: 'movies', progress: 1, contentPath: '/movies/SAW.1-8.2004-2017.BluRay.1080p.x265-BeiTai' }]
+      : [{ hash: hashNoYear, tags: [], state: 'stalledUP', category: 'movies', progress: 1, contentPath: '/movies/LOTR.Trilogy.1080p.x265-Group' }],
+    files: async hash => hash === hashPack
+      ? [
+          { index: 0, name: 'SAW.1-8.2004-2017.BluRay.1080p.x265-BeiTai/Saw.2004.mkv', priority: 1, progress: 1 },
+          { index: 1, name: 'SAW.1-8.2004-2017.BluRay.1080p.x265-BeiTai/Jigsaw.2017.mkv', priority: 1, progress: 1 },
+        ]
+      : [{ index: 0, name: 'LOTR.Trilogy.1080p.x265-Group/Part1.mkv', priority: 1, progress: 1 }],
+  };
+  const sync = new RssDownloadSyncService(
+    database, redis, { connect: async () => qb }, { get: async () => ({ episodeCategory: 'episodes', seasonCategory: 'seasons', movieCategory: 'movies' }) },
+    {}, {
+      inspect: async title => title.includes('SAW')
+        ? { mediaType: 'movie', name: 'SAW', nameZh: null, releaseYear: '2004,2017', seasonNumber: null, episodes: '', isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null }
+        : { mediaType: 'movie', name: 'LOTR', nameZh: null, releaseYear: null, seasonNumber: null, episodes: '', isSeasonPackCandidate: false, parseStatus: 'needs_review', parseError: '电影合集缺少明确起止年份区间' },
+    }, {},
+  );
+
+  // 合法跨年电影合集正常导入，全文件入库且不在回调修改年份。
+  await sync.onEvent({ event: 'completed', torrentHash: hashPack });
+  assert.equal(insertedMedia.length, 1);
+  assert.equal(insertedMedia[0].type, 'movie');
+  assert.equal(insertedMedia[0].releaseYear, '2004,2017');
+  assert.deepEqual(insertedRecords[0].torrentFiles, [0, 1]);
+  assert.equal(manual.has(hashPack), false);
+
+  // 无年份区间 / needs_review 电影合集拒绝入库并保留待核对原因。
+  await sync.onEvent({ event: 'completed', torrentHash: hashNoYear });
+  assert.equal(insertedMedia.length, 1);
+  assert.equal(JSON.parse(manual.get(hashNoYear)).message, '电影合集缺少明确起止年份区间');
 });
 
 test('multi-season pack selects flat S01-S02 files and per-season subfolders with semicolon-delimited episodes', () => {
@@ -703,11 +771,11 @@ test('multi-season pack selects flat S01-S02 files and per-season subfolders wit
 
 test('episodeSaveDirectoryName builds Mixed directory names from rss_media and sanitizes illegal characters', () => {
   assert.equal(
-    episodeSaveDirectoryName({ nameZh: '家在澳门', name: 'Here We Belong', seasonNumber: '01', releaseYear: 2026 }),
+    episodeSaveDirectoryName({ nameZh: '家在澳门', name: 'Here We Belong', seasonNumber: '01', releaseYear: '2026' }),
     '家在澳门.Here.We.Belong.S01.2026.Mixed',
   );
   assert.equal(
-    episodeSaveDirectoryName({ nameZh: '我推的歌', name: null, seasonNumber: '01', releaseYear: 2026 }),
+    episodeSaveDirectoryName({ nameZh: '我推的歌', name: null, seasonNumber: '01', releaseYear: '2026' }),
     '我推的歌.S01.2026.Mixed',
   );
   assert.equal(
@@ -715,14 +783,14 @@ test('episodeSaveDirectoryName builds Mixed directory names from rss_media and s
     'North.Shore.S01.Mixed',
   );
   assert.equal(
-    episodeSaveDirectoryName({ nameZh: '碰撞搜查线2：愤怒之路', name: 'Crash 2: Fury / Road?', seasonNumber: '02', releaseYear: 2026 }),
+    episodeSaveDirectoryName({ nameZh: '碰撞搜查线2：愤怒之路', name: 'Crash 2: Fury / Road?', seasonNumber: '02', releaseYear: '2026' }),
     '碰撞搜查线2.愤怒之路.Crash.2.Fury.Road.S02.2026.Mixed',
   );
   assert.equal(
-    episodeSaveDirectoryName({ nameZh: null, name: null, seasonNumber: '01', releaseYear: 2026 }),
+    episodeSaveDirectoryName({ nameZh: null, name: null, seasonNumber: '01', releaseYear: '2026' }),
     null,
   );
-  const longDir = episodeSaveDirectoryName({ nameZh: '极长标题'.repeat(60), name: null, seasonNumber: '01', releaseYear: 2026 });
+  const longDir = episodeSaveDirectoryName({ nameZh: '极长标题'.repeat(60), name: null, seasonNumber: '01', releaseYear: '2026' });
   assert.ok(longDir.length <= 200);
   assert.ok(longDir.endsWith('.S01.2026.Mixed'));
 });

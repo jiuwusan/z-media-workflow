@@ -12,6 +12,7 @@ import { SystemConfig } from '../model/system-config.entity';
 import type { MediaCompletionJob } from '../model/media-recognition.model';
 import { completionDoneKey, completionDueKey, completionJobsKey, receiveTorrentEvent } from '../util/media-completion-queue';
 import { matchesBlockedRssMedia, resolveRssMedia } from '../util/rss-download-match';
+import { isMovieCollectionYear, normalizeReleaseYear } from '../util/rss-media-title';
 import { ownsRssTorrent, rssQueuePhase, rssRecordPages, startedRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
 import { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } from '../util/rss-torrent-sync';
 import { DatabaseService } from './database.service';
@@ -242,12 +243,22 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
     const markForReview = async (message: string) => this.redis.evaluate("return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])",
       [manualKey], [torrent.hash, JSON.stringify({ ...candidate, message })]);
     const isMovie = candidate.type === 'movie';
-    if (!analysis.name && !analysis.nameZh) {
-      await markForReview(isMovie ? '无法从内容名称确认电影片名' : '无法从内容名称确认媒体或季号');
+    if (analysis.parseStatus !== 'parsed' || (!analysis.name && !analysis.nameZh)) {
+      await markForReview(analysis.parseError ?? (isMovie ? '无法从内容名称确认电影片名' : '无法从内容名称确认媒体或季号'));
       return;
     }
+    const normalizedYear = normalizeReleaseYear(analysis.releaseYear);
+    if (!normalizedYear) {
+      await markForReview('标题缺少明确的发行年份，不允许入库');
+      return;
+    }
+    if (!isMovie && isMovieCollectionYear(normalizedYear)) {
+      await markForReview('剧集不支持年份区间');
+      return;
+    }
+    const normalizedAnalysis = { ...analysis, releaseYear: normalizedYear };
     if (isMovie) {
-      if (analysis.mediaType === 'series' && analysis.seasonNumber !== null) {
+      if (normalizedAnalysis.mediaType === 'series' && normalizedAnalysis.seasonNumber !== null) {
         await markForReview('剧集请放入分集或全集分类');
         return;
       }
@@ -257,7 +268,7 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
         return;
       }
       const movieAnalysis = {
-        ...analysis, mediaType: 'movie' as const, seasonNumber: null, episodes: '', isSeasonPackCandidate: false,
+        ...normalizedAnalysis, mediaType: 'movie' as const, seasonNumber: null, episodes: '', isSeasonPackCandidate: false,
       };
       const status = observedTorrentStatus(torrent, files, selected.torrentFiles, true) ?? 'added';
       const outcome = await this.database.transaction(async manager => {
@@ -325,14 +336,14 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
       if (analysis.name) scopes.push({ type: 'series', name: analysis.name });
       if (analysis.nameZh) scopes.push({ type: 'series', nameZh: analysis.nameZh });
       const candidates = scopes.length ? await media.findBy(scopes) : [];
-      if (candidates.some(row => matchesBlockedRssMedia(row, analysis))) return { blocked: true as const };
-      const identity = resolveRssMedia(candidates, analysis);
+      if (candidates.some(row => matchesBlockedRssMedia(row, normalizedAnalysis))) return { blocked: true as const };
+      const identity = resolveRssMedia(candidates, normalizedAnalysis);
       if (identity === 'ambiguous') return;
       const whole = candidate.type === 'season';
       const createdAt = new Date();
       const mediaId = identity?.id ?? (await media.insert({
-        type: 'series', name: analysis.name, nameZh: analysis.nameZh, releaseYear: analysis.releaseYear,
-        seasonNumber: analysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null,
+        type: 'series', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
+        seasonNumber: normalizedAnalysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null,
       })).identifiers[0].id;
       if (identity && whole && !identity.isEnded) await media.update({ id: mediaId }, { isEnded: true, endedAt: createdAt });
       const inserted = await downloads.insert({

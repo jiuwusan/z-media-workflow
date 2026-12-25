@@ -1,7 +1,7 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import type { RssMediaType } from '../model/rss-media.entity';
 import type { RssTitleAnalysis, TechnicalCategory } from '../model/rss-media.model';
-import { canonicalSpec, normalizeEpisodes, normalizeSeasons } from '../util/rss-media-title';
+import { canonicalSpec, isMovieCollectionYear, normalizeEpisodes, normalizeReleaseYear, normalizeSeasons } from '../util/rss-media-title';
 import { isJsonObject } from '../util/rss-items';
 import { rssMediaSystemPrompt } from '../util/rss-media-prompt';
 import { DeepSeekService } from './deepseek.service';
@@ -13,9 +13,11 @@ function nullableText(value: unknown, maxLength: number): value is string | null
   return value === null || (typeof value === 'string' && value.length <= maxLength && Boolean(value.trim()));
 }
 
-/** 校验可空数字，用于发行年份和数字季号。 */
-function nullableInteger(value: unknown, min: number, max: number): value is number | null {
-  return value === null || (typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max);
+/** 校验并规范化发行年份，兼容数字（如 2026）、单年字符串（"2026"）和跨年合集区间（"2004,2017"）。 */
+function parseAiReleaseYear(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  return normalizeReleaseYear(value) ?? undefined;
 }
 
 /** 校验并规范化季号，同时兼容 AI 返回数字（如 1）或逗号分隔字符串（如 "01,02"）。 */
@@ -39,9 +41,10 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
     dynamicRanges, isSeasonPackCandidate, parseStatus, parseError } = payload;
   const mediaType = parseAiMediaType(rawMediaType);
   const normalizedSeasons = parseAiSeasons(seasonNumber);
+  const normalizedReleaseYear = parseAiReleaseYear(releaseYear);
   const normalized = typeof episodes === 'string' && episodes.length <= 3000 ? normalizeEpisodes(episodes) : null;
   if (mediaType === undefined || !nullableText(name, 255) || !nullableText(nameZh, 255) || !nullableText(parseError, 500)
-      || normalizedSeasons === undefined || !nullableInteger(releaseYear, 1800, 2199) || normalized === null
+      || normalizedSeasons === undefined || normalizedReleaseYear === undefined || normalized === null
       || !nullableText(resolution, 128) || !nullableText(videoCodec, 128) || !nullableText(audioCodec, 128)
       || !nullableText(releaseGroup, 128) || !Array.isArray(dynamicRanges) || dynamicRanges.length > 10
       || !dynamicRanges.every(value => typeof value === 'string' && nullableText(value, 128))
@@ -49,9 +52,14 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
     throw new Error(invalidResponse);
   }
   const multiSeason = Boolean(normalizedSeasons?.includes(','));
+  const movieCollection = isMovieCollectionYear(normalizedReleaseYear);
   const hasName = Boolean(name || nameZh);
+  if (mediaType === 'series' && movieCollection) {
+    throw new Error(invalidResponse);
+  }
   if (parseStatus === 'parsed') {
-    if (!hasName || parseError !== null) throw new Error(invalidResponse);
+    // 剧集、单部电影与电影合集均强制要求提取到明确年份，缺少年份时不得入库。
+    if (!hasName || !normalizedReleaseYear || parseError !== null) throw new Error(invalidResponse);
     if (mediaType === 'movie') {
       if (normalizedSeasons !== null || normalized !== '' || isSeasonPackCandidate) {
         throw new Error(invalidResponse);
@@ -69,7 +77,7 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
   const spec = (category: TechnicalCategory, value: string | null) => value === null ? null : canonicalSpec(category, value);
   return {
     mediaType,
-    name: name?.trim() ?? null, nameZh: nameZh?.trim() ?? null, seasonNumber: normalizedSeasons, releaseYear,
+    name: name?.trim() ?? null, nameZh: nameZh?.trim() ?? null, seasonNumber: normalizedSeasons, releaseYear: normalizedReleaseYear,
     episodes: mediaType === 'movie' || multiSeason ? '' : normalized,
     resolution: spec('resolution', resolution), videoCodec: spec('videoCodec', videoCodec),
     audioCodec: spec('audioCodec', audioCodec), releaseGroup: releaseGroup?.trim() ?? null,

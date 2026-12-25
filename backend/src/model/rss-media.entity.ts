@@ -31,9 +31,9 @@ export class RssMedia {
   @Column({ name: 'name_zh', type: 'varchar', length: 255, nullable: true })
   nameZh!: string | null;
 
-  /** 发行年份，帮助区分同名作品。 */
-  @Column({ name: 'release_year', type: 'smallint', unsigned: true, nullable: true })
-  releaseYear!: number | null;
+  /** 发行年份：单部电影/剧集为四位年份串（如 2026），电影合集为严格递增起止年份串（如 2004,2017）。 */
+  @Column({ name: 'release_year', type: 'varchar', length: 16, nullable: true })
+  releaseYear!: string | null;
 
   /** 剧集规范两位季号，多季合集以半角逗号升序分隔（如 01、01,02）；电影固定为空字符串。 */
   @Column({ name: 'season_number', type: 'varchar', length: 128, default: '' })

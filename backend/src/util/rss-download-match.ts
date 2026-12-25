@@ -7,7 +7,7 @@ import type { RssItem } from '../model/rss.model';
 import { defaultScanIntervalMinutes, technicalCategories } from '../model/rss-media.model';
 import type { RssTitleAnalysis, TechnicalOption } from '../model/rss-media.model';
 import { isJsonObject } from './rss-items';
-import { canonicalSpec, normalizeSeasons, overlappingSeasons, seasonsOverlap } from './rss-media-title';
+import { canonicalSpec, isMovieCollectionYear, normalizeReleaseYear, normalizeSeasons, overlappingSeasons, seasonsOverlap } from './rss-media-title';
 
 export const defaultRetentionDays = 60;
 export const maxRetentionDays = 3650;
@@ -152,9 +152,16 @@ export function filterRssCandidate(
     return { ...candidate, status: 'needs_review', reason: '文章未提供可用的种子地址' };
   }
   const isMovie = analysis?.mediaType === 'movie';
+  const normalizedYear = analysis ? normalizeReleaseYear(analysis.releaseYear) : null;
   if (!analysis || analysis.parseStatus !== 'parsed' || !(analysis.name || analysis.nameZh)
       || (isMovie ? analysis.seasonNumber !== null : analysis.seasonNumber === null)) {
     return { ...candidate, status: 'needs_review', reason: analysis?.parseError ?? (isMovie ? '电影作品待确认' : '作品或分集待确认') };
+  }
+  if (!normalizedYear) {
+    return { ...candidate, status: 'needs_review', reason: analysis.parseError ?? '标题缺少明确的发行年份' };
+  }
+  if (!isMovie && isMovieCollectionYear(normalizedYear)) {
+    return { ...candidate, status: 'needs_review', reason: '剧集不支持年份区间' };
   }
   const priority: number[] = [];
   const matches: string[] = [];
@@ -194,6 +201,8 @@ export function matchesBlockedRssMedia(
   const chinese = Boolean(row.nameZh && analysis.nameZh && row.nameZh.trim() === analysis.nameZh.trim());
   if (!english && !chinese) return false;
   if (rowType === 'movie') {
+    // 单部电影（无逗号）与电影合集（起止两段）严格隔离，互不误屏蔽。
+    if (isMovieCollectionYear(row.releaseYear) !== isMovieCollectionYear(analysis.releaseYear)) return false;
     return row.releaseYear === null || analysis.releaseYear === null || row.releaseYear === analysis.releaseYear;
   }
   if (analysis.seasonNumber === null) return false;
@@ -218,7 +227,10 @@ function sameTitle(row: RssMedia, analysis: RssTitleAnalysis): boolean {
   const rowType = rssMediaType(row.type);
   const analysisType = rssMediaType(analysis.mediaType);
   if (rowType !== analysisType) return false;
-  if (rowType === 'movie') return sameWork(row, analysis);
+  if (rowType === 'movie') {
+    if (isMovieCollectionYear(row.releaseYear) !== isMovieCollectionYear(analysis.releaseYear)) return false;
+    return sameWork(row, analysis);
+  }
   if (analysis.seasonNumber === null) return false;
   const left = normalizeSeasons(row.seasonNumber);
   const right = normalizeSeasons(analysis.seasonNumber);
@@ -279,10 +291,16 @@ export function planRssDownloads(
       continue;
     }
     const isMovie = rssMediaType(analysis.mediaType) === 'movie';
+    const normalizedYear = normalizeReleaseYear(analysis.releaseYear);
+    if (!normalizedYear || (!isMovie && isMovieCollectionYear(normalizedYear))) {
+      outcomes.set(decision, { ...decision, status: 'needs_review', reason: '标题缺少明确的发行年份' });
+      continue;
+    }
     if (isMovie) {
       const normalizedAnalysis: RssTitleAnalysis = {
         ...analysis,
         mediaType: 'movie',
+        releaseYear: normalizedYear,
         seasonNumber: null,
         isSeasonPackCandidate: false,
         episodes: '',
@@ -334,6 +352,7 @@ export function planRssDownloads(
     const normalizedAnalysis: RssTitleAnalysis = {
       ...analysis,
       mediaType: 'series',
+      releaseYear: normalizedYear,
       seasonNumber: normalizedSeason,
       isSeasonPackCandidate: analysis.isSeasonPackCandidate || normalizedSeason.includes(','),
       episodes: normalizedSeason.includes(',') ? '' : analysis.episodes,

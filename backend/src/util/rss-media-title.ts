@@ -25,9 +25,45 @@ export function canonicalSpec(category: TechnicalCategory, input: string): strin
     if (/^(?:DD(?:P|\+)\d*(?:ATMOS)?|EAC3|DOLBYDIGITALPLUS)$/.test(compact)) return 'DDP';
     if (/^AAC\d*$/.test(compact)) return 'AAC';
     if (/^(?:AC3|DD\d*)$/.test(compact)) return 'AC3';
+    if (compact === 'DTSHDMA') return 'DTS-HD MA';
   }
   if (category === 'dynamicRange' && /^(?:DV|DOVI|DOLBYVISION|杜比视界)$/.test(compact)) return 'DV';
   return value;
+}
+
+/** 规范发行年份：单部/剧集返回四位年份串（如 "2026"），跨年电影合集返回严格递增起止串（如 "2004,2017"）。 */
+export function normalizeReleaseYear(input: string | number | null | undefined): string | null {
+  if (input === null || input === undefined) return null;
+  if (typeof input === 'number') {
+    return Number.isInteger(input) && input >= 1800 && input <= 2199 ? String(input) : null;
+  }
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const single = /^(\d{4})$/u.exec(trimmed);
+  if (single) {
+    const year = Number(single[1]);
+    return year >= 1800 && year <= 2199 ? String(year) : null;
+  }
+  const range = /^(\d{4})\s*[,，\-–—~～至]\s*(\d{4})$/u.exec(trimmed);
+  if (!range) return null;
+  const start = Number(range[1]);
+  const end = Number(range[2]);
+  if (start < 1800 || end > 2199 || start >= end) return null;
+  return `${start},${end}`;
+}
+
+/** 判断规范年份是否表示跨年电影合集（形如 "2004,2017"）。 */
+export function isMovieCollectionYear(releaseYear: string | null | undefined): boolean {
+  const normalized = normalizeReleaseYear(releaseYear);
+  return Boolean(normalized?.includes(','));
+}
+
+/** 提取规范年份对应的起止数字数组（单年返回 1 项，合集返回升序 2 项）。 */
+export function parseReleaseYearBounds(releaseYear: string | null | undefined): [number] | [number, number] | null {
+  const normalized = normalizeReleaseYear(releaseYear);
+  if (!normalized) return null;
+  const parts = normalized.split(',').map(Number);
+  return parts.length === 2 ? [parts[0], parts[1]] : [parts[0]];
 }
 
 /** 展开季号或季范围并输出去重、升序且至少两位的逗号分隔季号串。 */
@@ -104,7 +140,8 @@ function matchSpecs(title: string, release: string, options: TechnicalOption[]) 
   for (const category of technicalCategories) {
     const entries = options.filter(option => option.category === category);
     const pattern = signals[category];
-    const group = /-([a-z][a-z0-9.@_-]*)\s*$/i.exec(release)?.[1];
+    // 仅取发布段末尾最后一个连字符后的压制组，避免在点号分隔标题中被 DTS-HD / WEB-DL 提前截获。
+    const group = /-([a-z][a-z0-9.@_]*)\s*$/i.exec(release)?.[1];
     const observed = pattern
       ? [...title.matchAll(pattern)].map(match => match[0]).filter(token => containsToken(title, token))
       : group && !/^(?:DL|RIP|REMUX|RAY)$/i.test(group) ? [group] : [];
@@ -130,7 +167,7 @@ function matchSpecs(title: string, release: string, options: TechnicalOption[]) 
 export function readRssTitleIdentity(title: string): {
   mediaType: 'series' | 'movie';
   release: string;
-  releaseYear: number;
+  releaseYear: string;
   seasonNumber: string;
 } | null {
   if (seasonPack.test(title)) return null;
@@ -138,13 +175,25 @@ export function readRssTitleIdentity(title: string): {
   const leadingTag = leadingMatch?.[1] ?? '';
   const release = (leadingMatch ? title.slice(leadingMatch[0].length) : title).split('[')[0].trim();
   const years = new Set(release.match(/(?<!\d)(?:19|20)\d{2}(?![\da-z])/gi)?.map(Number));
-  if (years.size !== 1) return null;
-  const releaseYear = years.values().next().value!;
+  const rangeMatches = [...release.matchAll(/(?<!\d)((?:19|20)\d{2})\s*[-–—~～至]\s*((?:19|20)\d{2})(?![\da-z])/gi)];
 
   const seasons = new Set([
     ...[...release.matchAll(/(?<![a-z0-9])S(\d{1,3})(?=E\d|[^a-z0-9]|$)/gi)].map(match => Number(match[1])),
     ...[...title.matchAll(/第\s*(\d{1,3})\s*季/gu)].map(match => Number(match[1])),
   ]);
+
+  if (rangeMatches.length > 0) {
+    // 电影合集起止年份区间要求严格递增（如 2004-2017）；同年区间或多段冲突一律交由 AI 拦截。
+    if (rangeMatches.length !== 1 || years.size !== 2 || seasons.size > 0) return null;
+    if (nonMoviePrefixHint.test(leadingTag) || episodeMarkerHint.test(title)) return null;
+    const releaseYear = normalizeReleaseYear(`${rangeMatches[0][1]},${rangeMatches[0][2]}`);
+    if (!releaseYear || !releaseYear.includes(',')) return null;
+    return { mediaType: 'movie', release, releaseYear, seasonNumber: '' };
+  }
+
+  if (years.size !== 1) return null;
+  const releaseYear = String(years.values().next().value!);
+
   if (seasons.size === 1) {
     // 电影前缀与季号冲突时不走本地快速识别，交由 AI 核对。
     if (moviePrefixHint.test(leadingTag) && !nonMoviePrefixHint.test(leadingTag)) return null;

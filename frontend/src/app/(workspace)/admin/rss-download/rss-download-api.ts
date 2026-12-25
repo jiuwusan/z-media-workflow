@@ -79,13 +79,13 @@ export type DownloadPreview = {
   feedUid: string; feedName: string; articleId: string; title: string; displayName: string | null;
   status: 'matched' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
   reason: string; episodes: string; category?: string; fileStatus?: string;
-  analysis?: { mediaType?: RssMediaType | null; seasonNumber: string | null; episodes: string; resolution: string | null; videoCodec: string | null; audioCodec: string | null;
+  analysis?: { mediaType?: RssMediaType | null; releaseYear?: string | null; seasonNumber: string | null; episodes: string; resolution: string | null; videoCodec: string | null; audioCodec: string | null;
     releaseGroup: string | null; dynamicRanges: string[]; isSeasonPackCandidate: boolean } | null;
 };
 
 export type DownloadMedia = {
   id: string; type?: RssMediaType; name: string | null; nameZh: string | null; displayName: string | null;
-  releaseYear: number | null; seasonNumber: string; createdAt: string | null;
+  releaseYear: string | null; seasonNumber: string; createdAt: string | null;
   isEnded: boolean; endedAt: string | null;
   status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
 };
@@ -132,7 +132,7 @@ export type ActiveDownloadItem = {
   name: string | null;
   nameZh: string | null;
   displayName: string | null;
-  releaseYear: number | null;
+  releaseYear: string | null;
   seasonNumber: string | null;
   episodes: string;
   title: string | null;
@@ -239,6 +239,51 @@ export function estimatedCleanupDate(endedAt: string | null, retentionDays: numb
   const start = Date.parse(endedAt);
   if (!Number.isFinite(start)) return null;
   return downloadDate(new Date(start + retentionDays * 86_400_000).toISOString());
+}
+
+/** 解析规范或历史发行年份为 1 项（单年）或 2 项（合集起止年）数字数组。 */
+function parseReleaseYearRange(value: string | number | null | undefined): [number] | [number, number] | null {
+  if (value === null || value === undefined) return null;
+  const raw = typeof value === 'number' ? String(value) : value.trim();
+  if (!raw) return null;
+  const parts = raw.split(',').map(part => part.trim()).filter(Boolean);
+  if (parts.length === 1 && /^\d{4}$/.test(parts[0])) return [Number(parts[0])];
+  if (parts.length === 2 && /^\d{4}$/.test(parts[0]) && /^\d{4}$/.test(parts[1])) {
+    const start = Number(parts[0]);
+    const end = Number(parts[1]);
+    return start < end ? [start, end] : [start];
+  }
+  return null;
+}
+
+/** 判断发行年份是否表示跨年电影合集（起止两段年份）。 */
+export function isMovieCollectionYear(value: string | number | null | undefined): boolean {
+  return parseReleaseYearRange(value)?.length === 2;
+}
+
+/** 格式化发行年份：单年展示 2026，电影合集展示 2004–2017，空值展示短横线。 */
+export function formatReleaseYear(value: string | number | null | undefined): string {
+  const bounds = parseReleaseYearRange(value);
+  if (!bounds) return typeof value === 'string' && value.trim() ? value.trim() : '-';
+  return bounds.length === 2 ? `${bounds[0]}–${bounds[1]}` : String(bounds[0]);
+}
+
+/** 判断搜索关键字是否命中发行年份（支持单年、连字符区间以及合集区间内任意 4 位年份）。 */
+export function matchesReleaseYearKeyword(value: string | number | null | undefined, keyword: string): boolean {
+  if (value === null || value === undefined) return false;
+  const raw = String(value).trim().toLowerCase();
+  if (!raw) return false;
+  const formatted = formatReleaseYear(value).toLowerCase();
+  const hyphenated = formatted.replaceAll('–', '-');
+  if (raw.includes(keyword) || formatted.includes(keyword) || hyphenated.includes(keyword)) return true;
+  if (/^\d{4}$/.test(keyword)) {
+    const bounds = parseReleaseYearRange(value);
+    if (bounds?.length === 2) {
+      const target = Number(keyword);
+      return target >= bounds[0] && target <= bounds[1];
+    }
+  }
+  return false;
 }
 
 /** 解析规范或历史数字季号为升序去重的两位季号列表。 */

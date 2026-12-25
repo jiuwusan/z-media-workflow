@@ -3,7 +3,7 @@
 import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
 import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatSeasons, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
+import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatReleaseYear, formatSeasons, isMovieCollectionYear, matchesReleaseYearKeyword, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
 import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
 import { RssActiveDownloads } from './rss-active-downloads';
 import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
@@ -497,11 +497,11 @@ export default function RssDownloadPage() {
     const itemType = item.type ?? 'series';
     if (mediaTypeFilter !== 'all' && itemType !== mediaTypeFilter) return false;
     if (!normalizedMediaKeyword) return true;
+    if (matchesReleaseYearKeyword(item.releaseYear, normalizedMediaKeyword)) return true;
     return [
       item.nameZh,
       item.name,
-      item.releaseYear !== null ? String(item.releaseYear) : null,
-      itemType === 'movie' ? '电影' : formatSeasons(item.seasonNumber),
+      itemType === 'movie' ? (isMovieCollectionYear(item.releaseYear) ? '电影合集' : '电影') : formatSeasons(item.seasonNumber),
     ].some(field => field?.toLowerCase().includes(normalizedMediaKeyword));
   });
   const mediaPageSize = 15;
@@ -739,8 +739,9 @@ export default function RssDownloadPage() {
 function MediaDrawerTitle({ media }: { media: DownloadMedia }) {
   const { primary, secondary } = mediaTitleParts(media);
   const isMovie = media.type === 'movie';
+  const yearLabel = formatReleaseYear(media.releaseYear);
   const suffix = isMovie
-    ? (media.releaseYear !== null ? ' · ' + media.releaseYear : '')
+    ? (yearLabel !== '-' ? ' · ' + yearLabel : '')
     : ' · ' + formatSeasons(media.seasonNumber);
   return (
     <div className={styles.drawerTitle}>
@@ -844,7 +845,10 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
           render: (_, media) => {
             const { primary, secondary } = mediaTitleParts(media);
             if (!primary) return '-';
-            const movieTag = media.type === 'movie' ? <Tag color="purple">电影</Tag> : null;
+            const isCollection = media.type === 'movie' && isMovieCollectionYear(media.releaseYear);
+            const movieTag = media.type === 'movie'
+              ? <><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</>
+              : null;
             if (!secondary) {
               return (
                 <div className={styles.mediaNameRow}>
@@ -864,7 +868,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
             );
           },
         },
-        { title: '年份', dataIndex: 'releaseYear', width: 64, align: 'center', render: value => value ?? '-' },
+        { title: '年份', dataIndex: 'releaseYear', width: 96, align: 'center', render: value => formatReleaseYear(value) },
         {
           title: '季号', dataIndex: 'seasonNumber', width: 84, align: 'center',
           render: (value: string, media) => media.type === 'movie' ? '-' : formatSeasons(value),
@@ -884,8 +888,9 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
           render: (_, media) => {
             const busy = busyId === media.id;
             const isMovie = media.type === 'movie';
+            const yearLabel = formatReleaseYear(media.releaseYear);
             const title = (media.displayName ?? '未命名媒体') + (isMovie
-              ? (media.releaseYear !== null ? ' ' + media.releaseYear : '')
+              ? (yearLabel !== '-' ? ' ' + yearLabel : '')
               : ' ' + formatSeasons(media.seasonNumber));
             if (media.status === 'blocked') {
               return (
@@ -944,13 +949,15 @@ function PreviewList({ items, loading }: { items?: DownloadPreview[]; loading: b
           key:item.articleId,
           label:<span className={styles.entryTitle}>{item.displayName ?? item.title}
             {item.analysis?.mediaType === 'movie' && <Tag color="purple">电影</Tag>}
+            {item.analysis?.mediaType === 'movie' && isMovieCollectionYear(item.analysis.releaseYear) && <Tag color="orange">合集</Tag>}
             <Tag color={item.status === 'matched' ? 'green' : undefined}>{previewStatus[item.status]}</Tag></span>,
           children:<>
             <p>{item.title}</p><p>{item.feedName} · {item.reason}</p>
             {item.analysis && <p>{[
               item.analysis.mediaType === 'movie'
-                ? '电影（默认全下载）'
+                ? (isMovieCollectionYear(item.analysis.releaseYear) ? '电影合集（默认全下载）' : '电影（默认全下载）')
                 : downloadEpisodes(item.analysis.seasonNumber, item.episodes || item.analysis.episodes || '', item.analysis.isSeasonPackCandidate),
+              item.analysis.releaseYear ? formatReleaseYear(item.analysis.releaseYear) : null,
               item.analysis.resolution, item.analysis.videoCodec, item.analysis.audioCodec, item.analysis.releaseGroup,
               ...item.analysis.dynamicRanges,
             ].filter(Boolean).join(' · ')}</p>}
