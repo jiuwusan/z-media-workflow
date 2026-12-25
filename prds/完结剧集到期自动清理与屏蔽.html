@@ -109,7 +109,7 @@
         <ol>
           <li><strong>独立总开关、保留天数与每日检查时刻</strong>：在 <code>RssDownloadSettings</code> 中新增 <code>retentionCleanupEnabled</code>（默认 <code>false</code>）、<code>retentionDays</code>（默认 <code>60</code>，允许 <code>1–3650</code> 的整数）与 <code>retentionCheckTime</code>（默认 <code>03:00</code>，北京时间 <code>HH:mm</code> 格式）。总开关关闭时，后台不执行任何到期自动删除操作；开启后每天在配置的时刻执行一次巡检。</li>
           <li><strong>完结计时起点</strong>：沿用现有 <code>rss_media.isEnded = true</code> 与 <code>rss_media.endedAt</code>（最早全集下载记录的创建时间）。预计清理时间为 <code>endedAt + retentionDays × 24h</code>。</li>
-          <li><strong>不依赖 qBittorrent 种子状态</strong>：到达预计清理时间（<code>endedAt + retentionDays × 24h</code>）后，不再核对全集在数据库或 qBittorrent 中是否处于完成/做种态，也不因 qBittorrent 任务已被手动移除而跳过；qBittorrent 中若仍存在关联任务且通过归属与路径隔离核对则顺带删除任务及文件，不存在则直接跳过，随后统一执行 Jellyfin 媒体搜索与删除。</li>
+          <li><strong>不依赖 qBittorrent 种子状态</strong>：到达预计清理时间（<code>endedAt + retentionDays × 24h</code>）后，不再核对全集在数据库或 qBittorrent 中是否处于完成/做种态，也不因 qBittorrent 任务已被手动移除而跳过；qBittorrent 中若仍存在关联任务且通过归属核对则顺带删除任务及文件，不存在则直接跳过，随后统一执行 Jellyfin 媒体搜索与删除。</li>
           <li><strong>例外跳过</strong>：<code>status !== 'active'</code>（即 <code>keep_forever</code> 永久保留、<code>blocked</code> 已屏蔽或 <code>cleaned</code> 已删除）的剧季均跳过到期自动清理。</li>
           <li><strong>清理后防重下</strong>：所有关联任务删除确认后，将 <code>rss_media.status</code> 更新为 <code>'cleaned'</code>、<code>statusUpdatedAt = now</code>，保留 <code>rss_media</code> 记录及 <code>isEnded = true</code>，确保后续 RSS 扫描匹配到同剧历史文章时继续跳过，不会重新下载。</li>
         </ol>
@@ -124,7 +124,7 @@
               <li>对所有待处理/无哈希/上游已不存在的下载记录：清理 Redis 队列与替换缓存，并删除对应 <code>rss_downloads</code> 记录。</li>
               <li>对在 qBittorrent 中存在的关联任务：逐一执行防误删安全核对（见第 3 节），通过核对的任务调用 <code>qb.deleteTorrentWithFiles(hash)</code> 删除任务及本地文件，确认移除后删除对应 <code>rss_downloads</code> 记录并清理缓存。</li>
               <li>全部关联记录清理完毕后（包括原记录已无种子或 qBittorrent 任务已被手动移除的场景），重置 <code>isEnded = false</code>、<code>endedAt = null</code>，并统一执行 <strong>Jellyfin 媒体搜索与删除</strong>（见第 3 节，彻底清除 0 集空壳并同步标记 <code>media_recognition_records</code> 为 <code>removed</code>；失败或未唯一命中时自动降级刷新媒体库）。</li>
-              <li>若个别任务因安全核对未通过（如路径与其他无关种子重叠）或 qBittorrent 暂不可用而未能删除，<strong>不执行误删</strong>，保留该条 <code>rss_downloads</code> 记录并将具体原因写入 <code>rss_media.cleanupNote</code>；管理员核查后可再次点击「重试清理」（复用同一屏蔽清理接口，保持幂等）。</li>
+              <li>若个别任务因归属核对未通过或 qBittorrent 暂不可用而未能删除，<strong>不执行误删</strong>，保留该条 <code>rss_downloads</code> 记录并将具体原因写入 <code>rss_media.cleanupNote</code>；管理员核查后可再次点击「重试清理」（复用同一屏蔽清理接口，保持幂等）。</li>
             </ul>
           </li>
           <li><strong>禁止再入库判定规则</strong>：对新候选媒体分析结果 <code>analysis</code>，只要数据库中存在任意 <code>status = 'blocked'</code> 的 <code>rss_media</code> 同时满足以下三项条件，即判定为<strong>已屏蔽、禁止再入库</strong>：
@@ -147,12 +147,10 @@
         <h3>3. 共用防误删核对与 Jellyfin 媒体删除</h3>
         <ol>
           <li><strong>并发互斥与每日定时调度</strong>：到期自动清理（<code>RssMediaRetentionService</code>，每天按配置的北京时间 <code>retentionCheckTime</code> 默认 <code>03:00</code> 触发一次）与屏蔽操作均复用现有 MariaDB 咨询锁 <code>rssDownloadQueueLock</code>，与下载队列、整季替换、回调同步串行执行。保存配置后立即重新排程。</li>
-          <li><strong>归属与路径隔离核对</strong>：待删除的每个 qBittorrent 任务均须满足：
+          <li><strong>归属核对</strong>：待删除的每个 qBittorrent 任务均须满足（不再校验本地保存路径、未完成目录或跨任务路径重叠）：
             <ul>
               <li><code>torrentHash</code> 在 <code>rss_downloads</code> 中唯一归属本条记录；</li>
-              <li>通过 <code>ownsRssTorrent(record, task)</code> 确认任务确由本系统管理；</li>
-              <li>通过 <code>hasOwnContentPath(task.contentPath, task.savePath)</code> 确认任务拥有独立内容路径；</li>
-              <li>任务内容路径及选中文件路径不与 qBittorrent 中任何<strong>非本次待删剧季</strong>的其他任务（排除本批同剧季待删哈希）的保存/内容/临时目录重叠（复用 <code>storageOverlaps</code>）。</li>
+              <li>通过 <code>ownsRssTorrent(record, task)</code> 确认任务确由本系统管理。</li>
             </ul>
           </li>
           <li><strong>Jellyfin 精准删除与降级刷新</strong>：因 qBittorrent 与 Jellyfin 共享同一套 Docker 映射目录，仅靠 <code>refreshLibrary</code> 会因目录残留 <code>tvshow.nfo</code>、海报图或空文件夹而留下 0 集空壳剧集。清理与屏蔽在确认 qBittorrent 任务与视频文件全部移除后，结合新版逗号分隔 <code>season_number</code> 统一执行以下 Jellyfin 删除逻辑：
@@ -322,7 +320,7 @@
           <li><strong>步骤 2：共用媒体清理能力、一键屏蔽清理接口与完结到期自动清理服务</strong>
             <ul>
               <li>交付内容：实现 <code>RssMediaRetentionService</code>（含共用防误删安全核对、删除 qBittorrent 任务与文件、Jellyfin 定向刷新、每日定时巡检与重排程以及 <code>blockMedia</code> 一键屏蔽清理与幂等重试），接入 <code>POST /media/:mediaId/block</code> 并注册至模块，补充全场景单元测试。</li>
-              <li>验收条件：单测覆盖正常到期清理、开关关闭/永久保留/未满期/全集未完成跳过、屏蔽删除分集与全集（含待入队与下载中任务）、同剧季多任务不互相阻塞且跨剧季路径重叠拦截、任务已手动移除与 Jellyfin 刷新失败容错。</li>
+              <li>验收条件：单测覆盖正常到期清理、开关关闭/永久保留/未满期跳过、屏蔽删除分集与全集（含待入队、未完成目录下载中及路径重叠任务）、任务归属不符拦截与幂等重试、任务已手动移除与 Jellyfin 刷新失败容错。</li>
             </ul>
           </li>
           <li><strong>步骤 3：前端界面改造与全量验收</strong>
@@ -341,7 +339,7 @@
             <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
             <tbody>
               <tr><th scope="row">开关默认关闭</th><td>新部署或旧配置升级后 <code>retentionCleanupEnabled = false</code>、<code>retentionDays = 60</code>，后台不执行到期自动删除。</td></tr>
-              <tr><th scope="row">正常到期自动清理</th><td>开关开启，<code>status = 'active'</code>、<code>isEnded = true</code>、<code>endedAt</code> 满保留天数即可触发（不核对 qBittorrent 种子状态）：qBittorrent 中有归属且路径安全的任务则删除任务及文件、没有则跳过，随后搜索并删除 Jellyfin 对应媒体，更新 <code>status = 'cleaned'</code> 与 <code>statusUpdatedAt</code>，保留 <code>isEnded = true</code> 防重下。</td></tr>
+              <tr><th scope="row">正常到期自动清理</th><td>开关开启，<code>status = 'active'</code>、<code>isEnded = true</code>、<code>endedAt</code> 满保留天数即可触发（不核对 qBittorrent 种子状态与本地路径）：qBittorrent 中有归属任务则直接删除任务及文件、没有则跳过，随后搜索并删除 Jellyfin 对应媒体，更新 <code>status = 'cleaned'</code> 与 <code>statusUpdatedAt</code>，保留 <code>isEnded = true</code> 防重下。</td></tr>
               <tr><th scope="row">永久保留与冲突拦截</th><td>设为「永久保留」（<code>status = 'keep_forever'</code>）后到期不清理；取消后恢复 <code>active</code> 重新纳入到期巡检。<code>cleaned</code> 或 <code>blocked</code> 剧季调用永久保留切换返回 <code>1409</code>。</td></tr>
               <tr><th scope="row">一键屏蔽并删分集/全集与 Jellyfin</th><td>点击「屏蔽」确认后，立即标记 <code>status = 'blocked'</code>，丢弃队列中待添加任务，删除经安全核对的 qBittorrent 分集/全集任务及本地文件，删除对应 <code>rss_downloads</code> 记录，并搜索删除 Jellyfin 对应媒体（无 qB 种子时同样执行）。</td></tr>
               <tr><th scope="row">屏蔽后禁止再入库</th><td>新 RSS 标题或手动导入任务命中已屏蔽剧季（中/英文名满足其一 + 季号相交 + 年份兼容）：重叠季号含 <code>01</code> 时要求年份一致或任一方为空，重叠季号全部大于 <code>01</code> 时忽略年份差异；即使中文译名不同、未标年份或后续季跨压制组标年不同，也一律被拦截，不得新建媒体或重新入队。</td></tr>

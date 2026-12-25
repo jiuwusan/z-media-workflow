@@ -12,7 +12,7 @@ import { SystemConfig } from '../model/system-config.entity';
 import { extractPathSeasons, extractPathYears, jellyfinSearchTerms, pathMatchesMediaName, pathMatchesMediaYear, relativeMovieLibraryPath, relativeSeriesLibraryPath, sameSeasonSet } from '../util/jellyfin-media-match';
 import { libraryForSavePath } from '../util/media-completion-path';
 import { defaultRetentionCheckTime, defaultRetentionDays, nextDailyCheckTime } from '../util/rss-download-match';
-import { hasOwnContentPath, storageOverlaps, torrentStoragePaths } from '../util/rss-download-replacement';
+import { hasOwnContentPath } from '../util/rss-download-replacement';
 import { normalizeSeasons } from '../util/rss-media-title';
 import { ownsRssTorrent, temporaryRssTag } from '../util/rss-queue-records';
 import { DatabaseService } from './database.service';
@@ -181,7 +181,6 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
 
         if (qb && library) {
           let currentLibrary: QBittorrentQueueTorrent[] = library;
-          const batchHashes = new Set(hashed.map(row => row.torrentHash));
           for (const row of hashed) {
             const task = currentLibrary.find(item => item.hash === row.torrentHash);
             if (!task) {
@@ -190,7 +189,7 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
               deletedRecords++;
               continue;
             }
-            const verdict = await this.verifyTorrentForCleanup(recordRepo, qb, row, task, currentLibrary, batchHashes, false);
+            const verdict = await this.verifyTorrentForCleanup(recordRepo, row, task);
             if (!verdict.ok) {
               failures.push(verdict.reason);
               continue;
@@ -268,14 +267,13 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
         }
       }
 
-      const batchHashes = new Set(targets.map(row => row.torrentHash));
       const presentTargets: Array<{ record: RssMediaRecord & { torrentHash: string }; task: QBittorrentQueueTorrent }> = [];
 
-      // 先完成该剧季全部现存任务的安全核对，任一任务路径重叠或归属异常则跳过整部剧集，防止误删。
+      // 先完成该剧季全部现存任务的归属核对，任一任务归属异常则跳过整部剧集，防止误删。
       for (const record of targets) {
         const task = currentLibrary.find(item => item.hash === record.torrentHash);
         if (!task) continue;
-        const verdict = await this.verifyTorrentForCleanup(recordRepo, currentQb, record, task, currentLibrary, batchHashes, false);
+        const verdict = await this.verifyTorrentForCleanup(recordRepo, record, task);
         if (!verdict.ok) {
           await this.saveCleanupNote(mediaRepo, media, verdict.reason);
           return { qb: currentQb, library: currentLibrary };
@@ -559,15 +557,11 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
     }
   }
 
-  /** 核对任务哈希唯一性、工具箱归属、独立内容路径以及与其他无关任务的路径隔离。 */
+  /** 仅核对任务哈希唯一性与工具箱归属，不再校验本地保存路径或跨任务路径重叠。 */
   private async verifyTorrentForCleanup(
     recordRepo: Repository<RssMediaRecord>,
-    qb: QBittorrentDownloadClient,
     record: RssMediaRecord & { torrentHash: string },
     target: QBittorrentQueueTorrent,
-    library: QBittorrentQueueTorrent[],
-    batchHashes: Set<string>,
-    requireFiles: boolean,
   ): Promise<TorrentCheckResult> {
     if (await recordRepo.countBy({ torrentHash: record.torrentHash }) !== 1) {
       return { ok: false, reason: '种子哈希与多条下载记录关联，跳过自动删除' };
@@ -575,44 +569,7 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
     if (!ownsRssTorrent(record, target)) {
       return { ok: false, reason: '无法确认 qBittorrent 任务归属，跳过自动删除' };
     }
-    if (!hasOwnContentPath(target.contentPath, target.savePath)) {
-      return { ok: false, reason: '任务缺少独立内容路径，跳过自动删除' };
-    }
-    const files = await qb.files(target.hash);
-    if (files.length) {
-      const targetPaths = torrentStoragePaths(target.savePath, files);
-      if (!targetPaths?.every(path => storageOverlaps(target.contentPath, path))) {
-        return { ok: false, reason: '任务文件路径超出独占内容目录，跳过自动删除' };
-      }
-    } else if (requireFiles) {
-      return { ok: false, reason: '无法读取任务文件清单，跳过自动删除' };
-    }
-    if (await this.hasSharedStorage(qb, target, library, batchHashes)) {
-      return { ok: false, reason: '任务路径与其他非关联任务重叠，跳过自动删除' };
-    }
     return { ok: true };
-  }
-
-  /** 检查目标任务是否与非本批待删的其他 qBittorrent 任务共享保存、内容或临时路径。 */
-  private async hasSharedStorage(
-    qb: QBittorrentDownloadClient,
-    target: QBittorrentQueueTorrent,
-    library: QBittorrentQueueTorrent[],
-    batchHashes: Set<string>,
-  ): Promise<boolean> {
-    for (const task of library) {
-      if (task.hash === target.hash || batchHashes.has(task.hash)) continue;
-      if (storageOverlaps(target.contentPath, task.contentPath)) return true;
-      const roots = [task.savePath, ...(task.downloadPath ? [task.downloadPath] : [])]
-        .filter(root => storageOverlaps(target.contentPath, root));
-      if (!roots.length) continue;
-      const files = await qb.files(task.hash);
-      if (roots.some(root => {
-        const paths = torrentStoragePaths(root, files);
-        return !paths || paths.some(path => storageOverlaps(target.contentPath, path));
-      })) return true;
-    }
-    return false;
   }
 
   /** 收集已删任务对应的本地保存路径，供 Jellyfin 降级刷新定位媒体库。 */

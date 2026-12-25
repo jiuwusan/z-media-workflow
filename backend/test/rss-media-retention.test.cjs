@@ -492,7 +492,7 @@ test('blockMedia deletes episodes, seasons, queue entries, qB tasks and Jellyfin
   assert.deepEqual(h.deletedJellyfinIds, ['jf-drop', 'jf-shell']);
 });
 
-test('blockMedia guards submitting tasks, prevents unsafe deletion on overlap, and supports idempotent retry', async () => {
+test('blockMedia guards submitting tasks, prevents deletion on ownership mismatch, and supports idempotent retry', async () => {
   const submitting = createHarness({
     mediaList: [{ id: 'm-sub', name: 'Submitting', nameZh: null, releaseYear: 2026, seasonNumber: '01', isEnded: false, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null }],
     recordsList: [{ id: '11111111-1111-4111-8111-111111111111', mediaId: 'm-sub', type: 'episode', source: 'rss', rssName: 'FeedA', status: 'submitting', torrentHash: null, createdAt: now }],
@@ -502,38 +502,79 @@ test('blockMedia guards submitting tasks, prevents unsafe deletion on overlap, a
   assert.equal(submitting.media.get('m-sub').status, 'active');
 
   const epHash = 'a'.repeat(40);
-  const foreignHash = 'b'.repeat(40);
   const partial = createHarness({
-    mediaList: [{ id: 'm-ov', name: 'Overlap', nameZh: null, releaseYear: 2026, seasonNumber: '01', isEnded: false, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null }],
+    mediaList: [{ id: 'm-own', name: 'Ownership', nameZh: null, releaseYear: 2026, seasonNumber: '01', isEnded: false, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null }],
     recordsList: [
-      { id: 'r-pending', mediaId: 'm-ov', type: 'episode', source: 'rss', rssName: 'FeedA', status: 'pending', torrentHash: null, createdAt: endedOld },
-      { id: 'r-ov', mediaId: 'm-ov', type: 'episode', source: 'rss', rssName: 'FeedA', status: 'completed', torrentHash: epHash, createdAt: endedOld },
+      { id: 'r-pending', mediaId: 'm-own', type: 'episode', source: 'rss', rssName: 'FeedA', status: 'pending', torrentHash: null, createdAt: endedOld },
+      { id: 'r-own', mediaId: 'm-own', type: 'episode', source: 'rss', rssName: 'FeedA', status: 'completed', torrentHash: epHash, createdAt: endedOld },
     ],
     torrents: [
-      { hash: epHash, tags: ['FeedA'], state: 'stalledUP', progress: 1, savePath: '/media/tv', contentPath: '/media/tv/Conflict' },
-      { hash: foreignHash, tags: ['Other'], state: 'stalledUP', progress: 1, savePath: '/media/tv', contentPath: '/media/tv/Conflict/Foreign.mkv' },
+      { hash: epHash, tags: ['OtherTag'], state: 'stalledUP', progress: 1, savePath: '/media/tv', contentPath: '/media/tv/Ownership' },
     ],
-    filesByHash: new Map([
-      [epHash, [{ index: 0, name: 'Conflict/E01.mkv', priority: 1, progress: 1 }]],
-      [foreignHash, [{ index: 0, name: 'Conflict/Foreign.mkv', priority: 1, progress: 1 }]],
-    ]),
     jellyfinState: 'unconfigured',
   });
 
-  const first = await partial.service.blockMedia('m-ov', now);
+  const first = await partial.service.blockMedia('m-own', now);
   assert.equal(first.status, 'blocked');
   assert.equal(first.deletedRecords, 1);
   assert.equal(first.remainingRecords, 1);
-  assert.match(first.cleanupNote, /重叠/);
+  assert.match(first.cleanupNote, /归属/);
 
   partial.setRemoteTorrents([
-    { hash: epHash, tags: ['FeedA'], state: 'stalledUP', progress: 1, savePath: '/media/tv', contentPath: '/media/tv/Conflict' },
+    { hash: epHash, tags: ['FeedA'], state: 'stalledUP', progress: 1, savePath: '/media/tv', contentPath: '/media/tv/Ownership' },
   ]);
-  const retry = await partial.service.blockMedia('m-ov', now);
+  const retry = await partial.service.blockMedia('m-own', now);
   assert.equal(retry.deletedRecords, 1);
   assert.equal(retry.deletedTorrents, 1);
   assert.equal(retry.remainingRecords, 0);
   assert.equal(retry.cleanupNote, null);
+});
+
+test('blockMedia and expired cleanup delete owned torrents directly without path or overlap restrictions', async () => {
+  const incompleteHash = 'c'.repeat(40);
+  const sharedHash = 'd'.repeat(40);
+  const blockHarness = createHarness({
+    mediaList: [
+      { id: 'm-inc', name: 'Demi-Gods', nameZh: '天龙八部之虚竹传奇', releaseYear: 1982, seasonNumber: '01', isEnded: true, endedAt: endedRecent, status: 'active', statusUpdatedAt: null, cleanupNote: null },
+    ],
+    recordsList: [
+      { id: 'r-inc', mediaId: 'm-inc', type: 'season', source: 'rss', rssName: 'HHCLUB', status: 'downloading', torrentHash: incompleteHash, createdAt: endedRecent },
+    ],
+    torrents: [
+      { hash: incompleteHash, tags: ['HHCLUB'], state: 'downloading', progress: 0.5, savePath: '/media/tv', downloadPath: '/media/incomplete/tv', contentPath: '/media/incomplete/tv/Demi-Gods.S01.1982' },
+      { hash: sharedHash, tags: ['HHCLUB'], state: 'downloading', progress: 0.2, savePath: '/media/tv', downloadPath: '/media/incomplete/tv', contentPath: '/media/incomplete/tv/Demi-Gods.S01.1982' },
+    ],
+    jellyfinState: 'unconfigured',
+  });
+
+  const blocked = await blockHarness.service.blockMedia('m-inc', now);
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.deletedRecords, 1);
+  assert.equal(blocked.deletedTorrents, 1);
+  assert.equal(blocked.remainingRecords, 0);
+  assert.equal(blocked.cleanupNote, null);
+  assert.deepEqual(blockHarness.deletedHashes, [incompleteHash]);
+
+  const expiredHash = 'f'.repeat(40);
+  const foreignHash = '9'.repeat(40);
+  const expiredHarness = createHarness({
+    mediaList: [
+      { id: 'm-exp', name: 'Overlap Due', nameZh: null, releaseYear: 2024, seasonNumber: '01', isEnded: true, endedAt: endedOld, status: 'active', statusUpdatedAt: null, cleanupNote: null },
+    ],
+    recordsList: [
+      { id: 'r-exp', mediaId: 'm-exp', type: 'season', source: 'rss', rssName: 'FeedA', status: 'downloading', torrentHash: expiredHash, createdAt: endedOld },
+    ],
+    torrents: [
+      { hash: expiredHash, tags: ['FeedA'], state: 'stalledDL', progress: 0.9, savePath: '/media/tv', downloadPath: '/media/incomplete/tv', contentPath: '/media/incomplete/tv/Overlap.Due.S01.2024' },
+      { hash: foreignHash, tags: ['Other'], state: 'stalledUP', progress: 1, savePath: '/media/tv', contentPath: '/media/incomplete/tv/Overlap.Due.S01.2024' },
+    ],
+    jellyfinState: 'unconfigured',
+  });
+
+  assert.equal(await expiredHarness.service.runExpiredCleanupOnce(now), true);
+  assert.deepEqual(expiredHarness.deletedHashes, [expiredHash]);
+  assert.equal(expiredHarness.media.get('m-exp').status, 'cleaned');
+  assert.equal(expiredHarness.media.get('m-exp').cleanupNote, null);
 });
 
 test('JellyfinClient.deleteItem sends DELETE and treats 404 as idempotent success', async t => {
