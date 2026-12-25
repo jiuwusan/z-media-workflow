@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RSS 下载兼容电影需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --tint: #f0f9ff;
+      --subtle: #f8fafc;
+      --paper: #fff;
+      --ok-bg: #ecfdf5;
+      --ok-ink: #047857;
+      --warn-bg: #fffbeb;
+      --warn-ink: #b45309;
+      --movie-bg: #f5f3ff;
+      --movie-ink: #6d28d9;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 1rem; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f4f7fb;
+      font: 15px/1.72 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    .document { max-width: 1000px; margin: 28px auto; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+    header { padding: 34px 44px 28px; background: var(--tint); border-top: 5px solid var(--accent); }
+    header p { margin: 0; }
+    .meta { color: var(--muted); font-size: .88rem; }
+    h1 { margin: .45rem 0 .5rem; font-size: clamp(1.75rem, 3.6vw, 2.3rem); line-height: 1.25; letter-spacing: -.02em; }
+    nav { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; padding: 14px 44px; border-bottom: 1px solid var(--line); background: var(--paper); }
+    nav a { color: var(--accent-dark); text-decoration: none; font-weight: 500; }
+    nav a:hover { text-decoration: underline; }
+    main { padding: 0 44px 42px; }
+    section { margin-top: 32px; }
+    h2 { font-size: 1.28rem; margin: 0 0 .65rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
+    h3 { font-size: 1.04rem; margin: 1.25rem 0 .45rem; }
+    p, ul, ol { margin: .5rem 0 .85rem; }
+    ul, ol { padding-inline-start: 1.45rem; }
+    li + li { margin-top: .32rem; }
+    code { padding: 1px 5px; border-radius: 5px; background: var(--tint); color: var(--accent-dark); font-size: .9em; overflow-wrap: anywhere; }
+    pre { margin: .7rem 0 1rem; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); font-size: .86rem; overflow-x: auto; line-height: 1.55; }
+    pre code { padding: 0; background: transparent; color: var(--ink); }
+    .note { margin: 1rem 0; padding: .7rem .95rem; background: var(--tint); border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; }
+    .table-wrap { overflow-x: auto; margin: .8rem 0 1.1rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { border-bottom: 1px solid var(--line); padding: .6rem .75rem; text-align: left; vertical-align: top; }
+    thead th { background: var(--subtle); color: var(--muted); font-weight: 600; }
+    tbody th { font-weight: 600; }
+    .mock { margin: 1rem 0 1.25rem; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #f4f7fb; font-size: .85rem; }
+    .mock-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 14px; background: #fff; border-bottom: 1px solid var(--line); }
+    .mock-body { padding: 14px; display: grid; gap: 12px; }
+    .mock-panel { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 10px; }
+    .mock-tabs { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
+    .mock-tabs li { padding: 3px 9px; border-radius: 6px; color: var(--muted); }
+    .mock-tabs li.active { background: var(--tint); color: var(--accent-dark); font-weight: 600; }
+    .mock-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .mock-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .mock-field { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--subtle); }
+    .mock-field small { display: block; color: var(--muted); font-size: .76rem; margin-bottom: 2px; }
+    .mock-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+    .mock-entry { padding-top: 9px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+    .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: .76rem; font-weight: 500; }
+    .pill-blue { background: var(--tint); color: var(--accent-dark); }
+    .pill-movie { background: var(--movie-bg); color: var(--movie-ink); }
+    .pill-ok { background: var(--ok-bg); color: var(--ok-ink); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .btn { display: inline-block; padding: 2px 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); font-size: .8rem; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .muted { color: var(--muted); font-size: .8rem; }
+    .mock figcaption { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); background: #fff; }
+    @media (max-width: 680px) {
+      .document { margin: 0; border-radius: 0; border: 0; }
+      header, nav, main { padding-inline: 18px; }
+      .mock-grid, .mock-grid-2 { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-25</p>
+      <h1>RSS 下载兼容电影</h1>
+      <p>在现有「RSS 下载」剧集工作流之上扩展电影兼容能力：识别电影标题、复用全局技术参数筛选与屏蔽词、按独立「电影分类」投递至 qBittorrent <strong>默认全文件下载（不做文件选择）</strong>、支持同批优先级择优与跨批去重，并纳入统一的到期自动清理、一键屏蔽及 Jellyfin 电影库联动删除。</p>
+    </header>
+
+    <nav aria-label="文档目录">
+      <a href="#scope">背景与范围</a>
+      <a href="#rules">核心业务规则</a>
+      <a href="#data-model">数据模型与迁移</a>
+      <a href="#api">接口变更</a>
+      <a href="#design">页面设计</a>
+      <a href="#steps">交付步骤</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="scope">
+        <h2>背景与范围</h2>
+        <p>PT 站点根目录 RSS 订阅（参考样例 <code>prds/torrentrss.xml</code> 与 HHClub RSS 样例）往往同时包含剧集分集、剧集合集、综艺与电影，且<strong>不同平台的前缀与分类格式差异明显</strong>（例如 HDSky 使用 <code>[Movies/电影]</code>、<code>[TV Series/剧集(分集）]</code>，HHClub 使用 <code>[电影]</code>、<code>[电视剧]</code>、<code>[综艺]</code>，后续其他站点还可能使用 <code>[Movie]</code>、<code>[华语电影]</code>、<code>[欧美电影]</code> 或完全无前缀）。此前「RSS 下载」仅支持剧集，所有电影条目在 AI 标题解析阶段都会被标为 <code>needs_review</code>。</p>
+        <p>多平台真实样例中的电影标题示例：</p>
+        <pre><code># HDSky 样例（中英文复合前缀）
+[Movies/电影]Mu Hou Zhi Yan 2026 1080p WEB-DL AAC H264-HDSWEB[幕后之眼 / Mu Hou Zhi Yan | 主演: 杨盛业 刘苏丹 刘婠][205.54 MB][anonymous]
+[Movies/电影]Mu Hou Zhi Yan 2026 2160p WEB-DL AAC H265-HDSWEB[幕后之眼 / Mu Hou Zhi Yan | 主演: 杨盛业 刘苏丹 刘婠][399.31 MB][anonymous]
+
+# HHClub 样例（纯中文简短前缀，同部电影同时发布 DV / HDR / SDR / 1080p 多版本）
+[电影]Without Remorse 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟 | 4K HDR | 类型: 动作 | ...][3.16 GB][anonymous]
+[电影]Adhure Hum Adhure Tum 2026 2160p NF WEB-DL H.265 DV DDP5.1.Atmos-HHWEB[不完整的我们 / अधूरे हम अधूरे तुम | 4K 杜比视界 | ...][15.97 GB][anonymous]</code></pre>
+        <p><strong>本需求范围</strong>：覆盖电影标题识别、偏好配置（新增「电影分类」）、技术参数筛选与去重、qBittorrent 默认全下载与顶层目录中文前缀、手动导入、到期自动清理/一键屏蔽及 Jellyfin 电影库联动删除、前端页面与「下载中」页签展示。本需求继续沿用管理员唯一权限边界。</p>
+      </section>
+
+      <section id="rules">
+        <h2>核心业务规则</h2>
+
+        <h3>1. 标题识别（多平台前缀兼容：AI 提示词 + 本地快速识别）</h3>
+        <ul>
+          <li><code>RssTitleAnalysis</code> 新增 <code>mediaType: 'series' | 'movie' | null</code>（共 14 个字段）。</li>
+          <li><strong>不写死站点前缀白名单，按「前缀语义 + 主体结构」综合判定</strong>：
+            <ul>
+              <li><strong>兼容多样化分类前缀</strong>：不限定固定字面量，统一兼容中英文/复合/细分前缀（如 <code>[电影]</code>、<code>[Movies/电影]</code>、<code>[Movie]</code>、<code>[华语电影]</code>、<code>[欧美电影]</code>、<code>[4K电影]</code>、<code>[电视剧]</code>、<code>[TV Series/剧集(分集)]</code>、<code>[美剧]</code>、<code>[综艺]</code>、<code>[TV Shows/综艺]</code>）以及<strong>完全没有分类前缀</strong>的标题。</li>
+              <li><strong>电影判定</strong>：分类前缀明确指向电影（如含「电影」「Movie」「Film」等语义）且标题不含季/集/期号，或无分类前缀（或仅为通用清晰度/来源标签）且标题主体仅含片名 + 4 位发行年份 + 技术规格、完全无季/集/期/全集等剧集特征时，输出 <code>mediaType: "movie"</code>、<code>seasonNumber: null</code>、<code>episodes: ""</code>、<code>isSeasonPackCandidate: false</code>；中文名或英文名至少其一明确即可 <code>parseStatus: "parsed"</code>。</li>
+              <li><strong>剧集判定</strong>：剧集、电视剧、短剧、综艺等仍输出 <code>mediaType: "series"</code>，保持原有单季/多季与集号规则不变。</li>
+              <li><strong>冲突与非目标保护</strong>：若前缀与主体矛盾（例如前缀写 <code>[电影]</code> 但主体含 <code>S01E01</code>/<code>全12集</code>，或前缀写 <code>[电视剧]</code> 却完全无季集证据）、无法判断媒体类型、多部电影合集（如三部曲合集），或属于音乐/体育/软件/游戏/特典/PV/预告/花絮/样片时，一律标记 <code>parseStatus: "needs_review"</code>。</li>
+            </ul>
+          </li>
+          <li><strong>本地快速识别（<code>identifyKnownTitle</code>）</strong>：对库中已有电影记录（<code>rss_media.type = 'movie'</code>），采用剥离任意首部可选方括号前缀后的发布主体匹配——仅当首部前缀不含剧集/综艺/音乐等冲突语义、标题不含任何季/集/期/全集标记、片名 + 4 位年份唯一命中库内已知电影且技术规格均可由字典唯一确定时，直接本地识别为电影，跨平台（如 HDSky 与 HHClub 同时发布同部电影多版本）也能命中本地识别并避免重复调用 AI。</li>
+        </ul>
+
+        <h3>2. 全局偏好、分类安全开关与去重择优</h3>
+        <ul>
+          <li><strong>共用技术参数与屏蔽词</strong>：电影与剧集共用同一套全局 5 类技术参数（分辨率、视频编码、音频编码、压制组、动态范围）与屏蔽词配置；命中屏蔽词在识别前直接拦截。</li>
+          <li><strong>新增「电影分类」（<code>movieCategory</code>）</strong>：在配置页与「分集分类」「全集分类」并列，默认留空（<code>null</code>）。当 <code>movieCategory</code> 未配置或上游 qBittorrent 不存在该分类时，电影候选判定为 <code>category_unavailable</code>（不入队），不会干扰仅追剧的现有部署。</li>
+          <li><strong>同批择优与跨批去重（不自动洗版）</strong>：
+            <ul>
+              <li>同一扫描批次内命中同一部电影多个版本（例如《幕后之眼 2026》的 1080p 与 2160p）时，按全局技术参数优先级排序只入队优先级最高的一条，其余标记为 <code>duplicate</code>。</li>
+              <li>同一电影（同 <code>rss_media.type = 'movie'</code>、片名匹配且年份兼容）只要已存在非 <code>skipped</code> 下载记录，后续新出现的同片名版本一律标记为 <code>duplicate</code>，不执行自动洗版覆盖。</li>
+              <li>电影与同名剧集按 <code>rss_media.type</code> 严格隔离，互不干扰。</li>
+            </ul>
+          </li>
+        </ul>
+
+        <h3>3. qBittorrent 添加、默认全下载与目录命名</h3>
+        <ul>
+          <li><strong>停止添加与目录规范</strong>：电影仍沿用「停止添加（或磁力收到元数据后停止）→ 等待文件清单就绪 → 校验目录与标签 → 启动下载」流程，确保在启动前完成目录整理与永久标签切换。</li>
+          <li><strong>默认全下载，不做文件选择</strong>：<code>type = 'movie'</code> <strong>不执行 <code>planTorrentFiles</code>，也不调用 qBittorrent <code>/torrents/filePrio</code> 修改任何文件优先级</strong>，天然兼容单文件电影、含外挂字幕/NFO 的目录电影以及蓝光原盘（<code>BDMV</code>）等全部结构。待文件清单就绪后，记录种子当前启用文件索引（默认全量文件）写入 <code>torrent_files</code> 供归属确认与文件清单查看，随后直接切换永久订阅标签并启动下载。</li>
+          <li><strong>运行期与完成态校验</strong>：电影任务进入运行态后，不因文件优先级变化触发剧集专用的「选集不一致误停止」保护；完成判定以种子 <code>progress === 1</code> 或所有启用文件 <code>progress === 1</code> 为准。</li>
+          <li><strong>顶层目录中文前缀</strong>：若电影种子具有独立单一顶层目录且媒体具备中文名，复用 <code>planSeasonDirectoryRename</code> 为顶层目录补齐/规范中文前缀（如 <code>不完整的我们.Adhure.Hum.Adhure.Tum.2026...</code>），被 qBittorrent 拒绝或为单文件种子时降级保留原路径，绝不生成剧集专用的 <code>.Mixed</code> 目录。</li>
+          <li><strong>不触发整季替换</strong>：电影下载完成后不触发 <code>RssDownloadReplacementService</code>。</li>
+        </ul>
+
+        <h3>4. 手动导入、到期自动清理与一键屏蔽</h3>
+        <ul>
+          <li><strong>手动导入</strong>：在 qBittorrent 新增任务时选择「电影分类」（且与分集/全集分类互不重复）登记为 <code>type = 'movie'</code>；文件就绪后从单文件名或内容目录名识别，若识别为电影且有明确片名，记录当前已启用文件索引入库（无需集号），创建或复用 <code>rss_media(type = 'movie')</code>。</li>
+          <li><strong>到期自动清理</strong>：电影入库时即视为单次完结（<code>is_ended = true</code>、<code>ended_at = created_at</code>），纳入统一的完结保留天数与每日定时清理流程；需要长期保留的电影可在「下载记录」点击「永久保留」跳过清理。</li>
+          <li><strong>一键屏蔽与 Jellyfin 电影库联动删除</strong>：
+            <ul>
+              <li>屏蔽电影后立即置 <code>status = 'blocked'</code>，后续同 <code>rss_media.type = 'movie'</code>、同名且年份兼容的电影候选直接阻断入库（不阻断同名剧集）。</li>
+              <li>清理关联 qBittorrent 任务与本地文件后，扩展 <code>JellyfinClient</code>（<code>searchMovies</code> / <code>listMovies</code>，对应 <code>IncludeItemTypes: 'Movie'</code>）与电影库相对路径核对（核对中/英文片名与发行年份，严格限定在 <code>CollectionType === 'movies'</code> 的电影库根目录下），精确命中后调用 <code>deleteItem</code> 删除 Jellyfin 电影条目，并同步将 <code>media_recognition_records</code> 对应记录标为 <code>removed</code>；未命中或异常时降级刷新对应电影库。</li>
+            </ul>
+          </li>
+        </ul>
+      </section>
+
+      <section id="data-model">
+        <h2>数据模型与迁移</h2>
+        <p>保持 <code>synchronize: false</code>，新增 1 个显式 TypeORM 迁移（<code>13位毫秒时间戳_add_rss_movie_support.ts</code>），向后兼容全部历史剧集数据：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">表名</th><th scope="col">字段 / 索引变更</th><th scope="col">兼容性与说明</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>rss_media</code></th>
+                <td>
+                  1. 新增列 <code>type varchar(16) NOT NULL DEFAULT 'series'</code><br>
+                  2. <code>season_number</code> 保持 <code>varchar(128) NOT NULL DEFAULT ''</code><br>
+                  3. 新增索引 <code>IX_rss_media_type_name_year (type, name, release_year)</code> 与 <code>IX_rss_media_type_name_zh_year (type, name_zh, release_year)</code>
+                </td>
+                <td>历史行自动为 <code>type = 'series'</code>；电影行固定 <code>type = 'movie'</code>、<code>season_number = ''</code>、<code>is_ended = true</code>、<code>ended_at = created_at</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>rss_downloads</code></th>
+                <td>
+                  <code>type</code> 枚举由 <code>enum('episode','season')</code> 扩展为 <code>enum('episode','season','movie')</code>
+                </td>
+                <td>电影记录 <code>type = 'movie'</code>、<code>episodes = ''</code>、<code>torrent_files</code> 保存实际启用文件索引。回退迁移时先确认无 <code>movie</code> 数据或按隔离库验收回退。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>system_configs</code><br><code>rss.download</code></th>
+                <td>JSON 配置新增可选键 <code>movieCategory: string | null</code>（默认 <code>null</code>）</td>
+                <td>读取旧配置时缺省回退 <code>null</code>，无需数据迁移。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="api">
+        <h2>接口变更</h2>
+        <p>复用 <code>/api/rss/download/*</code> 既有管理接口（均需管理员会话，写请求携带 <code>X-Media-Workflow-Request: 1</code>），保持统一 HTTP <code>200</code> + <code>{ code, message, data }</code> 响应格式：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">接口</th><th scope="col">增量字段 / 行为变更</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>GET / PUT /api/rss/download/preferences</code></th><td>读写 <code>movieCategory</code>（可为 <code>null</code>，与 <code>episodeCategory</code>、<code>seasonCategory</code> 校验规则一致）。</td></tr>
+              <tr><th scope="row"><code>POST /api/rss/download/preview</code></th><td>预览项的 <code>analysis</code> 新增 <code>mediaType</code>（<code>'series' | 'movie' | null</code>）；电影候选命中时展示 <code>category = movieCategory</code>，未配置时返回 <code>category_unavailable</code>（电影分类不可用）。</td></tr>
+              <tr><th scope="row"><code>GET /api/rss/download/media</code></th><td>每项新增 <code>type: 'series' | 'movie'</code>，供下载记录页签展示标签与类型筛选。</td></tr>
+              <tr><th scope="row"><code>GET /api/rss/download/active</code><br><code>GET /api/rss/download/media/:mediaId/records</code><br><code>GET /api/rss/download/queue</code></th><td>每条下载记录 <code>type</code> 支持 <code>'movie'</code>（直接区分 <code>episode</code> / <code>season</code> / <code>movie</code>）。</td></tr>
+              <tr><th scope="row"><code>DELETE /api/rss/download/queue/:id</code></th><td>保持原有删除全集记录行为，同时支持删除单条 <code>type = 'movie'</code> 下载记录（若该电影无剩余记录，保留 <code>rss_media</code> 并恢复 <code>is_ended = false, ended_at = null</code>，允许后续手动重新抓取）。</td></tr>
+              <tr><th scope="row"><code>POST /api/rss/download/media/:mediaId/block</code></th><td>对 <code>type = 'movie'</code> 媒体，联动搜索并删除 Jellyfin 电影库对应条目。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计</h2>
+        <p>沿用「RSS 下载」<code>/admin/rss-download</code> 既有五个页签顺序（<code>下载中</code> / <code>下载记录</code> / <code>媒体参数</code> / <code>通知</code> / <code>配置</code>），在不增加菜单层级的前提下平滑融入电影能力：</p>
+        <ul>
+          <li><strong>配置页签</strong>：在「分集分类」「全集分类」后新增「电影分类」下拉框（留空表示暂不自动下载电影），并补充简短提示「留空则不自动下载电影；电影默认下载种子内全部文件」。</li>
+          <li><strong>下载中页签</strong>：任务主标题中，电影条目显示 <code>中文片名 · 年份</code>（如 <code>不完整的我们 · 2026</code>）+ 紫色 <code>电影</code> 标签，不显示无意义的季号/集号；保留「查看文件」「重新核对」「查看剧季」操作。</li>
+          <li><strong>下载记录页签</strong>：
+            <ul>
+              <li>顶部搜索框旁新增轻量类型切换（<code>全部</code> / <code>剧集</code> / <code>电影</code>）。</li>
+              <li>「媒体」列电影行在主标题后附 <code>电影</code> 标签；「季号」列电影行显示 <code>-</code>；「保留状态」沿用 <code>待删除 · YYYY-MM-DD</code> / <code>已完结</code> / <code>永久保留</code> / <code>已删除</code> / <code>已屏蔽</code>（电影不会显示「追更中」）。</li>
+              <li>右侧详情抽屉中，电影抽屉标题为 <code>中文片名 · 2026 下载记录</code>（有英文副名时副行展示），记录卡片显示 <code>电影</code> 标签与「默认全文件下载」提示（不展示「已选集号」）。</li>
+            </ul>
+          </li>
+          <li><strong>判定预览与待导入任务弹窗</strong>：电影候选展示 <code>电影</code> 标签与电影分类；待导入任务弹窗分类列显示 <code>电影 · &lt;分类名&gt;</code>。</li>
+        </ul>
+
+        <h3>页面原型示意</h3>
+        <figure class="mock">
+          <div class="mock-top"><strong>配置页签 · 保存分类区</strong><span class="pill pill-ok">自动下载已开启</span></div>
+          <div class="mock-body">
+            <ul class="mock-tabs"><li>下载中 (2)</li><li>下载记录</li><li>媒体参数</li><li>通知</li><li class="active">配置</li></ul>
+            <div class="mock-panel">
+              <div class="mock-grid">
+                <div class="mock-field"><small>分集分类</small>episodes</div>
+                <div class="mock-field"><small>全集分类</small>seasons</div>
+                <div class="mock-field"><small>电影分类（留空不自动下载）</small>movies</div>
+              </div>
+              <div class="mock-grid-2">
+                <div class="mock-field"><small>扫描间隔（分钟）</small>15</div>
+                <div class="mock-field"><small>添加间隔（秒）</small>10</div>
+              </div>
+              <span class="muted">电影匹配成功后默认全文件下载（不做文件选择），并纳入完结到期自动清理。</span>
+            </div>
+          </div>
+          <figcaption>桌面端 3 列并排展示分集/全集/电影分类，手机端自动折为单列；未配置电影分类时自动跳过电影入队。</figcaption>
+        </figure>
+
+        <figure class="mock">
+          <div class="mock-top"><strong>下载中 &amp; 下载记录页签 · 电影任务展示</strong><span class="muted">桌面 / 移动端共用同一语义</span></div>
+          <div class="mock-body">
+            <div class="mock-panel">
+              <div class="mock-row"><strong>下载中（含电影任务）</strong><span class="muted">共 2 个任务 · 总速度 18.6 MB/s</span></div>
+              <div class="mock-entry">
+                <div>
+                  <strong>不完整的我们</strong> <span class="muted">2026</span> <span class="pill pill-movie">电影</span><br>
+                  <span class="muted">Adhure Hum Adhure Tum 2026 2160p NF WEB-DL H.265 HDR-HHWEB · 默认订阅</span>
+                </div>
+                <div><span class="pill pill-blue">下载中</span> 42% · 4.42 / 10.53 GB · 12.1 MB/s · <span class="btn">查看文件</span> <span class="btn">查看剧季</span></div>
+              </div>
+              <div class="mock-entry">
+                <div>
+                  <strong>大王别慌张</strong> <span class="muted">S02E03–07</span> <span class="pill pill-blue">分集</span><br>
+                  <span class="muted">The Great Nobody S02E03-E07 2026 1080p-Pure@HDSWEB · 默认订阅</span>
+                </div>
+                <div><span class="pill pill-blue">下载中</span> 78% · 1.23 / 1.58 GB · 6.5 MB/s · <span class="btn">查看文件</span> <span class="btn">查看剧季</span></div>
+              </div>
+            </div>
+
+            <div class="mock-panel">
+              <div class="mock-row">
+                <div><span class="btn">搜索片名、年份或季号</span> <span class="pill pill-blue">全部</span> <span class="btn">剧集</span> <span class="btn">电影</span></div>
+                <div><span class="btn">待导入任务</span> <span class="btn">刷新</span></div>
+              </div>
+              <div class="mock-entry">
+                <div><strong>不完整的我们</strong> <span class="pill pill-movie">电影</span><br><span class="muted">Adhure Hum Adhure Tum</span></div>
+                <div>2026 · 季号 <code>-</code> · <span class="pill pill-warn">待删除 · 2027-02-23</span> · <span class="btn">下载记录</span> <span class="btn">永久保留</span> <span class="btn">屏蔽</span></div>
+              </div>
+              <div class="mock-entry">
+                <div><strong>画梦录</strong><br><span class="muted">Where Colors Dream</span></div>
+                <div>2026 · S01 · <span class="pill pill-warn">待删除 · 2027-02-23</span> · <span class="btn">下载记录</span> <span class="btn">永久保留</span> <span class="btn">屏蔽</span></div>
+              </div>
+            </div>
+          </div>
+          <figcaption>下载中与下载记录均以「电影」标签与剧集清晰区分；电影行季号显示 <code>-</code>，支持查看文件、下载记录抽屉、永久保留与一键屏蔽。</figcaption>
+        </figure>
+      </section>
+
+      <section id="steps">
+        <h2>交付步骤</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">步骤</th><th scope="col">交付内容</th><th scope="col">验收条件与确认节点</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">步骤 1<br>数据模型、迁移与标题识别</th>
+                <td>
+                  1. 新增显式迁移扩展 <code>rss_media.type</code> 与 <code>rss_downloads.type = 'movie'</code>，更新实体与模型类型。<br>
+                  2. 升级 AI 提示词、<code>RssMediaDeepSeekService</code> 校验与本地快速识别 <code>identifyKnownTitle</code> 支持电影。<br>
+                  3. 更新偏好解析 <code>movieCategory</code>、<code>filterRssCandidate</code> 与 <code>planRssDownloads</code>（含电影同批择优、跨批去重与屏蔽拦截）。
+                </td>
+                <td>在隔离数据库验证迁移 <code>up</code> / <code>down</code> 可逆；使用 <code>torrentrss.xml</code> 中的真实电影与剧集样例通过后端单元测试，确认后进入步骤 2。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 2<br>队列全下载、手动导入与清理联动</th>
+                <td>
+                  1. <code>RssDownloadQueueService</code> 接入 <code>type = 'movie'</code> 分支：不调用 <code>setPriority</code>（默认全下载），支持独立顶层目录补中文前缀、完成态判定与跳过整季替换。<br>
+                  2. <code>RssDownloadSyncService</code> 与 <code>manualDownloadType</code> 支持电影分类手动导入。<br>
+                  3. <code>JellyfinClient</code> 与 <code>RssMediaRetentionService</code> 扩展电影库搜索、路径核对与到期清理/屏蔽联动删除。
+                </td>
+                <td>补齐队列全下载、不调 <code>filePrio</code>、手动导入电影、到期清理与 Jellyfin 电影删除单测，全量后端测试与构建通过，确认后进入步骤 3。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 3<br>前端界面与全量验收</th>
+                <td>
+                  1. 「配置」页签新增「电影分类」配置与说明。<br>
+                  2. 「下载中」「下载记录」「判定预览」「待导入任务」与右侧抽屉适配电影标签、类型筛选与全文件下载展示。<br>
+                  3. 执行 <code>pnpm lint</code>、<code>pnpm build</code>、全量后端单测与外部 Chrome 浏览器实测验收。
+                </td>
+                <td>对照下方验收标准逐项核对通过，交付实际改动、验证结果与本地预览地址。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">请先确认本需求文档与三步拆分计划；确认后将从步骤 1 开始，每步完成汇报结果后再进入下一步。</p>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">迁移与历史兼容</th><td>在隔离库验证迁移升级与回退；已有剧集记录自动归为 <code>rss_media.type = 'series'</code>，原有季号、混合目录与下载记录行为无回归。</td></tr>
+              <tr><th scope="row">电影标题识别与多平台前缀兼容</th><td>兼容不同站点前缀（如 HDSky <code>[Movies/电影]</code>、HHClub <code>[电影]</code>、细分前缀 <code>[华语电影]</code>/<code>[Movie]</code> 及无前缀标题），《幕后之眼 2026》《无名火之歃血同盟 2026》《不完整的我们 2026》等均解析为 <code>mediaType: 'movie'</code>、<code>seasonNumber: null</code>、<code>episodes: ''</code>、<code>parseStatus: 'parsed'</code>；前缀与主体矛盾（如 <code>[电影]</code> 带 <code>S01E01</code>）、电影三部曲合集、花絮/预告仍标 <code>needs_review</code>；跨平台遇到同部已入库电影的不同版本可走本地快速识别且互不重复入队。</td></tr>
+              <tr><th scope="row">电影分类安全开关</th><td><code>movieCategory</code> 留空或上游不存在时，电影候选返回 <code>category_unavailable</code> 不入队，剧集流程不受影响；配置合法电影分类后正常匹配投递至该分类。</td></tr>
+              <tr><th scope="row">同批择优与跨批去重</th><td>同批出现《幕后之眼 2026》的 1080p 与 2160p 时，仅入队按技术参数优先级最高的 1 条，另 1 条判 <code>duplicate</code>；已有有效下载记录后，后续批次再出现其他版本跳过不洗版；同名剧集与电影互不干扰。</td></tr>
+              <tr><th scope="row">电影默认全下载与目录前缀</th><td><code>type = 'movie'</code> 种子添加后不调用 <code>/torrents/filePrio</code>，保留全部文件默认下载（含单文件、字幕目录与蓝光原盘）；具备独立顶层目录且有中文名时补齐中文前缀，单文件或改名被拒时保留原路径；完成后不触发整季替换。</td></tr>
+              <tr><th scope="row">手动导入电影</th><td>在 qBittorrent 手动添加任务并选择「电影分类」时，系统自动识别并入库为 <code>type = 'movie'</code>，无需集号，记录当前启用文件索引并置 <code>is_ended = true</code>。</td></tr>
+              <tr><th scope="row">到期清理、屏蔽与 Jellyfin 电影删除</th><td>电影入库即记录 <code>ended_at</code>，满保留天数按统一规则自动清理；设为「永久保留」可跳过清理；一键「屏蔽」后按 <code>rss_media.type = 'movie'</code> + 片名 + 年份阻断再入库，并联动删除 qBittorrent 任务、本地文件及 Jellyfin 电影库对应条目，同步将识别记录标为 <code>removed</code>。</td></tr>
+              <tr><th scope="row">前端页面与响应式</th><td>桌面与移动端「配置」可设置「电影分类」；「下载中」「下载记录」「判定预览」与详情抽屉正确展示电影标签、片名年份与全下载提示；「下载记录」支持按全部/剧集/电影筛选。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

@@ -34,6 +34,7 @@ export class RssDownloadPreferencesService {
         retentionCheckTime: saved.retentionCheckTime ?? defaultRssDownloadSettings.retentionCheckTime,
         episodeCategory: saved.episodeCategory ?? defaultRssDownloadSettings.episodeCategory,
         seasonCategory: saved.seasonCategory ?? defaultRssDownloadSettings.seasonCategory,
+        movieCategory: saved.movieCategory ?? defaultRssDownloadSettings.movieCategory,
         revision: saved.revision,
       };
       const options = await manager.getRepository(MediaTechnicalOption).find({ order: { category: 'ASC', priority: 'ASC', value: 'ASC' } });

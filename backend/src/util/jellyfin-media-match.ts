@@ -27,16 +27,17 @@ function cleanPath(input: string): string {
   return input.trim().replaceAll('\\', '/').replace(/\/+$/u, '');
 }
 
-/** 校验条目路径严格位于某个剧集媒体库根目录之下，并返回相对子路径。 */
-export function relativeSeriesLibraryPath(
+/** 校验条目路径严格位于指定类型的 Jellyfin 媒体库根目录之下，并返回相对子路径。 */
+function relativeLibraryPath(
   libraries: RecognitionLibrary[],
+  mediaType: RecognitionLibrary['mediaType'],
   itemPath: string | null | undefined,
 ): { library: RecognitionLibrary; relativePath: string } | null {
   if (!itemPath?.trim()) return null;
   let best: { library: RecognitionLibrary; rootLen: number; relativePath: string } | null = null;
   const cleanedItem = cleanPath(itemPath);
   for (const library of libraries) {
-    if (library.mediaType !== 'series') continue;
+    if (library.mediaType !== mediaType) continue;
     for (const root of library.locations) {
       if (!hasOwnContentPath(itemPath, root)) continue;
       const cleanedRoot = cleanPath(root);
@@ -47,6 +48,22 @@ export function relativeSeriesLibraryPath(
     }
   }
   return best ? { library: best.library, relativePath: best.relativePath } : null;
+}
+
+/** 校验条目路径严格位于某个剧集媒体库根目录之下，并返回相对子路径。 */
+export function relativeSeriesLibraryPath(
+  libraries: RecognitionLibrary[],
+  itemPath: string | null | undefined,
+): { library: RecognitionLibrary; relativePath: string } | null {
+  return relativeLibraryPath(libraries, 'series', itemPath);
+}
+
+/** 校验条目路径严格位于某个电影媒体库根目录之下，并返回相对子路径。 */
+export function relativeMovieLibraryPath(
+  libraries: RecognitionLibrary[],
+  itemPath: string | null | undefined,
+): { library: RecognitionLibrary; relativePath: string } | null {
+  return relativeLibraryPath(libraries, 'movie', itemPath);
 }
 
 /** 提取去掉冒号副标题、尾部「特别篇」或尾随季号/年份数字后的基础中文名，用于搜索与路径兜底匹配。 */

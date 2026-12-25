@@ -1,7 +1,7 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
 import { RssMedia } from './rss-media.entity';
 
-export type RssDownloadType = 'episode' | 'season';
+export type RssDownloadType = 'episode' | 'season' | 'movie';
 export type RssDownloadStatus = 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
 
 /** 保存种子命中、选集和队列状态，关联媒体取得作品和剧季信息。 */
@@ -25,8 +25,8 @@ export class RssMediaRecord {
   @JoinColumn({ name: 'media_id', foreignKeyConstraintName: 'FK_rss_downloads_media' })
   media?: RssMedia;
 
-  /** 当前下载记录是分集或全集。 */
-  @Column({ type: 'enum', enum: ['episode', 'season'] })
+  /** 当前下载记录是剧集分集、剧集全集或电影。 */
+  @Column({ type: 'enum', enum: ['episode', 'season', 'movie'] })
   type!: RssDownloadType;
 
   /** 以半角逗号分隔的规范集号。 */

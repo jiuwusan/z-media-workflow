@@ -28,6 +28,7 @@ const options = [
   { category: 'dynamicRange', value: 'dv', displayName: 'DV', aliases: ['杜比视界'], enabled: false },
 ];
 const recognized = {
+  mediaType: 'series',
   name: 'The Melody of Love', nameZh: '古乐风华录', releaseYear: 2026, seasonNumber: '01', episodes: '22,23',
   resolution: '2160p', videoCodec: 'H265', audioCodec: 'DDP', releaseGroup: 'HHWEB',
   dynamicRanges: ['HDR'], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
@@ -178,6 +179,73 @@ test('DeepSeek receives only the title and validates structured output', async t
   await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
   content = JSON.stringify({ ...recognized, seasonNumber: 'invalid' });
   await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+
+  // 校验电影结构化输出（兼容 HDSky / HHClub / 无前缀等平台样例）以及冲突拒绝。
+  const movieSample = {
+    mediaType: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026,
+    seasonNumber: null, episodes: '', resolution: '2160p', videoCodec: 'H265', audioCodec: 'AAC',
+    releaseGroup: 'HHWEB', dynamicRanges: ['HDR'], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
+  };
+  content = JSON.stringify(movieSample);
+  assert.deepEqual(await service.analyze('[电影]Without Remorse 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟 | 4K HDR]'), movieSample);
+  // 电影不得带季号、集号或整季标记。
+  content = JSON.stringify({ ...movieSample, seasonNumber: '01' });
+  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+  content = JSON.stringify({ ...movieSample, episodes: '01' });
+  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+  content = JSON.stringify({ ...movieSample, isSeasonPackCandidate: true });
+  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+  content = JSON.stringify({ ...movieSample, mediaType: null });
+  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+});
+
+test('local recognition supports known movies across different site prefixes and rejects conflicting prefixes or episode markers', async () => {
+  const movieMedia = [
+    { type: 'movie', name: null, nameZh: '幕后之眼', releaseYear: 2026, seasonNumber: '' },
+    { type: 'movie', name: 'Adhure Hum Adhure Tum', nameZh: '不完整的我们', releaseYear: 2026, seasonNumber: '' },
+    { type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026, seasonNumber: '' },
+    { type: 'series', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026, seasonNumber: '01' },
+  ];
+  const movieOptions = [
+    ...options,
+    { category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], enabled: false },
+    { category: 'videoCodec', value: 'avc', displayName: 'AVC', aliases: ['H.264', 'H264'], enabled: false },
+  ];
+  const { service, calls } = setupRecognition({ media: movieMedia, entries: movieOptions });
+
+  // HDSky 复合前缀 [Movies/电影]
+  const hdsky = await service.inspect(
+    '[Movies/电影]Mu Hou Zhi Yan 2026 2160p WEB-DL AAC H265-HDSWEB[幕后之眼 / Mu Hou Zhi Yan | 主演: 杨盛业][399.31 MB][anonymous]',
+  );
+  assert.equal(hdsky.source, 'local');
+  assert.equal(hdsky.mediaType, 'movie');
+  assert.equal(hdsky.nameZh, '幕后之眼');
+  assert.equal(hdsky.seasonNumber, null);
+  assert.equal(hdsky.episodes, '');
+  assert.equal(hdsky.resolution, '2160p');
+
+  // HHClub 纯中文前缀 [电影]
+  const hhclub = await service.inspect(
+    '[电影]Adhure Hum Adhure Tum 2026 2160p NF WEB-DL H.265 DV DDP5.1.Atmos-HHWEB[不完整的我们 / अधूरे हम अधूरे तुम | 4K 杜比视界][15.97 GB][anonymous]',
+  );
+  assert.equal(hhclub.source, 'local');
+  assert.equal(hhclub.mediaType, 'movie');
+  assert.equal(hhclub.nameZh, '不完整的我们');
+  assert.deepEqual(hhclub.dynamicRanges, ['DV']);
+
+  // 无前缀电影标题与细分前缀 [华语电影]
+  const noPrefix = await service.inspect('Without Remorse 2026 1080p WEB-DL H.264 AAC2.0-HHWEB[无名火之歃血同盟]');
+  assert.equal(noPrefix.source, 'local');
+  assert.equal(noPrefix.mediaType, 'movie');
+  const subPrefix = await service.inspect('[华语电影]Without Remorse 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟]');
+  assert.equal(subPrefix.source, 'local');
+  assert.equal(subPrefix.mediaType, 'movie');
+  assert.equal(calls.length, 0);
+
+  // 非电影前缀 [电视剧] 但无季集、或电影前缀却带季集号，均回退 AI 核对。
+  assert.equal((await service.inspect('[电视剧]Without Remorse 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟]')).source, 'ai');
+  assert.equal((await service.inspect('[电影]Without Remorse S01E01 2026 2160p WEB-DL H.265 HDR AAC2.0-HHWEB[无名火之歃血同盟]')).source, 'ai');
+  assert.equal(calls.length, 2);
 });
 
 test('DeepSeekService disables thinking except for explicit reasoner models and reports length truncation clearly', async t => {

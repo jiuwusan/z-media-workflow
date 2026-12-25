@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
 import type { RssDownloadCandidate, RssDownloadDecision, RssDownloadPreferences, RssDownloadSettings } from '../model/rss-download-preferences.model';
 import type { RssMediaRecord } from '../model/rss-media-record.entity';
-import type { RssMedia } from '../model/rss-media.entity';
+import type { RssMedia, RssMediaType } from '../model/rss-media.entity';
 import type { RssItem } from '../model/rss.model';
 import { defaultScanIntervalMinutes, technicalCategories } from '../model/rss-media.model';
 import type { RssTitleAnalysis, TechnicalOption } from '../model/rss-media.model';
@@ -19,7 +19,7 @@ export const defaultRssDownloadSettings: RssDownloadSettings = {
   enabled: false, scanIntervalMinutes: defaultScanIntervalMinutes, queueAddIntervalSeconds: 10, syncFallbackEnabled: false,
   excludeExtraVideos: true,
   retentionCleanupEnabled: false, retentionDays: defaultRetentionDays, retentionCheckTime: defaultRetentionCheckTime,
-  episodeCategory: null, seasonCategory: null,
+  episodeCategory: null, seasonCategory: null, movieCategory: null,
 };
 export const maxScanIntervalMinutes = 35791;
 
@@ -65,7 +65,7 @@ function selections(value: unknown, label: string): string[] {
 
 /** 保存分类可留空，只在对应种子匹配下载时校验是否可用。 */
 function categoryName(value: unknown): string | null {
-  if (value === null) return null;
+  if (value === null || value === undefined) return null;
   return selections([value], 'qBittorrent 分类')[0];
 }
 
@@ -118,6 +118,7 @@ export function parseRssDownloadPreferences(value: unknown): RssDownloadPreferen
     retentionCheckTime: parseRetentionCheckTime(value.retentionCheckTime),
     episodeCategory: categoryName(value.episodeCategory),
     seasonCategory: categoryName(value.seasonCategory),
+    movieCategory: categoryName(value.movieCategory),
   };
   return { settings, selected, blockedWords, priorities: readPriorities(value.priorities) };
 }
@@ -133,6 +134,11 @@ export function hasRssTorrent(article: Pick<RssDownloadCandidate['article'], 'to
     && !/[\u0000-\u0020\u007f]/u.test(article.torrentURL) && URL.canParse(article.torrentURL);
 }
 
+/** 规范媒体类型，缺省兼容既有剧集记录与旧版测试数据。 */
+export function rssMediaType(value?: RssMediaType | null): RssMediaType {
+  return value === 'movie' ? 'movie' : 'series';
+}
+
 /** 将原标题与当前偏好对比，返回技术命中理由、优先级和目标分类。 */
 export function filterRssCandidate(
   candidate: RssDownloadCandidate, options: TechnicalOption[], settings: RssDownloadSettings, categories: string[],
@@ -145,8 +151,10 @@ export function filterRssCandidate(
   if (!hasRssTorrent(article)) {
     return { ...candidate, status: 'needs_review', reason: '文章未提供可用的种子地址' };
   }
-  if (!analysis || analysis.parseStatus !== 'parsed' || analysis.seasonNumber === null || !(analysis.name || analysis.nameZh)) {
-    return { ...candidate, status: 'needs_review', reason: analysis?.parseError ?? '作品或分集待确认' };
+  const isMovie = analysis?.mediaType === 'movie';
+  if (!analysis || analysis.parseStatus !== 'parsed' || !(analysis.name || analysis.nameZh)
+      || (isMovie ? analysis.seasonNumber !== null : analysis.seasonNumber === null)) {
+    return { ...candidate, status: 'needs_review', reason: analysis?.parseError ?? (isMovie ? '电影作品待确认' : '作品或分集待确认') };
   }
   const priority: number[] = [];
   const matches: string[] = [];
@@ -161,19 +169,34 @@ export function filterRssCandidate(
     priority.push(matching[0].priority);
     matches.push(labels[category] + '：' + matching.map(option => option.displayName).join('、'));
   }
-  const category = analysis.isSeasonPackCandidate ? settings.seasonCategory : settings.episodeCategory;
+  const category = isMovie
+    ? (settings.movieCategory ?? null)
+    : analysis.isSeasonPackCandidate
+      ? settings.seasonCategory
+      : settings.episodeCategory;
   if (!category || !categories.includes(category)) {
-    return { ...candidate, status: 'category_unavailable', reason: (analysis.isSeasonPackCandidate ? '全集' : '分集') + '分类不可用' };
+    const label = isMovie ? '电影' : analysis.isSeasonPackCandidate ? '全集' : '分集';
+    return { ...candidate, status: 'category_unavailable', reason: label + '分类不可用' };
   }
   return { ...candidate, status: 'matched', reason: '命中 ' + matches.join('，'), category, priority };
 }
 
-/** 判断候选作品是否命中已屏蔽剧季：中/英文名满足其一、季号集合相交、年份兼容（重叠季号全大于 01 或任一方年份为空时忽略年份差异）。 */
+/** 判断候选作品是否命中已屏蔽媒体：类型一致、中/英文名满足其一；剧集比对季号交集与年份，电影比对片名与兼容年份。 */
 export function matchesBlockedRssMedia(
-  row: Pick<RssMedia, 'status' | 'name' | 'nameZh' | 'seasonNumber' | 'releaseYear'>,
-  analysis: Pick<RssTitleAnalysis, 'name' | 'nameZh' | 'seasonNumber' | 'releaseYear'>,
+  row: Pick<RssMedia, 'status' | 'name' | 'nameZh' | 'seasonNumber' | 'releaseYear'> & { type?: RssMediaType },
+  analysis: Pick<RssTitleAnalysis, 'name' | 'nameZh' | 'seasonNumber' | 'releaseYear' | 'mediaType'>,
 ): boolean {
-  if (row.status !== 'blocked' || analysis.seasonNumber === null) return false;
+  if (row.status !== 'blocked') return false;
+  const rowType = rssMediaType(row.type);
+  const analysisType = rssMediaType(analysis.mediaType);
+  if (rowType !== analysisType) return false;
+  const english = Boolean(row.name && analysis.name && row.name.trim().toLowerCase() === analysis.name.trim().toLowerCase());
+  const chinese = Boolean(row.nameZh && analysis.nameZh && row.nameZh.trim() === analysis.nameZh.trim());
+  if (!english && !chinese) return false;
+  if (rowType === 'movie') {
+    return row.releaseYear === null || analysis.releaseYear === null || row.releaseYear === analysis.releaseYear;
+  }
+  if (analysis.seasonNumber === null) return false;
   const overlap = overlappingSeasons(row.seasonNumber, analysis.seasonNumber);
   if (!overlap.length) return false;
   // 后续季（S02+）不同压制组可能分别标注首播年或本季播出年，仅对含 S01/S00 的重叠季严格核对年份。
@@ -181,9 +204,7 @@ export function matchesBlockedRssMedia(
   if (!allLaterSeasons && row.releaseYear !== null && analysis.releaseYear !== null && row.releaseYear !== analysis.releaseYear) {
     return false;
   }
-  const english = Boolean(row.name && analysis.name && row.name.trim().toLowerCase() === analysis.name.trim().toLowerCase());
-  const chinese = Boolean(row.nameZh && analysis.nameZh && row.nameZh.trim() === analysis.nameZh.trim());
-  return english || chinese;
+  return true;
 }
 
 /** 判断两个记录的名称能否指向同一作品，忽略英文大小写并避免合并不同中文名。 */
@@ -192,30 +213,34 @@ function sameWork(row: Pick<RssMedia, 'name' | 'nameZh'>, analysis: Pick<RssTitl
   return Boolean(row.name && analysis.name && row.name.toLowerCase() === analysis.name.toLowerCase());
 }
 
-/** 判断两个记录的名称和季号能否指向同一条媒体记录。 */
+/** 判断两个记录的类型、名称和季号（剧集）能否指向同一条媒体记录。 */
 function sameTitle(row: RssMedia, analysis: RssTitleAnalysis): boolean {
+  const rowType = rssMediaType(row.type);
+  const analysisType = rssMediaType(analysis.mediaType);
+  if (rowType !== analysisType) return false;
+  if (rowType === 'movie') return sameWork(row, analysis);
   if (analysis.seasonNumber === null) return false;
   const left = normalizeSeasons(row.seasonNumber);
   const right = normalizeSeasons(analysis.seasonNumber);
   return Boolean(left && right && left === right && sameWork(row, analysis));
 }
 
-/** 在同名同季候选中判断年份和身份，无法唯一确认时暂缓入队。 */
+/** 在同类型同名候选中判断年份和身份，无法唯一确认时暂缓入队。 */
 export function resolveRssMedia(media: RssMedia[], analysis: RssTitleAnalysis): RssMedia | 'ambiguous' | undefined {
   const candidates = media.filter(row => sameTitle(row, analysis)
     && (analysis.releaseYear === null || row.releaseYear === null || row.releaseYear === analysis.releaseYear));
   return candidates.length > 1 ? 'ambiguous' : candidates[0];
 }
 
-/** 检查同作品是否已有与当前季号存在交集的已完结媒体记录。 */
+/** 检查同剧集作品是否已有与当前季号存在交集的已完结媒体记录。 */
 function hasEndedSeasonOverlap(media: RssMedia[], analysis: RssTitleAnalysis): boolean {
-  if (analysis.seasonNumber === null) return false;
-  return media.some(row => row.isEnded && sameWork(row, analysis)
+  if (rssMediaType(analysis.mediaType) === 'movie' || analysis.seasonNumber === null) return false;
+  return media.some(row => rssMediaType(row.type) === 'series' && row.isEnded && sameWork(row, analysis)
     && (analysis.releaseYear === null || row.releaseYear === null || row.releaseYear === analysis.releaseYear)
     && seasonsOverlap(row.seasonNumber, analysis.seasonNumber!));
 }
 
-/** 按配置的类别顺序比较优先级，优先处理可用的整季候选。 */
+/** 按配置的类别顺序比较优先级，剧集优先处理可用的整季候选。 */
 function compareCandidates(left: RssDownloadDecision, right: RssDownloadDecision): number {
   return Number(Boolean(right.analysis?.isSeasonPackCandidate)) - Number(Boolean(left.analysis?.isSeasonPackCandidate))
     || (left.priority ?? []).reduce((result, value, index) => result || value - (right.priority?.[index] ?? value), 0)
@@ -223,7 +248,7 @@ function compareCandidates(left: RssDownloadDecision, right: RssDownloadDecision
     || left.feed.uid.localeCompare(right.feed.uid) || left.article.id.localeCompare(right.article.id);
 }
 
-/** 按优先级分配未占用集号，由调用方决定是否实际入库。 */
+/** 按优先级分配未占用集号及唯一电影版本，由调用方决定是否实际入库。 */
 export function planRssDownloads(
   decisions: RssDownloadDecision[], media: RssMedia[], existing: ExistingDownload[], knownUrls: string[] = [],
 ) {
@@ -231,26 +256,84 @@ export function planRssDownloads(
   const pendingMedia: RssMedia[] = [];
   const updatedMedia = new Map<string, RssMedia>();
   const outcomes = new Map<RssDownloadDecision, RssDownloadDecision>();
-  const identities = media.map(row => ({ ...row }));
+  const identities = media.map(row => ({ ...row, type: rssMediaType(row.type) }));
   const urls = new Set([...knownUrls, ...existing.map(row => row.torrentURL)]);
   const episodesByMedia = new Map<string, Set<string>>();
+  const moviesDownloaded = new Set<string>();
   for (const row of existing) {
-    if (!row.mediaId || row.type !== 'episode' || row.status === 'skipped') continue;
+    if (!row.mediaId || row.status === 'skipped') continue;
+    if (row.type === 'movie') {
+      moviesDownloaded.add(row.mediaId);
+      continue;
+    }
+    if (row.type !== 'episode') continue;
     const episodes = episodesByMedia.get(row.mediaId) ?? new Set<string>();
     row.episodes.split(',').filter(Boolean).forEach(episode => episodes.add(episode));
     episodesByMedia.set(row.mediaId, episodes);
   }
   for (const decision of decisions.filter(item => item.status === 'matched').sort(compareCandidates)) {
     const { analysis, article, feed } = decision;
-    if (!analysis || analysis.seasonNumber === null || !article.torrentURL) continue;
+    if (!analysis || !article.torrentURL) continue;
     if (urls.has(article.torrentURL)) {
       outcomes.set(decision, { ...decision, status: 'duplicate', reason: '种子地址已有下载记录' });
       continue;
     }
+    const isMovie = rssMediaType(analysis.mediaType) === 'movie';
+    if (isMovie) {
+      const normalizedAnalysis: RssTitleAnalysis = {
+        ...analysis,
+        mediaType: 'movie',
+        seasonNumber: null,
+        isSeasonPackCandidate: false,
+        episodes: '',
+      };
+      if (identities.some(row => matchesBlockedRssMedia(row, normalizedAnalysis))) {
+        outcomes.set(decision, { ...decision, status: 'blocked', reason: '媒体已屏蔽，禁止再入库' });
+        continue;
+      }
+      let identity = resolveRssMedia(identities, normalizedAnalysis);
+      if (identity === 'ambiguous') {
+        outcomes.set(decision, { ...decision, status: 'needs_review', reason: '存在多个同名电影，待核对发行年份或名称' });
+        continue;
+      }
+      if (identity && (identity.isEnded || moviesDownloaded.has(identity.id))) {
+        outcomes.set(decision, { ...decision, status: 'duplicate', reason: '该电影已有下载记录' });
+        continue;
+      }
+      if (!identity) {
+        identity = {
+          id: randomUUID(), type: 'movie', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh,
+          releaseYear: normalizedAnalysis.releaseYear, seasonNumber: '', isEnded: true,
+          createdAt: null, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null,
+        };
+        identities.push(identity);
+        pendingMedia.push(identity);
+      } else {
+        identity.name ??= normalizedAnalysis.name;
+        identity.nameZh ??= normalizedAnalysis.nameZh;
+        identity.releaseYear ??= normalizedAnalysis.releaseYear;
+        identity.isEnded = true;
+        updatedMedia.set(identity.id, identity);
+      }
+      moviesDownloaded.add(identity.id);
+      const reason = decision.reason + '，未命中屏蔽词，电影默认全下载';
+      const row: PendingDownload = {
+        mediaId: identity.id, type: 'movie', episodes: '', title: article.title,
+        rssName: feed.name, rssLink: article.link ?? null, torrentURL: article.torrentURL, torrentHash: null,
+        reason, source: 'rss', status: 'pending', message: null, torrentFiles: null,
+      };
+      urls.add(article.torrentURL);
+      pending.push(row);
+      outcomes.set(decision, { ...decision, reason, episodes: '' });
+      continue;
+    }
+
+    if (analysis.seasonNumber === null) continue;
     const normalizedSeason = normalizeSeasons(analysis.seasonNumber);
     if (!normalizedSeason) continue;
     const normalizedAnalysis: RssTitleAnalysis = {
       ...analysis,
+      mediaType: 'series',
       seasonNumber: normalizedSeason,
       isSeasonPackCandidate: analysis.isSeasonPackCandidate || normalizedSeason.includes(','),
       episodes: normalizedSeason.includes(',') ? '' : analysis.episodes,
@@ -277,7 +360,7 @@ export function planRssDownloads(
       continue;
     }
     if (!identity) {
-      identity = { id: randomUUID(), name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
+      identity = { id: randomUUID(), type: 'series', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
         seasonNumber: normalizedSeason, isEnded: false, createdAt: null, endedAt: null,
         status: 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null };
       identities.push(identity);

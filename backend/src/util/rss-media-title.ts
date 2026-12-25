@@ -2,6 +2,9 @@ import { technicalCategories } from '../model/rss-media.model';
 import type { KnownRssMedia, RssTitleAnalysis, TechnicalCategory, TechnicalOption } from '../model/rss-media.model';
 
 const seasonPack = /全\s*(?:集|季|[0-9一二三四五六七八九十百两]+\s*[集季])/u;
+const moviePrefixHint = /电影|movies?|film/iu;
+const nonMoviePrefixHint = /电视剧|剧集|综艺|短剧|韩剧|美剧|日剧|tv\s*series|tv\s*shows|drama|anime|动漫|动画|纪录片|documentar|music|音乐|体育|sport/iu;
+const episodeMarkerHint = /(?<![a-z0-9])(?:S\d{1,3}|Season[\s._-]*\d{1,3}|EP?\d{1,4})(?![a-z0-9])|第\s*[\d零一二三四五六七八九十百两\s,，、\-–—~～至]+\s*[季集期]/iu;
 const signals: Partial<Record<TechnicalCategory, RegExp>> = {
   resolution: /\d{3,4}p|[248]k/gi,
   videoCodec: /[Hx][ ._-]?26[45]|HEVC|AVC|AV1|VP[89]|MPEG[ .-]?2/gi,
@@ -123,31 +126,51 @@ function matchSpecs(title: string, release: string, options: TechnicalOption[]) 
   return result;
 }
 
-/** 提取可用于查询媒体候选的年份和季号，整季或身份不明确的标题交给 AI。 */
-export function readRssTitleIdentity(title: string) {
+/** 提取可用于查询媒体候选的类型、年份和季号；跨平台兼容多种分类前缀与无前缀标题。 */
+export function readRssTitleIdentity(title: string): {
+  mediaType: 'series' | 'movie';
+  release: string;
+  releaseYear: number;
+  seasonNumber: string;
+} | null {
   if (seasonPack.test(title)) return null;
-  const release = title.replace(/^\s*\[[^\]]*\]\s*/, '').split('[')[0].trim();
+  const leadingMatch = /^\s*\[([^\]]*)\]\s*/u.exec(title);
+  const leadingTag = leadingMatch?.[1] ?? '';
+  const release = (leadingMatch ? title.slice(leadingMatch[0].length) : title).split('[')[0].trim();
   const years = new Set(release.match(/(?<!\d)(?:19|20)\d{2}(?![\da-z])/gi)?.map(Number));
+  if (years.size !== 1) return null;
+  const releaseYear = years.values().next().value!;
+
   const seasons = new Set([
     ...[...release.matchAll(/(?<![a-z0-9])S(\d{1,3})(?=E\d|[^a-z0-9]|$)/gi)].map(match => Number(match[1])),
     ...[...title.matchAll(/第\s*(\d{1,3})\s*季/gu)].map(match => Number(match[1])),
   ]);
-  if (years.size !== 1 || seasons.size !== 1) return null;
-  const season = seasons.values().next().value!;
-  return { release, releaseYear: years.values().next().value!, seasonNumber: String(season).padStart(2, '0') };
+  if (seasons.size === 1) {
+    // 电影前缀与季号冲突时不走本地快速识别，交由 AI 核对。
+    if (moviePrefixHint.test(leadingTag) && !nonMoviePrefixHint.test(leadingTag)) return null;
+    const season = seasons.values().next().value!;
+    return { mediaType: 'series', release, releaseYear, seasonNumber: String(season).padStart(2, '0') };
+  }
+  if (seasons.size > 1) return null;
+
+  // 无季号且前缀不含非电影类别、标题无任何集/期号时，可尝试匹配库中已知电影。
+  if (nonMoviePrefixHint.test(leadingTag) || episodeMarkerHint.test(title)) return null;
+  return { mediaType: 'movie', release, releaseYear, seasonNumber: '' };
 }
 
-/** 仅在历史媒体身份、分集和当前标题的字典参数均可确定时本地识别。 */
+/** 仅在历史媒体身份、分集（剧集）和当前标题的字典参数均可确定时本地识别。 */
 export function identifyKnownTitle(title: string, media: KnownRssMedia[], options: TechnicalOption[]): RssTitleAnalysis | null {
   const identity = readRssTitleIdentity(title);
   if (!identity) return null;
-  const { release, releaseYear, seasonNumber } = identity;
+  const { mediaType, release, releaseYear, seasonNumber } = identity;
   const chineseCandidates = new Map<string, KnownRssMedia>();
   const englishOnlyCandidates = new Map<string, KnownRssMedia>();
   const bilingualNames = new Set<string>();
   const lowerTitle = title.toLowerCase();
   for (const item of media) {
-    if (item.releaseYear !== releaseYear || item.seasonNumber !== seasonNumber) continue;
+    const itemType = item.type ?? 'series';
+    if (itemType !== mediaType || item.releaseYear !== releaseYear) continue;
+    if (mediaType === 'series' && item.seasonNumber !== seasonNumber) continue;
     const nameZh = item.nameZh?.trim();
     const name = item.name?.trim();
     const englishKey = name?.toLowerCase();
@@ -158,26 +181,52 @@ export function identifyKnownTitle(title: string, media: KnownRssMedia[], option
       if (englishKey) bilingualNames.add(englishKey);
       const existing = chineseCandidates.get(nameZh);
       chineseCandidates.set(nameZh, {
-        ...item, name: existing?.name ?? matchedEnglish, nameZh: existing?.nameZh ?? matchedChinese,
+        ...item, type: mediaType, name: existing?.name ?? matchedEnglish, nameZh: existing?.nameZh ?? matchedChinese,
       });
     } else if (englishKey) {
-      englishOnlyCandidates.set(englishKey, { ...item, name: matchedEnglish, nameZh: null });
+      englishOnlyCandidates.set(englishKey, { ...item, type: mediaType, name: matchedEnglish, nameZh: null });
     }
   }
   // 同季同年的纯英文记录与双语记录可以合并，多个中文片名仍视为歧义。
   for (const englishKey of bilingualNames) englishOnlyCandidates.delete(englishKey);
   if (chineseCandidates.size + englishOnlyCandidates.size !== 1) return null;
   const item = chineseCandidates.values().next().value ?? englishOnlyCandidates.values().next().value!;
-  const episodes = explicitEpisodes(title, release);
   const specs = matchSpecs(title, release, options);
-  if (!episodes || !specs || ![...specs.values()].some(values => values.length)) return null;
+  if (!specs || ![...specs.values()].some(values => values.length)) return null;
+  if (mediaType === 'movie') {
+    return {
+      mediaType: 'movie',
+      name: item.name,
+      nameZh: item.nameZh,
+      releaseYear: item.releaseYear,
+      seasonNumber: null,
+      episodes: '',
+      resolution: specs.get('resolution')?.[0] ?? null,
+      videoCodec: specs.get('videoCodec')?.[0] ?? null,
+      audioCodec: specs.get('audioCodec')?.[0] ?? null,
+      releaseGroup: specs.get('releaseGroup')?.[0] ?? null,
+      dynamicRanges: specs.get('dynamicRange') ?? [],
+      isSeasonPackCandidate: false,
+      parseStatus: 'parsed',
+      parseError: null,
+    };
+  }
+  const episodes = explicitEpisodes(title, release);
+  if (!episodes) return null;
   return {
-    ...item, episodes,
+    mediaType: 'series',
+    name: item.name,
+    nameZh: item.nameZh,
+    releaseYear: item.releaseYear,
+    seasonNumber: item.seasonNumber,
+    episodes,
     resolution: specs.get('resolution')?.[0] ?? null,
     videoCodec: specs.get('videoCodec')?.[0] ?? null,
     audioCodec: specs.get('audioCodec')?.[0] ?? null,
     releaseGroup: specs.get('releaseGroup')?.[0] ?? null,
     dynamicRanges: specs.get('dynamicRange') ?? [],
-    isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
+    isSeasonPackCandidate: false,
+    parseStatus: 'parsed',
+    parseError: null,
   };
 }

@@ -8,6 +8,7 @@ import { SystemConfigService } from './system-config.service';
 export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
 export type JellyfinPosterImage = { contentType: string; buffer: Buffer };
 export type JellyfinSeriesSummary = { id: string; name: string; path: string | null };
+export type JellyfinMovieSummary = { id: string; name: string; path: string | null };
 export type JellyfinSeasonSummary = { id: string; seasonNumber: number | null; path: string | null };
 export type JellyfinLibrarySummary = { id: string; name: string; collectionType: string | null };
 export type JellyfinRemoteUser = {
@@ -222,10 +223,20 @@ export class JellyfinClient {
 
   /** 按关键词搜索剧集条目及其路径，供清理和屏蔽联动定位目标。 */
   async searchSeries(keyword: string): Promise<JellyfinSeriesSummary[]> {
+    return this.searchMediaItems('Series', keyword);
+  }
+
+  /** 按关键词搜索电影条目及其路径，供清理和屏蔽联动定位目标。 */
+  async searchMovies(keyword: string): Promise<JellyfinMovieSummary[]> {
+    return this.searchMediaItems('Movie', keyword);
+  }
+
+  /** 按类型与关键词搜索 Jellyfin 作品条目及其路径。 */
+  private async searchMediaItems(itemType: 'Series' | 'Movie', keyword: string): Promise<JellyfinSeriesSummary[]> {
     const term = keyword.trim();
     if (!term) return [];
     const items = await this.items({
-      Recursive: 'true', IncludeItemTypes: 'Series', SearchTerm: term, Fields: 'Path', Limit: '50',
+      Recursive: 'true', IncludeItemTypes: itemType, SearchTerm: term, Fields: 'Path', Limit: '50',
     });
     return items.flatMap(item => {
       const id = jellyfinId(item.Id);
@@ -236,12 +247,22 @@ export class JellyfinClient {
 
   /** 分页读取指定剧集媒体库下的全部剧集条目及其路径，供搜索因译名或简繁差异未命中时按路径兜底核对。 */
   async listSeries(libraryId: string): Promise<JellyfinSeriesSummary[]> {
+    return this.listMediaItems(libraryId, 'Series');
+  }
+
+  /** 分页读取指定电影媒体库下的全部电影条目及其路径，供搜索未命中时按路径兜底核对。 */
+  async listMovies(libraryId: string): Promise<JellyfinMovieSummary[]> {
+    return this.listMediaItems(libraryId, 'Movie');
+  }
+
+  /** 分页读取指定媒体库下某一类型的全部作品条目及其路径。 */
+  private async listMediaItems(libraryId: string, itemType: 'Series' | 'Movie'): Promise<JellyfinSeriesSummary[]> {
     const result: JellyfinSeriesSummary[] = [];
     const seen = new Set<string>();
     const limit = 200;
     for (let offset = 0; offset < 10_000; offset += limit) {
       const items = await this.items({
-        ParentId: libraryId, Recursive: 'true', IncludeItemTypes: 'Series',
+        ParentId: libraryId, Recursive: 'true', IncludeItemTypes: itemType,
         SortBy: 'SortName', SortOrder: 'Ascending', Fields: 'Path',
         StartIndex: String(offset), Limit: String(limit), CollapseBoxSetItems: 'false',
       });

@@ -7,6 +7,7 @@
 .panel > .heading { margin-bottom: 12px; }
 .configPanel { width: 100%; }
 .recordActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 12px; }
+.recordFilters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
 .mediaSearch { width: min(100%, 280px); }
 .recordButtons { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .activeToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; margin-bottom: 14px; }
@@ -33,6 +34,7 @@
 .sourcesAlert { margin-bottom: 14px; }
 .panel [hidden], .panel[hidden] { display: none; }
 .settingPairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+.settingTriples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 16px; }
 .number { width: 100%; }
 .parameterToolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
 .parameterToolbar p { margin: 0; font-size: 13px; color: var(--muted); }
@@ -52,6 +54,8 @@
 .parameterEmptyState { padding: 28px 16px; border: 1px dashed var(--line); border-radius: 12px; background: var(--surface-subtle); }
 .nameCell { overflow-wrap: anywhere; }
 .mediaName { display: grid; gap: 2px; min-width: 0; }
+.mediaNameRow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.mediaNameRow :global(.ant-tag) { margin-inline-end: 0; }
 .mediaNamePrimary { color: var(--ink); line-height: 1.4; }
 .mediaNameSecondary { color: var(--muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
 .drawerTitle { display: grid; gap: 2px; min-width: 0; }
@@ -88,11 +92,12 @@
 .notificationForm { border-top: 1px solid var(--line); padding-top: 16px; }
 @media (max-width: 767px) {
   .panel { padding: 12px; }
-  .settingPairs { column-gap: 8px; }
+  .settingPairs, .settingTriples { column-gap: 8px; }
   .notificationEvents { grid-template-columns: minmax(0, 1fr); }
   .notificationForm .notificationEvents { gap: 0; }
 }
 @media (max-width: 640px) {
-  .settingPairs { grid-template-columns: minmax(0, 1fr); }
+  .settingPairs, .settingTriples { grid-template-columns: minmax(0, 1fr); }
+  .recordFilters { width: 100%; }
   .mediaSearch { width: 100%; }
 }

@@ -5,7 +5,7 @@ const { QBittorrentDownloadClient } = require('../src/service/qbittorrent-downlo
 const { RssDownloadQueueService } = require('../src/service/rss-download-queue.service.ts');
 const { RssDownloadSyncService } = require('../src/service/rss-download-sync.service.ts');
 const { episodeSaveDirectoryName, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles, hasExpectedFilePriorities } = require('../src/util/rss-download-files.ts');
-const { manualTorrentSelection } = require('../src/util/rss-torrent-sync.ts');
+const { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } = require('../src/util/rss-torrent-sync.ts');
 
 function file(index, name, priority = 1) { return { index, name, priority }; }
 const recordId = 'ae7b923a-1a22-4d47-aa76-cad645773f4a';
@@ -50,7 +50,7 @@ test('selects the overlap when a torrent lists different episodes from its title
 });
 
 async function queueHarness(t) {
-  const settings = { enabled:true, episodeCategory:'episodes', seasonCategory:'seasons', queueAddIntervalSeconds:10 };
+  const settings = { enabled:true, episodeCategory:'episodes', seasonCategory:'seasons', movieCategory:'movies', queueAddIntervalSeconds:10 };
   const torrent = {hash:'a'.repeat(40),tags:'',state:'stoppedDL',category:'episodes',progress:0};
   const files = [file(8,'North.Shore.S01E05.mkv'),file(15,'North.Shore.S01E06.mkv'),file(21,'North.Shore.S01E07.mkv')];
   const requests = [];
@@ -66,7 +66,7 @@ async function queueHarness(t) {
     const json = value => res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(value));
     switch (url.pathname) {
       case '/qbt/api/v2/app/version': return res.end('v5.2.3');
-      case '/qbt/api/v2/torrents/categories': return json({ episodes: {name:'episodes'}, seasons: {name:'seasons'} });
+      case '/qbt/api/v2/torrents/categories': return json({ episodes: {name:'episodes'}, seasons: {name:'seasons'}, movies: {name:'movies'} });
       case '/qbt/api/v2/torrents/info':
         if (url.searchParams.has('hashes')) checks.push('info');
         return json(torrent.tags && (readTags().includes(url.searchParams.get('tag')) || url.searchParams.get('hashes') === torrent.hash) ? [torrent] : []);
@@ -1085,4 +1085,77 @@ test('listActive aggregates managed active/needs_review tasks read-only, checks 
   });
   assert.deepEqual(empty.items, []);
   assert.equal(qbConnectCalls, connectsBeforeEmpty);
+});
+
+test('movie queue downloads all files without filePrio, prefixes independent top folder, and skips file selection for single-file or BDMV movies', async t => {
+  const h = await queueHarness(t);
+  const root = 'Without.Remorse.2026.2160p.WEB-DL.H265-HHWEB';
+  h.row.type = 'movie';
+  h.row.episodes = '';
+  h.row.media = { id: 'media', type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', seasonNumber: '', releaseYear: 2026, mixedDir: null };
+  h.torrent.category = 'movies';
+  h.torrent.save_path = '/Medias/movies';
+  h.torrent.content_path = `/Medias/movies/${root}`;
+  // 模拟多文件（视频 + 字幕 + NFO + 花絮），电影分支默认全下载，不调用 filePrio。
+  h.files.splice(0, h.files.length,
+    file(0, `${root}/Without.Remorse.2026.mkv`, 1),
+    file(1, `${root}/Without.Remorse.2026.ass`, 1),
+    file(2, `${root}/Sample.mkv`, 1),
+    file(3, `${root}/README.nfo`, 1),
+  );
+
+  await h.queue.runOnce();
+  h.callback();
+  await h.next();
+
+  assert.equal(h.requests.some(r => r.action === 'filePrio'), false);
+  assert.deepEqual(h.requests.map(r => r.action), ['add', 'renameFolder', 'addTags', 'deleteTags', 'start']);
+  assert.equal(h.requests[0].category, 'movies');
+  assert.equal(h.requests[1].oldPath, root);
+  assert.equal(h.requests[1].newPath, `无名火之歃血同盟.${root}`);
+  assert.deepEqual(h.row.torrentFiles, [0, 1, 2, 3]);
+  assert.equal(h.row.episodes, '');
+  assert.equal(h.mediaUpdates.length, 0);
+
+  // 单文件电影不生成 .Mixed 目录也不改名，同样不调用 filePrio。
+  const single = await queueHarness(t);
+  single.row.type = 'movie';
+  single.row.episodes = '';
+  single.row.media = { id: 'media', type: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: '', releaseYear: 2026, mixedDir: null };
+  single.torrent.category = 'movies';
+  single.torrent.save_path = '/Medias/movies';
+  single.torrent.content_path = '/Medias/movies/Mu.Hou.Zhi.Yan.2026.mkv';
+  single.files.splice(0, single.files.length, file(0, 'Mu.Hou.Zhi.Yan.2026.mkv', 1));
+
+  await single.queue.runOnce();
+  single.callback();
+  await single.next();
+
+  assert.equal(single.requests.some(r => r.action === 'filePrio'), false);
+  assert.equal(single.requests.some(r => r.action === 'renameFolder' || r.action === 'renameFile'), false);
+  assert.deepEqual(single.row.torrentFiles, [0]);
+  assert.equal(single.mediaUpdates.length, 0);
+});
+
+test('manual movie category helpers resolve category uniquely, keep all enabled files, and detect movie completion', () => {
+  assert.equal(manualDownloadType('movies', 'episodes', 'seasons', 'movies'), 'movie');
+  assert.equal(manualDownloadType('episodes', 'episodes', 'seasons', 'movies'), 'episode');
+  assert.equal(manualDownloadType('seasons', 'episodes', 'seasons', 'movies'), 'season');
+  // 电影分类与分集或全集分类重名时拒绝歧义导入。
+  assert.equal(manualDownloadType('shared', 'shared', 'seasons', 'shared'), undefined);
+
+  const bdmvFiles = [
+    { index: 0, name: 'Movie/BDMV/index.bdmv', priority: 1, progress: 1 },
+    { index: 1, name: 'Movie/BDMV/STREAM/00001.m2ts', priority: 1, progress: 1 },
+    { index: 2, name: 'Movie/Extras/trailer.mkv', priority: 0, progress: 0 },
+  ];
+  assert.deepEqual(manualMovieSelection(bdmvFiles), { torrentFiles: [0, 1], episodes: '' });
+  assert.equal(
+    observedTorrentStatus({ state: 'uploading', progress: 1 }, bdmvFiles, [0, 1], true),
+    'completed',
+  );
+  assert.equal(
+    observedTorrentStatus({ state: 'downloading', progress: 0.5 }, bdmvFiles, [0, 1], true),
+    'downloading',
+  );
 });

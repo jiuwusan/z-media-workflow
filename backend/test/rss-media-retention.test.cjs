@@ -21,6 +21,8 @@ function createHarness({
   jellyfinSeriesByTerm = new Map(),
   jellyfinSeriesByLibrary = new Map(),
   jellyfinSeasonsBySeries = new Map(),
+  jellyfinMoviesByTerm = new Map(),
+  jellyfinMoviesByLibrary = new Map(),
   qbOffline = false,
   jellyfinState = 'ok',
 } = {}) {
@@ -117,6 +119,15 @@ function createHarness({
       listedLibraries.push(libraryId);
       if (jellyfinState === 'list_error') throw new Error('list series timeout');
       return jellyfinSeriesByLibrary.get(libraryId) ?? [];
+    },
+    searchMovies: async term => {
+      searchTerms.push(term);
+      return jellyfinMoviesByTerm.get(term) ?? [];
+    },
+    listMovies: async libraryId => {
+      listedLibraries.push(libraryId);
+      if (jellyfinState === 'list_error') throw new Error('list movies timeout');
+      return jellyfinMoviesByLibrary.get(libraryId) ?? [];
     },
     seriesSeasons: async seriesId => jellyfinSeasonsBySeries.get(seriesId) ?? [],
     deleteItem: async itemId => {
@@ -587,4 +598,85 @@ test('blockMedia retry clears stale cleanupNote once Jellyfin no longer contains
   assert.equal(retried.status, 'blocked');
   assert.equal(retried.cleanupNote, null);
   assert.equal(h.media.get('m-stale').cleanupNote, null);
+});
+
+test('expired cleanup and manual block delete matching Jellyfin movies via movie libraries and mark recognition removed', async () => {
+  const movieHash = 'e'.repeat(40);
+  const movieJfId = '1'.repeat(32);
+  const wrongYearJfId = '2'.repeat(32);
+  const h = createHarness({
+    libraries: [
+      { id: 'lib-tv', name: '剧集', mediaType: 'series', locations: ['/media/tv'] },
+      { id: 'lib-movie', name: '电影', mediaType: 'movie', locations: ['/media/movies'] },
+    ],
+    mediaList: [{
+      id: 'm-movie-expired', type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟',
+      releaseYear: 2026, seasonNumber: '', isEnded: true, endedAt: endedOld, status: 'active',
+      statusUpdatedAt: null, cleanupNote: null,
+    }],
+    recordsList: [{
+      id: 'r-movie-1', mediaId: 'm-movie-expired', type: 'movie', episodes: '',
+      rssName: 'HHClub', source: 'rss', status: 'completed', torrentHash: movieHash, torrentFiles: [0],
+    }],
+    torrents: [{
+      hash: movieHash, state: 'stalledUP', category: 'movies', tags: ['HHClub'], progress: 1,
+      savePath: '/media/movies', contentPath: '/media/movies/无名火之歃血同盟.Without.Remorse.2026',
+    }],
+    filesByHash: new Map([[movieHash, [{ index: 0, name: '无名火之歃血同盟.Without.Remorse.2026/Without.Remorse.2026.mkv', priority: 1 }]]]),
+    jellyfinMoviesByTerm: new Map([
+      ['无名火之歃血同盟', [
+        { id: wrongYearJfId, name: '无名火之歃血同盟', path: '/media/movies/Without.Remorse.2021.mkv' },
+        { id: movieJfId, name: '无名火之歃血同盟', path: '/media/movies/无名火之歃血同盟.Without.Remorse.2026/Without.Remorse.2026.mkv' },
+      ]],
+    ]),
+  });
+
+  await h.service.runExpiredCleanupOnce(now);
+  assert.deepEqual(h.deletedHashes, [movieHash]);
+  assert.deepEqual(h.deletedJellyfinIds, [movieJfId]);
+  assert.equal(h.media.get('m-movie-expired').status, 'cleaned');
+  assert.equal(h.media.get('m-movie-expired').cleanupNote, null);
+  assert.deepEqual(h.recognitionUpdates.map(u => u.criteria.jellyfinItemId), [movieJfId]);
+
+  // 搜索未命中（译名不同）时兜底遍历电影库按路径精确匹配并删除。
+  const blockJfId = '3'.repeat(32);
+  const blockHarness = createHarness({
+    libraries: [{ id: 'lib-movie', name: '电影', mediaType: 'movie', locations: ['/media/movies'] }],
+    mediaList: [{
+      id: 'm-movie-block', type: 'movie', name: 'Adhure Hum Adhure Tum', nameZh: '不完整的我们',
+      releaseYear: 2026, seasonNumber: '', isEnded: true, endedAt: endedRecent, status: 'active',
+      statusUpdatedAt: null, cleanupNote: null,
+    }],
+    jellyfinMoviesByTerm: new Map(),
+    jellyfinMoviesByLibrary: new Map([['lib-movie', [
+      { id: blockJfId, name: 'Incomplete Us', path: '/media/movies/Adhure.Hum.Adhure.Tum.2026.2160p.mkv' },
+    ]]]),
+  });
+  const blocked = await blockHarness.service.blockMedia('m-movie-block', now);
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.cleanupNote, null);
+  assert.deepEqual(blockHarness.deletedJellyfinIds, [blockJfId]);
+  assert.deepEqual(blockHarness.listedLibraries, ['lib-movie']);
+});
+
+test('JellyfinClient.searchMovies and listMovies query IncludeItemTypes=Movie', async t => {
+  const queries = [];
+  const idA = 'a'.repeat(32);
+  const idB = 'b'.repeat(32);
+  const server = createServer((req, res) => {
+    queries.push(req.url);
+    const url = new URL(req.url, 'http://127.0.0.1');
+    assert.equal(url.searchParams.get('IncludeItemTypes'), 'Movie');
+    const items = url.searchParams.has('SearchTerm')
+      ? [{ Id: idA, Name: '幕后之眼', Path: '/media/movies/幕后之眼.2026.mkv' }]
+      : [{ Id: idB, Name: '不完整的我们', Path: '/media/movies/Adhure.Hum.Adhure.Tum.2026.mkv' }];
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ Items: items }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const client = new JellyfinClient(`http://127.0.0.1:${server.address().port}`, 'secret-key');
+  assert.deepEqual(await client.searchMovies('幕后之眼'), [{ id: idA, name: '幕后之眼', path: '/media/movies/幕后之眼.2026.mkv' }]);
+  assert.deepEqual(await client.listMovies('lib-movie'), [{ id: idB, name: '不完整的我们', path: '/media/movies/Adhure.Hum.Adhure.Tum.2026.mkv' }]);
+  assert.equal(queries.length, 2);
 });

@@ -3,11 +3,29 @@ import type { RssDownloadType } from '../model/rss-media-record.entity';
 import { fileSeasonEpisodes, isMainTorrentVideo } from './rss-download-files';
 import { parseSeasonList } from './rss-media-title';
 
-/** 确认新增事件中的分类唯一对应分集或全集。 */
-export function manualDownloadType(category: string, episode: string | null, season: string | null): RssDownloadType | undefined {
-  if (!category || episode === season) return undefined;
-  if (category === episode) return 'episode';
-  if (category === season) return 'season';
+/** 确认新增事件中的分类唯一对应分集、全集或电影。 */
+export function manualDownloadType(
+  category: string,
+  episode: string | null,
+  season: string | null,
+  movie: string | null = null,
+): RssDownloadType | undefined {
+  if (!category) return undefined;
+  const matches: RssDownloadType[] = [];
+  if (category === episode) matches.push('episode');
+  if (category === season) matches.push('season');
+  if (category === movie) matches.push('movie');
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** 用已启用的文件索引生成手动电影下载记录（默认全下载，不做集号过滤）。 */
+export function manualMovieSelection(files: QBittorrentQueueFile[]) {
+  const selected = files.filter(file => file.priority > 0);
+  if (!selected.length || new Set(selected.map(file => file.index)).size !== selected.length) return;
+  return {
+    torrentFiles: selected.map(file => file.index),
+    episodes: '',
+  };
 }
 
 /** 用已启用的正片生成手动下载记录；多季合集按分号分段记录各季集号。 */
@@ -35,9 +53,19 @@ export function manualTorrentSelection(files: QBittorrentQueueFile[], seasonNumb
   };
 }
 
-/** 依据上游任务和已确认的文件索引推导可持久化状态。 */
-export function observedTorrentStatus(torrent: QBittorrentQueueTorrent, files: QBittorrentQueueFile[], wanted: number[]) {
-  if (wanted.length && wanted.every(index => files.some(file => file.index === index && file.priority > 0 && file.progress === 1))) {
+/** 依据上游任务和已确认的文件索引推导可持久化状态；电影以启用文件全部完成或整体进度 100% 为准。 */
+export function observedTorrentStatus(
+  torrent: QBittorrentQueueTorrent,
+  files: QBittorrentQueueFile[],
+  wanted: number[],
+  isMovie = false,
+) {
+  if (isMovie) {
+    const enabled = files.filter(file => file.priority > 0);
+    if (torrent.progress === 1 && (!files.length || (enabled.length > 0 && enabled.every(file => file.progress === 1)))) {
+      return 'completed' as const;
+    }
+  } else if (wanted.length && wanted.every(index => files.some(file => file.index === index && file.priority > 0 && file.progress === 1))) {
     return 'completed' as const;
   }
   if (['downloading', 'forcedDL'].includes(torrent.state)) return 'downloading' as const;

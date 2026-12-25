@@ -17,13 +17,16 @@ export class RssMediaCatalogService {
     return repository.find({ order: { category: 'ASC', priority: 'ASC', value: 'ASC' } });
   }
 
-  /** 按标题的明确年份和季号查媒体，后续本地识别再核对名称。 */
+  /** 按标题的明确类型、年份和季号查媒体，后续本地识别再核对名称。 */
   async listKnownMedia(title: string): Promise<KnownRssMedia[]> {
     const identity = readRssTitleIdentity(title);
     if (!identity) return [];
-    const { releaseYear, seasonNumber } = identity;
+    const { mediaType, releaseYear, seasonNumber } = identity;
     return (await this.database.getRepository(RssMedia)).find({
-      where: { releaseYear, seasonNumber }, select: { name: true, nameZh: true, releaseYear: true, seasonNumber: true },
+      where: mediaType === 'movie'
+        ? { type: 'movie', releaseYear }
+        : { type: 'series', releaseYear, seasonNumber },
+      select: { type: true, name: true, nameZh: true, releaseYear: true, seasonNumber: true },
     });
   }
 

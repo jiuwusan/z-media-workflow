@@ -433,3 +433,65 @@ test('multi-season pack plans as ended season record and defers overlapping sing
   assert.equal(second.pending.length, 1);
   assert.equal(second.pendingMedia[0].seasonNumber, '03');
 });
+
+test('movies use movieCategory safety switch, pick highest-priority version per batch, deduplicate across batches, and isolate from same-name series', () => {
+  const movieSettings = parseRssDownloadPreferences({ ...preferences, movieCategory: 'movies' }).settings;
+  const noMovieSettings = parseRssDownloadPreferences(preferences).settings;
+  assert.equal(noMovieSettings.movieCategory, null);
+  assert.equal(movieSettings.movieCategory, 'movies');
+
+  const movieAnalysis = {
+    mediaType: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: null, releaseYear: 2026,
+    episodes: '', resolution: '1080p', videoCodec: 'H265', audioCodec: 'AAC',
+    releaseGroup: 'HDSWEB', dynamicRanges: [], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
+  };
+  const allCategories = ['episodes', 'seasons', 'movies'];
+
+  // 未配置 movieCategory 时电影返回 category_unavailable，不误入队。
+  const mNoCat = filterRssCandidate(entry('M-1080', 'a', movieAnalysis), options, noMovieSettings, allCategories);
+  assert.equal(mNoCat.status, 'category_unavailable');
+  assert.equal(mNoCat.reason, '电影分类不可用');
+
+  // 同批出现同电影 2160p（优先级 10）与 1080p（优先级 5），择优只入队 1080p，另一条标为 duplicate。
+  const m1080 = filterRssCandidate(entry('M-1080', 'a', { ...movieAnalysis, resolution: '1080p' }), options, movieSettings, allCategories);
+  const m2160 = filterRssCandidate(entry('M-2160', 'b', { ...movieAnalysis, resolution: '2160p' }), options, movieSettings, allCategories);
+  assert.equal(m1080.status, 'matched');
+  assert.equal(m1080.category, 'movies');
+  const first = planRssDownloads([m2160, m1080], [], []);
+  assert.equal(first.pending.length, 1);
+  assert.equal(first.pending[0].type, 'movie');
+  assert.equal(first.pending[0].title, 'M-1080');
+  assert.equal(first.pending[0].episodes, '');
+  assert.equal(first.pendingMedia.length, 1);
+  assert.equal(first.pendingMedia[0].type, 'movie');
+  assert.equal(first.pendingMedia[0].seasonNumber, '');
+  assert.equal(first.pendingMedia[0].isEnded, true);
+  assert.deepEqual(first.decisions.map(item => [item.article.id, item.status]), [
+    ['M-2160', 'duplicate'],
+    ['M-1080', 'matched'],
+  ]);
+
+  // 跨批再出现同片名其他版本不洗版；但同名剧集仍可独立入库，互不干扰。
+  const mLater = filterRssCandidate(entry('M-LATER', 'b', { ...movieAnalysis, resolution: '2160p' }), options, movieSettings, allCategories);
+  const sameNameSeries = filterRssCandidate(entry('S-EP1', 'a', {
+    mediaType: 'series', name: null, nameZh: '幕后之眼', seasonNumber: '01', releaseYear: 2026, episodes: '01',
+  }), options, movieSettings, allCategories);
+  const second = planRssDownloads([mLater, sameNameSeries], first.pendingMedia, first.pending);
+  assert.deepEqual(second.decisions.map(item => [item.article.id, item.status]), [
+    ['M-LATER', 'duplicate'],
+    ['S-EP1', 'matched'],
+  ]);
+  assert.equal(second.pending.length, 1);
+  assert.equal(second.pending[0].type, 'episode');
+
+  // 屏蔽电影仅阻断同片名电影，不阻断同名剧集，且严格核对双方非空年份。
+  const blockedMovie = {
+    id: 'blocked-movie', type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟',
+    releaseYear: 2026, seasonNumber: '', isEnded: true, createdAt: null, endedAt: null,
+    status: 'blocked', statusUpdatedAt: new Date(), cleanupNote: null, mixedDir: null,
+  };
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: 'without remorse', nameZh: null, releaseYear: 2026, seasonNumber: null }), true);
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: null, nameZh: '无名火之歃血同盟', releaseYear: null, seasonNumber: null }), true);
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'movie', name: 'Without Remorse', nameZh: null, releaseYear: 2021, seasonNumber: null }), false);
+  assert.equal(matchesBlockedRssMedia(blockedMovie, { mediaType: 'series', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: 2026, seasonNumber: '01' }), false);
+});

@@ -1,4 +1,5 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import type { RssMediaType } from '../model/rss-media.entity';
 import type { RssTitleAnalysis, TechnicalCategory } from '../model/rss-media.model';
 import { canonicalSpec, normalizeEpisodes, normalizeSeasons } from '../util/rss-media-title';
 import { isJsonObject } from '../util/rss-items';
@@ -24,14 +25,22 @@ function parseAiSeasons(value: unknown): string | null | undefined {
   return normalizeSeasons(value) ?? undefined;
 }
 
+/** 校验媒体类型字段；缺省兼容旧结构，仅允许 series、movie 或 null。 */
+function parseAiMediaType(value: unknown): RssMediaType | null | undefined {
+  if (value === undefined) return 'series';
+  if (value === null || value === 'series' || value === 'movie') return value;
+  return undefined;
+}
+
 /** 将上游 JSON 校验为本项目的标题识别结果。 */
 function readAnalysis(payload: unknown): RssTitleAnalysis {
   if (!isJsonObject(payload)) throw new Error(invalidResponse);
-  const { name, nameZh, seasonNumber, releaseYear, episodes, resolution, videoCodec, audioCodec, releaseGroup,
+  const { mediaType: rawMediaType, name, nameZh, seasonNumber, releaseYear, episodes, resolution, videoCodec, audioCodec, releaseGroup,
     dynamicRanges, isSeasonPackCandidate, parseStatus, parseError } = payload;
+  const mediaType = parseAiMediaType(rawMediaType);
   const normalizedSeasons = parseAiSeasons(seasonNumber);
   const normalized = typeof episodes === 'string' && episodes.length <= 3000 ? normalizeEpisodes(episodes) : null;
-  if (!nullableText(name, 255) || !nullableText(nameZh, 255) || !nullableText(parseError, 500)
+  if (mediaType === undefined || !nullableText(name, 255) || !nullableText(nameZh, 255) || !nullableText(parseError, 500)
       || normalizedSeasons === undefined || !nullableInteger(releaseYear, 1800, 2199) || normalized === null
       || !nullableText(resolution, 128) || !nullableText(videoCodec, 128) || !nullableText(audioCodec, 128)
       || !nullableText(releaseGroup, 128) || !Array.isArray(dynamicRanges) || dynamicRanges.length > 10
@@ -41,16 +50,27 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
   }
   const multiSeason = Boolean(normalizedSeasons?.includes(','));
   const hasName = Boolean(name || nameZh);
-  if (parseStatus === 'parsed'
-    ? (!hasName || normalizedSeasons === null || (!normalized && !isSeasonPackCandidate)
-      || (multiSeason && !isSeasonPackCandidate) || parseError !== null)
-    : !parseError) {
+  if (parseStatus === 'parsed') {
+    if (!hasName || parseError !== null) throw new Error(invalidResponse);
+    if (mediaType === 'movie') {
+      if (normalizedSeasons !== null || normalized !== '' || isSeasonPackCandidate) {
+        throw new Error(invalidResponse);
+      }
+    } else if (mediaType === 'series') {
+      if (normalizedSeasons === null || (!normalized && !isSeasonPackCandidate) || (multiSeason && !isSeasonPackCandidate)) {
+        throw new Error(invalidResponse);
+      }
+    } else {
+      throw new Error(invalidResponse);
+    }
+  } else if (!parseError) {
     throw new Error(invalidResponse);
   }
   const spec = (category: TechnicalCategory, value: string | null) => value === null ? null : canonicalSpec(category, value);
   return {
+    mediaType,
     name: name?.trim() ?? null, nameZh: nameZh?.trim() ?? null, seasonNumber: normalizedSeasons, releaseYear,
-    episodes: multiSeason ? '' : normalized,
+    episodes: mediaType === 'movie' || multiSeason ? '' : normalized,
     resolution: spec('resolution', resolution), videoCodec: spec('videoCodec', videoCodec),
     audioCodec: spec('audioCodec', audioCodec), releaseGroup: releaseGroup?.trim() ?? null,
     dynamicRanges: [...new Set(dynamicRanges.map(value => canonicalSpec('dynamicRange', value)))],

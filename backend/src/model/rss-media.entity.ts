@@ -1,18 +1,27 @@
 import { Column, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 
-/** 媒体剧季的生命周期状态：正常、永久保留、已到期删除、已屏蔽。 */
+/** RSS 媒体作品类型：剧集（含综艺/短剧）或电影。 */
+export type RssMediaType = 'series' | 'movie';
+
+/** 媒体作品的生命周期状态：正常、永久保留、已到期删除、已屏蔽。 */
 export type RssMediaStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked';
 
-/** 保存 RSS 下载所识别的作品和剧季，供多条种子记录关联。 */
+/** 保存 RSS 下载所识别的作品（剧集按季、电影按部），供多条种子记录关联。 */
 @Entity('rss_media')
 @Index('IX_rss_media_season_year', ['seasonNumber', 'releaseYear'])
 @Index('IX_rss_media_name_season_year', ['name', 'seasonNumber', 'releaseYear'])
 @Index('IX_rss_media_name_zh_season_year', ['nameZh', 'seasonNumber', 'releaseYear'])
+@Index('IX_rss_media_type_name_year', ['type', 'name', 'releaseYear'])
+@Index('IX_rss_media_type_name_zh_year', ['type', 'nameZh', 'releaseYear'])
 @Index('IX_rss_media_status_ended', ['status', 'isEnded', 'endedAt'])
 export class RssMedia {
-  /** 媒体的 UUID 标识，每个作品的每一季独立关联下载记录。 */
+  /** 媒体的 UUID 标识，剧集按季独立、电影按部独立关联下载记录。 */
   @PrimaryGeneratedColumn('uuid')
   id!: string;
+
+  /** 作品类型，默认 series 以向后兼容既有剧集数据。 */
+  @Column({ type: 'varchar', length: 16, default: 'series' })
+  type!: RssMediaType;
 
   /** 英文作品名，未明确时留空。 */
   @Column({ type: 'varchar', length: 255, nullable: true })
@@ -26,8 +35,8 @@ export class RssMedia {
   @Column({ name: 'release_year', type: 'smallint', unsigned: true, nullable: true })
   releaseYear!: number | null;
 
-  /** 规范两位季号，多季合集以半角逗号升序分隔（如 01、01,02）。 */
-  @Column({ name: 'season_number', type: 'varchar', length: 128 })
+  /** 剧集规范两位季号，多季合集以半角逗号升序分隔（如 01、01,02）；电影固定为空字符串。 */
+  @Column({ name: 'season_number', type: 'varchar', length: 128, default: '' })
   seasonNumber!: string;
 
   /** 是否仍有关联的全集下载记录，包含待添加或失败的记录。 */

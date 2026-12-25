@@ -60,18 +60,18 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
   /** 停止领取，已保存的中间状态由下一次启动恢复。 */
   onApplicationShutdown(): void { this.stopped = true; clearTimeout(this.timer); }
 
-  /** 返回媒体列表，每部作品每季一条记录，按创建时间倒序排列。 */
+  /** 返回媒体列表，剧集按作品每季一行、电影按部一行，按创建时间倒序排列。 */
   async listMedia() {
     const repository = await this.database.getRepository(RssMedia);
     const rows = await repository.find({
       select: {
-        id: true, name: true, nameZh: true, releaseYear: true, seasonNumber: true,
+        id: true, type: true, name: true, nameZh: true, releaseYear: true, seasonNumber: true,
         createdAt: true, isEnded: true, endedAt: true, status: true, statusUpdatedAt: true, cleanupNote: true,
       },
       order: { createdAt: 'DESC', nameZh: 'ASC', name: 'ASC', releaseYear: 'ASC', seasonNumber: 'ASC', id: 'ASC' },
     });
-    return { items: rows.map(({ id, name, nameZh, releaseYear, seasonNumber, createdAt, isEnded, endedAt, status, statusUpdatedAt, cleanupNote }) => ({
-      id, name, nameZh, displayName: nameZh ?? name, releaseYear, seasonNumber, createdAt, isEnded, endedAt, status, statusUpdatedAt, cleanupNote,
+    return { items: rows.map(({ id, type, name, nameZh, releaseYear, seasonNumber, createdAt, isEnded, endedAt, status, statusUpdatedAt, cleanupNote }) => ({
+      id, type: type ?? 'series', name, nameZh, displayName: nameZh ?? name, releaseYear, seasonNumber, createdAt, isEnded, endedAt, status, statusUpdatedAt, cleanupNote,
     })) };
   }
 
@@ -107,11 +107,12 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         const media = await mediaRepo.findOneBy({ id: mediaId });
         if (!media) throw new NotFoundException('RSS 媒体记录不存在');
         if (media.status !== 'blocked') throw new ConflictException('当前剧季未处于屏蔽状态');
-        const oldestSeason = await manager.getRepository(RssMediaRecord).findOne({
-          where: { mediaId, type: 'season' }, select: { createdAt: true }, order: { createdAt: 'ASC' },
+        const endRecordType = media.type === 'movie' ? 'movie' : 'season';
+        const oldestEnded = await manager.getRepository(RssMediaRecord).findOne({
+          where: { mediaId, type: endRecordType }, select: { createdAt: true }, order: { createdAt: 'ASC' },
         });
-        const isEnded = Boolean(oldestSeason);
-        const endedAt = oldestSeason?.createdAt ?? null;
+        const isEnded = Boolean(oldestEnded);
+        const endedAt = oldestEnded?.createdAt ?? null;
         await mediaRepo.update({ id: mediaId }, {
           status: 'active', statusUpdatedAt: null, cleanupNote: null, isEnded, endedAt,
         });
@@ -312,7 +313,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     return result;
   }
 
-  /** 删除全集记录并重算媒体的全集标记和完结时间。 */
+  /** 删除全集或电影下载记录并重算媒体的完结标记和完结时间。 */
   async deleteSeasonRecord(id: string) {
     const result = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
       await this.database.transaction(async manager => {
@@ -320,19 +321,19 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
           where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
         });
         const downloads = manager.getRepository(RssMediaRecord);
-        const row = await downloads.findOneBy({ id, type: 'season' });
-        if (!row) throw new NotFoundException('RSS 全集下载记录不存在');
-        if (row.status === 'submitting') throw new ConflictException('全集任务正在提交，请稍后重试');
-        await downloads.delete({ id, type: 'season' });
-        const oldestSeason = await downloads.findOne({
-          where: { mediaId: row.mediaId, type: 'season' }, select: { createdAt: true }, order: { createdAt: 'ASC' },
+        const row = await downloads.findOneBy({ id });
+        if (!row || (row.type !== 'season' && row.type !== 'movie')) throw new NotFoundException('RSS 全集或电影下载记录不存在');
+        if (row.status === 'submitting') throw new ConflictException('任务正在提交，请稍后重试');
+        await downloads.delete({ id, type: row.type });
+        const oldestEnded = await downloads.findOne({
+          where: { mediaId: row.mediaId, type: row.type }, select: { createdAt: true }, order: { createdAt: 'ASC' },
         });
         await manager.getRepository(RssMedia).update({ id: row.mediaId }, {
-          isEnded: Boolean(oldestSeason), endedAt: oldestSeason?.createdAt ?? null,
+          isEnded: Boolean(oldestEnded), endedAt: oldestEnded?.createdAt ?? null,
         });
       });
       await this.delivery.queue.discard(id).catch(() => undefined);
-      await this.replacements.delete(id).catch(() => this.logger.warn('全集记录清理后缓存失效失败'));
+      await this.replacements.delete(id).catch(() => this.logger.warn('记录清理后缓存失效失败'));
       return { id };
     });
     if (!result) throw new ConflictException('下载队列正在处理，请稍后重试');
@@ -410,7 +411,13 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     if (!stoppedState.test(torrent.state) && !runningState.test(torrent.state)) {
       return this.deferFileReadiness(repository, row, lease, '等待 qBittorrent 任务停止（' + torrent.state + '）');
     }
-    const category = row.type === 'season' ? settings.seasonCategory : settings.episodeCategory;
+    const isMovie = row.type === 'movie';
+    const isSeason = row.type === 'season';
+    const category = isMovie
+      ? (settings.movieCategory ?? null)
+      : isSeason
+        ? settings.seasonCategory
+        : settings.episodeCategory;
     if (!category || torrent.category !== category || !(await qb.categories()).includes(category)) {
       return this.defer(repository, row, lease, '下载分类不可用或与已添加任务不符', maxProbes);
     }
@@ -418,6 +425,19 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     let files = await qb.files(activeTorrent.hash);
     if (!files.length) return this.deferFileReadiness(repository, row, lease, '等待 qBittorrent 提供文件清单');
     if (runningState.test(activeTorrent.state)) {
+      if (isMovie) {
+        if (!row.torrentFiles) {
+          const enabledIndexes = files.filter(file => file.priority > 0).map(file => file.index);
+          await this.save(repository, row, lease, {
+            torrentFiles: enabledIndexes.length ? enabledIndexes : files.map(file => file.index),
+          });
+        }
+        return this.finish(
+          repository, row, lease,
+          observedTorrentStatus(activeTorrent, files, row.torrentFiles ?? [], true) ?? 'added',
+          null,
+        );
+      }
       if (!row.torrentFiles || !hasExpectedFilePriorities(files, row.torrentFiles)) {
         await this.confirmLease(lease);
         await qb.stop(activeTorrent.hash);
@@ -426,14 +446,13 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       return this.finish(repository, row, lease, observedTorrentStatus(activeTorrent, files, row.torrentFiles) ?? 'added', null);
     }
 
-    // 选集前统一分集目录，或为已完结的全集补齐中文前缀。两种改名均须回读确认。
+    // 选集前统一分集目录，或为已完结全集/电影的独立顶层目录补齐中文前缀；改名均须回读确认。
     if (!row.torrentFiles) {
-      const isSeason = row.type === 'season';
-      const targetDir = !isSeason ? await this.resolveEpisodeMixedDir(row.media, lease) : null;
+      const targetDir = !isSeason && !isMovie ? await this.resolveEpisodeMixedDir(row.media, lease) : null;
       const renamePlan = targetDir ? planEpisodeDirectoryRename(activeTorrent, files, targetDir)
-        : isSeason && row.media.isEnded ? planSeasonDirectoryRename(activeTorrent, files, row.media) : null;
+        : (isMovie || (isSeason && row.media.isEnded)) ? planSeasonDirectoryRename(activeTorrent, files, row.media) : null;
       if (renamePlan) {
-        const directoryLabel = isSeason ? '全集保存目录' : '分集保存目录';
+        const directoryLabel = isMovie ? '电影保存目录' : isSeason ? '全集保存目录' : '分集保存目录';
         const waiting = '等待 qBittorrent 更新' + directoryLabel;
         if (renamePlan.status === 'rename') {
           let rejected = false;
@@ -461,9 +480,9 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
               return this.deferFileReadiness(repository, row, lease, waiting);
             }
             const reloadedFiles = await qb.files(reloaded.hash);
-            const seasonReadback = targetDir ? null : planSeasonDirectoryRename(reloaded, reloadedFiles, row.media);
+            const prefixReadback = targetDir ? null : planSeasonDirectoryRename(reloaded, reloadedFiles, row.media);
             const verified = targetDir ? planEpisodeDirectoryRename(reloaded, reloadedFiles, targetDir).status === 'aligned'
-              : renamePlan.kind === 'folder' && seasonReadback?.status === 'aligned' && seasonReadback.root === renamePlan.newPath;
+              : renamePlan.kind === 'folder' && prefixReadback?.status === 'aligned' && prefixReadback.root === renamePlan.newPath;
             if (!reloadedFiles.length || !stoppedState.test(reloaded.state)
                 || !verified) {
               return this.deferFileReadiness(repository, row, lease, waiting);
@@ -479,7 +498,16 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       }
     }
 
-    if (!row.torrentFiles || !hasExpectedFilePriorities(files, row.torrentFiles)) {
+    if (isMovie) {
+      // 电影默认全文件下载，不调用 filePrio 修改文件优先级，仅记录当前启用索引供归属确认与查看。
+      if (!row.torrentFiles) {
+        const enabledIndexes = files.filter(file => file.priority > 0).map(file => file.index);
+        await this.save(repository, row, lease, {
+          episodes: '',
+          torrentFiles: enabledIndexes.length ? enabledIndexes : files.map(file => file.index),
+        });
+      }
+    } else if (!row.torrentFiles || !hasExpectedFilePriorities(files, row.torrentFiles)) {
       let selection;
       try {
         selection = planTorrentFiles(
@@ -510,7 +538,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     await this.finalizeTag(qb, current, tag, rssTag, lease);
     if (row.message) await this.save(repository, row, lease, { message: null });
     if (activeTorrent.progress === 1 && row.torrentFiles
-        && observedTorrentStatus(activeTorrent, await qb.files(activeTorrent.hash), row.torrentFiles) === 'completed') {
+        && observedTorrentStatus(activeTorrent, await qb.files(activeTorrent.hash), row.torrentFiles, isMovie) === 'completed') {
       return this.finish(repository, row, lease, 'completed', null);
     }
     if (this.stopped || !(await this.preferences.snapshot()).settings.enabled) return { delayMs: retryDelay };
@@ -566,7 +594,11 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     const url = row.torrentURL;
     if (!url || !hasRssTorrent({ torrentURL: url })) return this.finish(repository, row, lease, 'failed', '种子地址无效');
     if (lease.attempts >= maxAddAttempts) return this.finish(repository, row, lease, 'failed', 'qBittorrent 多次拒绝添加');
-    const category = row.type === 'season' ? settings.seasonCategory : settings.episodeCategory;
+    const category = row.type === 'movie'
+      ? (settings.movieCategory ?? null)
+      : row.type === 'season'
+        ? settings.seasonCategory
+        : settings.episodeCategory;
     if (!category || !(await qb.categories()).includes(category)) {
       return this.defer(repository, row, lease, '下载分类不可用，请重新选择', maxProbes);
     }

@@ -6,11 +6,14 @@ export const downloadSpecs = [
 type Spec = typeof downloadSpecs[number][0];
 
 export type MediaLifecycleStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked';
+export type RssMediaType = 'series' | 'movie';
+export type RssDownloadRecordType = 'episode' | 'season' | 'movie';
 
 export type DownloadConfigForm = {
   blockedWords: string;
   episodeCategory: string | null;
   seasonCategory: string | null;
+  movieCategory?: string | null;
   scanIntervalMinutes: number;
   queueAddIntervalSeconds: number;
   syncFallbackEnabled?: boolean;
@@ -76,12 +79,12 @@ export type DownloadPreview = {
   feedUid: string; feedName: string; articleId: string; title: string; displayName: string | null;
   status: 'matched' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
   reason: string; episodes: string; category?: string; fileStatus?: string;
-  analysis?: { seasonNumber: string | null; episodes: string; resolution: string | null; videoCodec: string | null; audioCodec: string | null;
+  analysis?: { mediaType?: RssMediaType | null; seasonNumber: string | null; episodes: string; resolution: string | null; videoCodec: string | null; audioCodec: string | null;
     releaseGroup: string | null; dynamicRanges: string[]; isSeasonPackCandidate: boolean } | null;
 };
 
 export type DownloadMedia = {
-  id: string; name: string | null; nameZh: string | null; displayName: string | null;
+  id: string; type?: RssMediaType; name: string | null; nameZh: string | null; displayName: string | null;
   releaseYear: number | null; seasonNumber: string; createdAt: string | null;
   isEnded: boolean; endedAt: string | null;
   status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
@@ -104,7 +107,7 @@ export type UnblockMediaResult = {
 
 export type DownloadRecord = {
   id: string; displayName: string | null; seasonNumber: string | null; episodes: string; title: string | null; rssName: string | null;
-  type: 'episode' | 'season'; phase: string | null;
+  type: RssDownloadRecordType; phase: string | null;
   source: 'rss' | 'manual';
   status: 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
   torrentHash: string | null;
@@ -125,7 +128,7 @@ export type ActiveDownloadSummary = {
 export type ActiveDownloadItem = {
   id: string;
   mediaId: string;
-  type: 'episode' | 'season';
+  type: RssDownloadRecordType;
   name: string | null;
   nameZh: string | null;
   displayName: string | null;

@@ -13,6 +13,7 @@ export interface RssDownloadSettings {
   retentionCheckTime?: string;
   episodeCategory: string | null;
   seasonCategory: string | null;
+  movieCategory?: string | null;
   revision?: string;
 }
 

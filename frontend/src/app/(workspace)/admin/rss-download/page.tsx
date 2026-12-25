@@ -1,7 +1,7 @@
 'use client';
 
 import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
-import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatSeasons, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
 import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
@@ -19,7 +19,8 @@ const downloadStatus = { pending: '待添加', submitting: '待确认添加', ad
   downloading: '下载中', completed: '已下载完成', needs_review: '待核对', failed: '失败', skipped: '已跳过' };
 const replacementStatus = { waiting: '待核对', review: '需人工核对', verified: '整季已核对', retained: '保留', deleting: '正在清理', removed: '任务已移除', failed: '清理失败' };
 type MediaRecords = { media: DownloadMedia; items: DownloadRecord[]; loading: boolean; error?: string };
-type PendingImport = { torrentHash: string; category: string; type: 'episode' | 'season'; message?: string };
+type PendingImport = { torrentHash: string; category: string; type: 'episode' | 'season' | 'movie'; message?: string };
+type MediaTypeFilter = 'all' | 'series' | 'movie';
 
 /** 提取可展示的错误消息。 */
 function failureMessage(error: unknown): string {
@@ -30,7 +31,9 @@ function failureMessage(error: unknown): string {
 function downloadConfig(settings: DownloadPreferences): DownloadConfigForm {
   const { blockedWords, episodeCategory, seasonCategory, scanIntervalMinutes, queueAddIntervalSeconds } = settings;
   return {
-    blockedWords, episodeCategory, seasonCategory, scanIntervalMinutes, queueAddIntervalSeconds,
+    blockedWords, episodeCategory, seasonCategory,
+    movieCategory: settings.movieCategory ?? null,
+    scanIntervalMinutes, queueAddIntervalSeconds,
     syncFallbackEnabled: settings.syncFallbackEnabled ?? false,
     excludeExtraVideos: settings.excludeExtraVideos ?? true,
     retentionCleanupEnabled: settings.retentionCleanupEnabled ?? false,
@@ -118,6 +121,7 @@ export default function RssDownloadPage() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [mediaItems, setMediaItems] = useState<DownloadMedia[]>([]);
+  const [mediaTypeFilter, setMediaTypeFilter] = useState<MediaTypeFilter>('all');
   const [mediaKeyword, setMediaKeyword] = useState('');
   const [mediaPage, setMediaPage] = useState(1);
   const [loadingMedia, setLoadingMedia] = useState(true);
@@ -184,7 +188,10 @@ export default function RssDownloadPage() {
     setSaving(true);
     try {
       const saved = await downloadRequest<DownloadPreferences>('/preferences', 'PUT', {
-        ...input, episodeCategory: input.episodeCategory ?? null, seasonCategory: input.seasonCategory ?? null,
+        ...input,
+        episodeCategory: input.episodeCategory ?? null,
+        seasonCategory: input.seasonCategory ?? null,
+        movieCategory: input.movieCategory ?? null,
       });
       if (saved) {
         setSettings(saved);
@@ -251,7 +258,9 @@ export default function RssDownloadPage() {
       const result = await downloadRequest<{ items: DownloadPreview[] }>('/preview', 'POST', { preferences: {
         ...values, blockedWords: formatBlockedWords(values.blockedWords),
         ...parameterPreferences(settings.options, parameterEdits), enabled: false,
-        episodeCategory: values.episodeCategory ?? null, seasonCategory: values.seasonCategory ?? null,
+        episodeCategory: values.episodeCategory ?? null,
+        seasonCategory: values.seasonCategory ?? null,
+        movieCategory: values.movieCategory ?? null,
       } });
       if (result) setPreview(result.items);
     } catch (error) {
@@ -440,13 +449,14 @@ export default function RssDownloadPage() {
     const existing = mediaItems.find(media => media.id === item.mediaId);
     const target: DownloadMedia = existing ?? {
       id: item.mediaId,
+      type: item.type === 'movie' ? 'movie' : 'series',
       name: item.name,
       nameZh: item.nameZh,
       displayName: item.displayName,
       releaseYear: item.releaseYear,
       seasonNumber: item.seasonNumber ?? '',
       createdAt: item.createdAt,
-      isEnded: item.type === 'season',
+      isEnded: item.type === 'season' || item.type === 'movie',
       endedAt: null,
       status: 'active',
       statusUpdatedAt: null,
@@ -483,14 +493,17 @@ export default function RssDownloadPage() {
   }
 
   const normalizedMediaKeyword = mediaKeyword.trim().toLowerCase();
-  const filteredMediaItems = normalizedMediaKeyword
-    ? mediaItems.filter(item => [
+  const filteredMediaItems = mediaItems.filter(item => {
+    const itemType = item.type ?? 'series';
+    if (mediaTypeFilter !== 'all' && itemType !== mediaTypeFilter) return false;
+    if (!normalizedMediaKeyword) return true;
+    return [
       item.nameZh,
       item.name,
       item.releaseYear !== null ? String(item.releaseYear) : null,
-      formatSeasons(item.seasonNumber),
-    ].some(field => field?.toLowerCase().includes(normalizedMediaKeyword)))
-    : mediaItems;
+      itemType === 'movie' ? '电影' : formatSeasons(item.seasonNumber),
+    ].some(field => field?.toLowerCase().includes(normalizedMediaKeyword));
+  });
   const mediaPageSize = 15;
   const maxMediaPage = Math.max(1, Math.ceil(filteredMediaItems.length / mediaPageSize));
   const safeMediaPage = Math.min(mediaPage, maxMediaPage);
@@ -545,18 +558,34 @@ export default function RssDownloadPage() {
             {mediaError && <Alert className={styles.sourcesAlert} type="error" showIcon title={mediaError} />}
             {mediaNotice && <Alert className={styles.sourcesAlert} type={mediaNotice.type} showIcon title={mediaNotice.text} closable onClose={() => setMediaNotice(undefined)} />}
             <div className={styles.recordActions}>
-              <Input
-                allowClear
-                prefix={<SearchOutlined />}
-                aria-label="搜索下载记录"
-                placeholder="搜索中/英文片名、年份或季号"
-                value={mediaKeyword}
-                onChange={event => {
-                  setMediaKeyword(event.target.value);
-                  setMediaPage(1);
-                }}
-                className={styles.mediaSearch}
-              />
+              <div className={styles.recordFilters}>
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined />}
+                  aria-label="搜索下载记录"
+                  placeholder="搜索中/英文片名、年份或季号"
+                  value={mediaKeyword}
+                  onChange={event => {
+                    setMediaKeyword(event.target.value);
+                    setMediaPage(1);
+                  }}
+                  className={styles.mediaSearch}
+                />
+                <Segmented<MediaTypeFilter>
+                  size="small"
+                  aria-label="筛选媒体类型"
+                  value={mediaTypeFilter}
+                  onChange={value => {
+                    setMediaTypeFilter(value);
+                    setMediaPage(1);
+                  }}
+                  options={[
+                    { value: 'all', label: '全部' },
+                    { value: 'series', label: '剧集' },
+                    { value: 'movie', label: '电影' },
+                  ]}
+                />
+              </div>
               <div className={styles.recordButtons}>
                 <Button onClick={() => { setPendingOpen(true); void readPending(); }}>待导入任务</Button>
                 <Button icon={<ReloadOutlined />} onClick={() => void loadMedia()} loading={loadingMedia}>刷新</Button>
@@ -569,7 +598,7 @@ export default function RssDownloadPage() {
               page={safeMediaPage}
               pageSize={mediaPageSize}
               onPageChange={setMediaPage}
-              emptyText={normalizedMediaKeyword ? '没有匹配的媒体记录' : '暂无媒体记录'}
+              emptyText={normalizedMediaKeyword || mediaTypeFilter !== 'all' ? '没有匹配的媒体记录' : '暂无媒体记录'}
               retentionEnabled={Boolean(settings?.retentionCleanupEnabled)}
               retentionDays={settings?.retentionDays ?? 60}
               showRecords={media => void loadRecords(media)}
@@ -592,13 +621,18 @@ export default function RssDownloadPage() {
               action={<Button size="small" onClick={() => void loadSettings()}>重新读取</Button>} />}
             {!settings && !error && <Spin aria-label="读取配置" />}
             <Form form={form} layout="vertical" hidden={!settings} disabled={saving}>
-              <div className={styles.settingPairs}>
+              <div className={styles.settingTriples}>
                 <Form.Item name="episodeCategory" label="分集分类">
                   <Select allowClear placeholder="选择分类" options={sources?.categories.map(value => ({value})) ?? []} />
                 </Form.Item>
                 <Form.Item name="seasonCategory" label="全集分类">
                   <Select allowClear placeholder="选择分类" options={sources?.categories.map(value => ({value})) ?? []} />
                 </Form.Item>
+                <Form.Item name="movieCategory" label="电影分类" extra="留空则跳过电影自动下载；电影默认全文件下载。">
+                  <Select allowClear placeholder="留空不自动下载电影" options={sources?.categories.map(value => ({value})) ?? []} />
+                </Form.Item>
+              </div>
+              <div className={styles.settingPairs}>
                 <Form.Item name="scanIntervalMinutes" label="扫描间隔（分钟）" rules={[{required:true,message:'填写扫描间隔'}]}>
                   <InputNumber min={1} max={35791} precision={0} className={styles.number} />
                 </Form.Item>
@@ -663,7 +697,7 @@ export default function RssDownloadPage() {
         {pendingError && <Alert className={styles.sourcesAlert} type="error" title={pendingError} showIcon />}
         <Table dataSource={pending} loading={pendingBusy} rowKey="torrentHash" size="small" pagination={false}
           locale={{ emptyText: '暂无待导入任务' }} columns={[
-            { title: '分类', render: (_, item) => (item.type === 'season' ? '全集' : '分集') + ' · ' + item.category },
+            { title: '分类', render: (_, item) => (item.type === 'movie' ? '电影' : item.type === 'season' ? '全集' : '分集') + ' · ' + item.category },
             { title: '状态', render: (_, item) => item.message ?? '等待文件清单' },
             { title: '操作', render: (_, item) =>
               <Button size="small" disabled={pendingBusy} onClick={() => void readPending(item.torrentHash)}>重新核对</Button> },
@@ -704,10 +738,14 @@ export default function RssDownloadPage() {
 /** 渲染右侧下载记录抽屉标题，中英文并存时同步展示英文副标题。 */
 function MediaDrawerTitle({ media }: { media: DownloadMedia }) {
   const { primary, secondary } = mediaTitleParts(media);
+  const isMovie = media.type === 'movie';
+  const suffix = isMovie
+    ? (media.releaseYear !== null ? ' · ' + media.releaseYear : '')
+    : ' · ' + formatSeasons(media.seasonNumber);
   return (
     <div className={styles.drawerTitle}>
       <span className={styles.drawerTitleMain}>
-        {(primary ?? '未命名媒体') + ' · ' + formatSeasons(media.seasonNumber) + ' 下载记录'}
+        {(primary ?? '未命名媒体') + suffix + ' 下载记录'}
       </span>
       {secondary && <span className={styles.drawerTitleSub}>{secondary}</span>}
     </div>
@@ -771,6 +809,14 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays }: {
       </span>
     );
   }
+  if (media.type === 'movie') {
+    return (
+      <span className={styles.statusCell}>
+        <Tag color="purple">电影</Tag>
+        {noteIcon}
+      </span>
+    );
+  }
   return (
     <span className={styles.statusCell}>
       <Tag color="success">追更中</Tag>
@@ -798,10 +844,21 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
           render: (_, media) => {
             const { primary, secondary } = mediaTitleParts(media);
             if (!primary) return '-';
-            if (!secondary) return <span className={styles.mediaNamePrimary}>{primary}</span>;
+            const movieTag = media.type === 'movie' ? <Tag color="purple">电影</Tag> : null;
+            if (!secondary) {
+              return (
+                <div className={styles.mediaNameRow}>
+                  <span className={styles.mediaNamePrimary}>{primary}</span>
+                  {movieTag}
+                </div>
+              );
+            }
             return (
               <div className={styles.mediaName}>
-                <span className={styles.mediaNamePrimary}>{primary}</span>
+                <div className={styles.mediaNameRow}>
+                  <span className={styles.mediaNamePrimary}>{primary}</span>
+                  {movieTag}
+                </div>
                 <span className={styles.mediaNameSecondary}>{secondary}</span>
               </div>
             );
@@ -810,7 +867,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
         { title: '年份', dataIndex: 'releaseYear', width: 64, align: 'center', render: value => value ?? '-' },
         {
           title: '季号', dataIndex: 'seasonNumber', width: 84, align: 'center',
-          render: (value: string) => formatSeasons(value),
+          render: (value: string, media) => media.type === 'movie' ? '-' : formatSeasons(value),
         },
         {
           title: '创建时间', dataIndex: 'createdAt', width: 148, align: 'center',
@@ -826,7 +883,10 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
           title: '操作', width: 224, align: 'right',
           render: (_, media) => {
             const busy = busyId === media.id;
-            const title = (media.displayName ?? '未命名媒体') + ' ' + formatSeasons(media.seasonNumber);
+            const isMovie = media.type === 'movie';
+            const title = (media.displayName ?? '未命名媒体') + (isMovie
+              ? (media.releaseYear !== null ? ' ' + media.releaseYear : '')
+              : ' ' + formatSeasons(media.seasonNumber));
             if (media.status === 'blocked') {
               return (
                 <div className={styles.mediaActions}>
@@ -837,7 +897,9 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
                     </>
                   )}
                   <Popconfirm title={'取消屏蔽「' + title + '」？'}
-                    description="取消屏蔽后，后续新出现的分集或全集将重新允许入库。"
+                    description={isMovie
+                      ? '取消屏蔽后，后续新出现的同片名电影将重新允许入库。'
+                      : '取消屏蔽后，后续新出现的分集或全集将重新允许入库。'}
                     okText="确认" cancelText="取消" onConfirm={() => onUnblock(media)}>
                     <Button type="link" size="small" loading={busy}>取消屏蔽</Button>
                   </Popconfirm>
@@ -854,9 +916,13 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
                   </Button>
                 )}
                 <Popconfirm title={'确认屏蔽「' + title + '」？'}
-                  description={media.status === 'cleaned'
-                    ? '将删除关联下载记录与 Jellyfin 残留媒体，并按中/英文名、季号和年份禁止后续再入库。'
-                    : '将删除关联分集/全集的 qBittorrent 任务、本地文件、下载记录与 Jellyfin 对应媒体，并禁止后续再入库。'}
+                  description={isMovie
+                    ? (media.status === 'cleaned'
+                      ? '将删除关联下载记录与 Jellyfin 残留电影，并按中/英文名和年份禁止后续再入库。'
+                      : '将删除关联电影的 qBittorrent 任务、本地文件、下载记录与 Jellyfin 对应电影，并禁止后续再入库。')
+                    : (media.status === 'cleaned'
+                      ? '将删除关联下载记录与 Jellyfin 残留媒体，并按中/英文名、季号和年份禁止后续再入库。'
+                      : '将删除关联分集/全集的 qBittorrent 任务、本地文件、下载记录与 Jellyfin 对应媒体，并禁止后续再入库。')}
                   okText="确认屏蔽" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => onBlock(media)}>
                   <Button type="link" size="small" danger loading={busy}>屏蔽</Button>
                 </Popconfirm>
@@ -876,15 +942,19 @@ function PreviewList({ items, loading }: { items?: DownloadPreview[]; loading: b
       rowKey={item => JSON.stringify([item.feedUid, item.articleId])} locale={{emptyText:'根目录订阅暂无文章'}} renderItem={item => (
         <List.Item><Collapse size="small" className={styles.entry} items={[{
           key:item.articleId,
-          label:<span className={styles.entryTitle}>{item.displayName ?? item.title}<Tag color={item.status === 'matched' ? 'green' : undefined}>{previewStatus[item.status]}</Tag></span>,
+          label:<span className={styles.entryTitle}>{item.displayName ?? item.title}
+            {item.analysis?.mediaType === 'movie' && <Tag color="purple">电影</Tag>}
+            <Tag color={item.status === 'matched' ? 'green' : undefined}>{previewStatus[item.status]}</Tag></span>,
           children:<>
             <p>{item.title}</p><p>{item.feedName} · {item.reason}</p>
             {item.analysis && <p>{[
-              downloadEpisodes(item.analysis.seasonNumber, item.episodes || item.analysis.episodes || '', item.analysis.isSeasonPackCandidate),
+              item.analysis.mediaType === 'movie'
+                ? '电影（默认全下载）'
+                : downloadEpisodes(item.analysis.seasonNumber, item.episodes || item.analysis.episodes || '', item.analysis.isSeasonPackCandidate),
               item.analysis.resolution, item.analysis.videoCodec, item.analysis.audioCodec, item.analysis.releaseGroup,
               ...item.analysis.dynamicRanges,
             ].filter(Boolean).join(' · ')}</p>}
-            {item.fileStatus && <Tag>待核对文件</Tag>}
+            {item.fileStatus && item.analysis?.mediaType !== 'movie' && <Tag>待核对文件</Tag>}
             {item.category && <Tag>{item.category}</Tag>}
           </>,
         }]} /></List.Item>
@@ -900,6 +970,7 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
     <div className={styles.recordActions}><Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>刷新</Button></div>
     <List loading={loading} dataSource={items} rowKey="id" pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false}}
       locale={{emptyText:'暂无下载记录'}} renderItem={record => {
+        const isMovie = record.type === 'movie';
         const isSeason = record.type === 'season';
         const status = record.status;
         const selectionConfirmed = ['added', 'downloading', 'completed'].includes(status) || record.phase === 'starting';
@@ -907,15 +978,17 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
         return <List.Item><Collapse size="small" className={styles.entry} items={[{
           key:record.id,
           label:<span className={styles.entryTitle}>{record.displayName ?? record.rssName ?? '手动添加'}
-            <Tag color={isSeason ? 'processing' : undefined}>{isSeason ? '全集' : '分集'}</Tag>
+            <Tag color={isMovie ? 'purple' : isSeason ? 'processing' : undefined}>{isMovie ? '电影' : isSeason ? '全集' : '分集'}</Tag>
             {record.replacement?.status !== 'removed' && <Tag>{downloadStatus[status]}</Tag>}
             {record.replacement && <Tag color={record.replacement.status === 'verified' ? 'green' : undefined}>{replacementStatus[record.replacement.status]}</Tag>}</span>,
           extra:record.createdAt ? <time className={styles.recordTime} dateTime={record.createdAt}>{downloadTime(record.createdAt)}</time> : undefined,
           children:<div className={styles.entryBody}>
             {record.title && <p className={styles.recordRawTitle}>{record.title}</p>}
-            {record.episodes
-              ? <p><strong>{selectionConfirmed ? '已选集号' : '计划集号'}</strong> {downloadEpisodes(record.seasonNumber, record.episodes)}</p>
-              : <p>待核对文件</p>}
+            {isMovie
+              ? <p><strong>下载方式</strong> 默认全文件下载</p>
+              : record.episodes
+                ? <p><strong>{selectionConfirmed ? '已选集号' : '计划集号'}</strong> {downloadEpisodes(record.seasonNumber, record.episodes)}</p>
+                : <p>待核对文件</p>}
             <p>{record.source === 'manual' ? '手动添加' : record.rssName}</p>
             {record.reason && <p>{record.reason}</p>}
             {record.message && <Alert type="info" showIcon title={record.message} />}

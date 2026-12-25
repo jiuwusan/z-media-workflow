@@ -89,8 +89,9 @@ function describeActiveState(item: ActiveDownloadItem): ActiveStateBadge {
   }
 }
 
-/** 组合任务主标题中的媒体名称与季集标识。 */
-function taskEpisodeLabel(item: ActiveDownloadItem): string {
+/** 组合任务主标题中的媒体年份（电影）或季集标识（剧集）。 */
+function taskMetaLabel(item: ActiveDownloadItem): string {
+  if (item.type === 'movie') return item.releaseYear !== null ? String(item.releaseYear) : '';
   if (item.episodes) return downloadEpisodes(item.seasonNumber, item.episodes, item.type === 'season');
   const season = formatSeasons(item.seasonNumber);
   if (season === '-') return item.type === 'season' ? '全集' : '集号待确认';
@@ -196,14 +197,18 @@ export function RssActiveDownloads({
                 const { primary } = mediaTitleParts(item);
                 const mediaLabel = primary ?? item.rssName ?? '未命名媒体';
                 const sourceLabel = item.source === 'manual' ? '手动添加' : (item.rssName ?? 'RSS 订阅');
+                const metaLabel = taskMetaLabel(item);
+                const typeTag = item.type === 'movie'
+                  ? <Tag color="purple">电影</Tag>
+                  : item.type === 'season'
+                    ? <Tag color="processing">全集</Tag>
+                    : <Tag>分集</Tag>;
                 return (
                   <div className={styles.activeTaskCell}>
                     <div className={styles.activeTaskTitleRow}>
                       <span className={styles.mediaNamePrimary}>{mediaLabel}</span>
-                      <span className={styles.activeEpisodeText}>{taskEpisodeLabel(item)}</span>
-                      <Tag color={item.type === 'season' ? 'processing' : undefined}>
-                        {item.type === 'season' ? '全集' : '分集'}
-                      </Tag>
+                      {metaLabel && <span className={styles.activeEpisodeText}>{metaLabel}</span>}
+                      {typeTag}
                     </div>
                     <div className={styles.mediaNameSecondary}>
                       {item.title ? `${item.title} · ${sourceLabel}` : sourceLabel}
@@ -301,7 +306,7 @@ export function RssActiveDownloads({
                       </Button>
                     )}
                     <Button type="link" size="small" onClick={() => onOpenMedia(item)}>
-                      查看剧季
+                      {item.type === 'movie' ? '下载记录' : '查看剧季'}
                     </Button>
                   </div>
                 );

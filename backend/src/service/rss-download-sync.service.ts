@@ -13,7 +13,7 @@ import type { MediaCompletionJob } from '../model/media-recognition.model';
 import { completionDoneKey, completionDueKey, completionJobsKey, receiveTorrentEvent } from '../util/media-completion-queue';
 import { matchesBlockedRssMedia, resolveRssMedia } from '../util/rss-download-match';
 import { ownsRssTorrent, rssQueuePhase, rssRecordPages, startedRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
-import { manualDownloadType, manualTorrentSelection, observedTorrentStatus } from '../util/rss-torrent-sync';
+import { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } from '../util/rss-torrent-sync';
 import { DatabaseService } from './database.service';
 import { QBittorrentDownloadService } from './qbittorrent-download.service';
 import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
@@ -121,7 +121,12 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
           return { accepted: Boolean(existing && await this.bind(repository, existing, torrent)) };
         }
         const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
-        const type = settings && manualDownloadType(event.category ?? '', settings.episodeCategory, settings.seasonCategory);
+        const type = settings && manualDownloadType(
+          event.category ?? '',
+          settings.episodeCategory,
+          settings.seasonCategory,
+          settings.movieCategory ?? null,
+        );
         if (type) {
           const candidate = { torrentHash: torrent.hash, category: event.category!, type, receivedAt: new Date().toISOString() };
           await this.redis.evaluate("return redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2])",
@@ -186,7 +191,7 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
     if (!startedRssStatuses.includes(row.status) || row.status === 'completed' || !ownsRssTorrent(row, torrent)) return;
     const wanted = row.torrentFiles ?? [];
     const files = torrent.progress === 1 ? await qb.files(torrent.hash) : [];
-    const status = observedTorrentStatus(torrent, files, wanted);
+    const status = observedTorrentStatus(torrent, files, wanted, row.type === 'movie');
     if (status && status !== row.status) await repository.update({ id: row.id, status: row.status }, { status, message: null });
     return status === 'completed' && row.type === 'season' ? row.id : undefined;
   }
@@ -236,7 +241,64 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
     const analysis = await this.recognition.inspect(title, false);
     const markForReview = async (message: string) => this.redis.evaluate("return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])",
       [manualKey], [torrent.hash, JSON.stringify({ ...candidate, message })]);
-    if (analysis.seasonNumber === null || (!analysis.name && !analysis.nameZh)) {
+    const isMovie = candidate.type === 'movie';
+    if (!analysis.name && !analysis.nameZh) {
+      await markForReview(isMovie ? '无法从内容名称确认电影片名' : '无法从内容名称确认媒体或季号');
+      return;
+    }
+    if (isMovie) {
+      if (analysis.mediaType === 'series' && analysis.seasonNumber !== null) {
+        await markForReview('剧集请放入分集或全集分类');
+        return;
+      }
+      const selected = manualMovieSelection(files);
+      if (!selected) {
+        await markForReview('无法确认电影任务已选文件');
+        return;
+      }
+      const movieAnalysis = {
+        ...analysis, mediaType: 'movie' as const, seasonNumber: null, episodes: '', isSeasonPackCandidate: false,
+      };
+      const status = observedTorrentStatus(torrent, files, selected.torrentFiles, true) ?? 'added';
+      const outcome = await this.database.transaction(async manager => {
+        await manager.getRepository(SystemConfig).findOne({
+          where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
+        });
+        const downloads = manager.getRepository(RssMediaRecord);
+        const previous = await downloads.findOneBy({ torrentHash: torrent.hash });
+        if (previous) return { id: previous.id };
+        const media = manager.getRepository(RssMedia);
+        const scopes: FindOptionsWhere<RssMedia>[] = [];
+        if (movieAnalysis.name) scopes.push({ type: 'movie', name: movieAnalysis.name });
+        if (movieAnalysis.nameZh) scopes.push({ type: 'movie', nameZh: movieAnalysis.nameZh });
+        const candidates = scopes.length ? await media.findBy(scopes) : [];
+        if (candidates.some(row => matchesBlockedRssMedia(row, movieAnalysis))) return { blocked: true as const };
+        const identity = resolveRssMedia(candidates, movieAnalysis);
+        if (identity === 'ambiguous') return;
+        const createdAt = new Date();
+        const mediaId = identity?.id ?? (await media.insert({
+          type: 'movie', name: movieAnalysis.name, nameZh: movieAnalysis.nameZh, releaseYear: movieAnalysis.releaseYear,
+          seasonNumber: '', isEnded: true, createdAt, endedAt: createdAt,
+        })).identifiers[0].id;
+        if (identity && !identity.isEnded) await media.update({ id: mediaId }, { isEnded: true, endedAt: createdAt });
+        const inserted = await downloads.insert({
+          mediaId, type: 'movie', ...selected, title, rssName: null, rssLink: null, torrentURL: null,
+          torrentHash: torrent.hash, reason: '新增时已选择分类 ' + candidate.category, source: 'manual', status, message: null, createdAt,
+        });
+        const id: string = inserted.identifiers[0].id;
+        return { id };
+      });
+      if (outcome && 'blocked' in outcome) { await markForReview('媒体已屏蔽，禁止入库'); return; }
+      if (!outcome?.id) { await markForReview('存在多个相符的电影记录'); return; }
+      await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [manualKey], [torrent.hash]);
+      return;
+    }
+
+    if (analysis.mediaType === 'movie') {
+      await markForReview('电影请放入电影分类');
+      return;
+    }
+    if (analysis.seasonNumber === null) {
       await markForReview('无法从内容名称确认媒体或季号');
       return;
     }
@@ -260,8 +322,8 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
       if (previous) return { id: previous.id };
       const media = manager.getRepository(RssMedia);
       const scopes: FindOptionsWhere<RssMedia>[] = [];
-      if (analysis.name) scopes.push({ name: analysis.name });
-      if (analysis.nameZh) scopes.push({ nameZh: analysis.nameZh });
+      if (analysis.name) scopes.push({ type: 'series', name: analysis.name });
+      if (analysis.nameZh) scopes.push({ type: 'series', nameZh: analysis.nameZh });
       const candidates = scopes.length ? await media.findBy(scopes) : [];
       if (candidates.some(row => matchesBlockedRssMedia(row, analysis))) return { blocked: true as const };
       const identity = resolveRssMedia(candidates, analysis);
@@ -269,7 +331,7 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
       const whole = candidate.type === 'season';
       const createdAt = new Date();
       const mediaId = identity?.id ?? (await media.insert({
-        name: analysis.name, nameZh: analysis.nameZh, releaseYear: analysis.releaseYear,
+        type: 'series', name: analysis.name, nameZh: analysis.nameZh, releaseYear: analysis.releaseYear,
         seasonNumber: analysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null,
       })).identifiers[0].id;
       if (identity && whole && !identity.isEnded) await media.update({ id: mediaId }, { isEnded: true, endedAt: createdAt });
