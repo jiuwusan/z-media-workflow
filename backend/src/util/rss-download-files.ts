@@ -57,7 +57,13 @@ export function planSeasonDirectoryRename(
 
   const normalizePath = (path: string | undefined) => path?.replaceAll('\\', '/').replace(/\/+$/u, '');
   const content = normalizePath(torrent.contentPath);
-  if (!content || ![torrent.savePath, torrent.downloadPath].some(path => path && content === `${normalizePath(path)}/${root}`)) {
+  const singleFilePath = paths.length === 1 ? paths[0] : null;
+  // 目录内仅包含 1 个文件时，qBittorrent 的 contentPath 会直接指向该文件完整路径而非父目录。
+  const contentReady = Boolean(content && [torrent.savePath, torrent.downloadPath].some(path => {
+    const base = normalizePath(path);
+    return Boolean(base && (content === `${base}/${root}` || (singleFilePath && content === `${base}/${singleFilePath}`)));
+  }));
+  if (!contentReady) {
     return { status: 'wait' };
   }
 

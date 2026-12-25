@@ -1207,6 +1207,52 @@ test('movie queue downloads all files without filePrio, prefixes independent top
   assert.deepEqual(single.mediaUpdates, [{ id: 'media', rootDir: 'Mu.Hou.Zhi.Yan.2026.mkv' }]);
 });
 
+test('planSeasonDirectoryRename accepts single-file-in-subfolder contentPath pointing to the file itself', () => {
+  const alignedRoot = '无名火之歃血同盟.Without.Remorse.2026.1080p.WEB-DL.AAC.H264.2Audio-HDSWEB';
+  const alignedFile = `${alignedRoot}/${alignedRoot}.mkv`;
+  assert.deepEqual(
+    planSeasonDirectoryRename(
+      {
+        savePath: '/MediasVol3/movies',
+        downloadPath: '/MediasVol3/incomplete/movies',
+        contentPath: `/MediasVol3/incomplete/movies/${alignedFile}`,
+      },
+      [file(0, alignedFile, 1)],
+      { name: 'Without Remorse', nameZh: '无名火之歃血同盟' },
+    ),
+    { status: 'aligned', root: alignedRoot },
+  );
+
+  // 未带中文前缀的目录内单文件种子应返回文件夹重命名计划，且重命名后 contentPath 指向新目录内的文件仍能回读对齐。
+  const unprefixedRoot = 'Without.Remorse.2026.1080p.WEB-DL.AAC.H264-HDSWEB';
+  const unprefixedFile = `${unprefixedRoot}/${unprefixedRoot}.mkv`;
+  assert.deepEqual(
+    planSeasonDirectoryRename(
+      {
+        savePath: '/MediasVol3/movies',
+        downloadPath: '/MediasVol3/incomplete/movies',
+        contentPath: `/MediasVol3/incomplete/movies/${unprefixedFile}`,
+      },
+      [file(0, unprefixedFile, 1)],
+      { name: 'Without Remorse', nameZh: '无名火之歃血同盟' },
+    ),
+    { status: 'rename', kind: 'folder', oldPath: unprefixedRoot, newPath: `无名火之歃血同盟.${unprefixedRoot}` },
+  );
+  // 重命名尚未同步到 contentPath 时仍继续等待。
+  assert.deepEqual(
+    planSeasonDirectoryRename(
+      {
+        savePath: '/MediasVol3/movies',
+        downloadPath: '/MediasVol3/incomplete/movies',
+        contentPath: `/MediasVol3/incomplete/movies/${unprefixedFile}`,
+      },
+      [file(0, `无名火之歃血同盟.${unprefixedRoot}/${unprefixedRoot}.mkv`, 1)],
+      { name: 'Without Remorse', nameZh: '无名火之歃血同盟' },
+    ),
+    { status: 'wait' },
+  );
+});
+
 test('extractTorrentRootDir returns unique top folder or single filename and null for loose multi-file torrents', () => {
   assert.equal(extractTorrentRootDir([file(0, 'Movie.2026/Movie.2026.mkv'), file(1, 'Movie.2026/Movie.2026.ass')]), 'Movie.2026');
   assert.equal(extractTorrentRootDir([file(0, 'Movie.2026.mkv')]), 'Movie.2026.mkv');
