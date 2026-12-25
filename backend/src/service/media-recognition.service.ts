@@ -9,10 +9,9 @@ import { defaultRefreshWaitSeconds, mediaRecognitionConfigName } from '../model/
 import type { JellyfinMedia, MediaCompletionJob, MediaRecognitionExtra, MediaRecognitionFallbackMetadata, RecognitionCheck, RecognitionLibrary, RecognitionProgress, RecognitionStatus } from '../model/media-recognition.model';
 import { RssMedia } from '../model/rss-media.entity';
 import { normalizeSubscriptionSettings } from '../util/jellyfin-subscription-snapshot';
-import { relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
+import { relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { downloadRemotePoster } from '../util/rss-description';
-import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
 import type { JellyfinCandidate, JellyfinClient, JellyfinPosterImage } from './jellyfin.service';
@@ -59,12 +58,10 @@ function sourceName(library: RecognitionLibrary, rawPath: string | null): string
   return (library.mediaType === 'movie' ? name : base) || null;
 }
 
-/** 提取 Jellyfin 条目相对媒体库根目录的第一层路径段，用于与 rss_media.mixed_dir / root_dir 精确关联。 */
-function extractLibraryTopSegment(library: RecognitionLibrary, rawPath: string | null | undefined): string | null {
-  if (!rawPath || !Array.isArray(library.locations) || !library.locations.length) return null;
-  const located = library.mediaType === 'movie'
-    ? relativeMovieLibraryPath([library], rawPath)
-    : relativeSeriesLibraryPath([library], rawPath);
+/** 提取剧集条目相对剧集库根目录的第一层路径段，用于与 rss_media.mixed_dir / root_dir 精确关联。 */
+function extractSeriesTopSegment(library: RecognitionLibrary, rawPath: string | null | undefined): string | null {
+  if (library.mediaType !== 'series' || !rawPath || !Array.isArray(library.locations) || !library.locations.length) return null;
+  const located = relativeSeriesLibraryPath([library], rawPath);
   const segment = located?.relativePath.split('/')[0]?.trim();
   return segment && segment !== '.' && segment !== '..' ? segment : null;
 }
@@ -824,27 +821,25 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 按 Jellyfin 相对路径首段精确查找唯一的带 description 的 rss_media，并跳过跨年电影合集。 */
+  /** 仅针对剧集库，按 Jellyfin 相对路径首段精确查找唯一的带 description 的 rss_media。 */
   private async findFallbackRssMedia(library: RecognitionLibrary, rawPath: string | null): Promise<RssMedia | null> {
-    const topSegment = extractLibraryTopSegment(library, rawPath);
+    if (library.mediaType !== 'series') return null;
+    const topSegment = extractSeriesTopSegment(library, rawPath);
     if (!topSegment || typeof this.database?.getRepository !== 'function') return null;
     const repo = await this.database.getRepository(RssMedia);
     if (typeof repo?.find !== 'function') return null;
     const rows = await repo.find({
       where: [
-        { type: library.mediaType, mixedDir: topSegment },
-        { type: library.mediaType, rootDir: topSegment },
+        { type: 'series', mixedDir: topSegment },
+        { type: 'series', rootDir: topSegment },
       ],
     });
     const unique = [...new Map(rows.map(row => [row.id, row])).values()]
       .filter(row => typeof row.description === 'string' && row.description.trim().length > 0);
-    if (unique.length !== 1) return null;
-    const matched = unique[0];
-    if (library.mediaType === 'movie' && isMovieCollectionYear(matched.releaseYear)) return null;
-    return matched;
+    return unique.length === 1 ? unique[0] : null;
   }
 
-  /** 使用 DeepSeek 解析关联的 RSS description 并直接回写 Jellyfin 元数据与主海报；海报失败仍标为已识别。 */
+  /** 仅针对剧集库：使用 DeepSeek 解析关联的 RSS description 并直接回写 Jellyfin 元数据与主海报；海报失败仍标为已识别。 */
   private async tryRssDescriptionFallback(
     library: RecognitionLibrary,
     client: JellyfinClient,
@@ -855,7 +850,8 @@ export class MediaRecognitionService {
     fields: { parsedName: string | null; parsedYear: number | null },
     existingExtra: MediaRecognitionExtra | null,
   ) {
-    if (typeof this.matcher?.parseRssDescription !== 'function' || typeof client?.updateItemMetadata !== 'function') {
+    if (library.mediaType !== 'series' || typeof this.matcher?.parseRssDescription !== 'function'
+        || typeof client?.updateItemMetadata !== 'function') {
       return null;
     }
     const rssMedia = await this.findFallbackRssMedia(library, rawPath);

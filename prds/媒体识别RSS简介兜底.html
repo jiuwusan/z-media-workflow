@@ -86,7 +86,7 @@
     <header>
       <p class="meta">Z Media Workflow · 需求规格 · 2026-12-25</p>
       <h1>媒体识别 · RSS 简介兜底回写</h1>
-      <p>解决 TMDB 等远程影视库未收录国产微短剧及冷门作品导致大量识别失败的问题：在 RSS 入库时持久化保存文章 <code>&lt;description&gt;</code>，当媒体识别（剧集与电影全类型）遇到<strong>远程候选为空</strong>或<strong>远程候选无法确认匹配</strong>时，通过 DeepSeek 结构化提取简介与海报，直接回写 Jellyfin 元数据并本地化上传海报；若海报下载失败则仍标为已识别并在详情抽屉提供「重试海报」按钮；无 <code>&lt;description&gt;</code> 时继续保持现有 <code>retry</code> 流程。</p>
+      <p>解决 TMDB 等远程影视库未收录国产微短剧及冷门剧集导致大量识别失败的问题：在 RSS 入库时为剧集持久化保存文章 <code>&lt;description&gt;</code>，当<strong>剧集库（<code>series</code>）</strong>媒体识别遇到<strong>远程候选为空</strong>或<strong>远程候选无法确认匹配</strong>时，通过 DeepSeek 结构化提取简介与海报，直接回写 Jellyfin 元数据并本地化上传海报；若海报下载失败则仍标为已识别并在详情抽屉提供「重试海报」按钮；<strong>电影库不纳入该兜底</strong>，无 <code>&lt;description&gt;</code> 时继续保持现有 <code>retry</code> 流程。</p>
     </header>
 
     <nav aria-label="文档目录">
@@ -106,10 +106,10 @@
         <p>另一方面，本系统拉取 qBittorrent RSS 时已携带 <code>withData=true</code>，PT 站点文章的 <code>&lt;description&gt;</code>（如 HDSky 的 <code>* 片 名 / * 剧 情</code> 与 HHClub 的 <code>◎片 名 / ◎简 介</code>）普遍包含完整的海报图 URL、中文片名、又名、年份/首映日期、类型、演职员与剧情简介。</p>
         <p><strong>本需求范围</strong>：</p>
         <ul>
-          <li>RSS 下载入库时清洗并持久化保存 <code>rss_media.description</code>，并在剧集全集与电影完成目录重命名确认（或手动导入）时固化保存唯一顶层目录/单文件名至 <code>rss_media.root_dir</code>。</li>
-          <li>媒体识别在<strong>所有媒体类型（剧集与电影）</strong>远程搜索候选为空或候选均无法确认匹配时，通过 Jellyfin 相对路径首段精确匹配 <code>rss_media.mixed_dir</code> / <code>rss_media.root_dir</code>，调用 DeepSeek 解析 <code>&lt;description&gt;</code> 并直接回写 Jellyfin 元数据与本地化海报。</li>
+          <li>RSS 下载入库时为剧集清洗并持久化保存 <code>rss_media.description</code>（电影不留存 <code>description</code>），并在剧集全集（及电影）完成目录重命名确认或手动导入时固化保存唯一顶层目录/单文件名至 <code>rss_media.root_dir</code>。</li>
+          <li>媒体识别<strong>仅针对剧集库（<code>series</code>）</strong>，在远程搜索候选为空或候选均无法确认匹配时，通过 Jellyfin 相对路径首段精确匹配 <code>rss_media.mixed_dir</code> / <code>rss_media.root_dir</code>，调用 DeepSeek 解析 <code>&lt;description&gt;</code> 并直接回写 Jellyfin 元数据与本地化海报；<strong>电影库（<code>movie</code>）不纳入本兜底</strong>。</li>
           <li>海报下载/上传失败时保持识别成功（<code>recognized</code>），在详情抽屉展示异常说明与「重试海报」入口。</li>
-          <li>关联不到 <code>rss_media</code>、无可用 <code>&lt;description&gt;</code>、属于跨年电影合集包，或无法提取有效片名时，<strong>保持现有 <code>retry</code> 流程不变</strong>。</li>
+          <li>电影库条目、关联不到剧集 <code>rss_media</code>、无可用 <code>&lt;description&gt;</code> 或无法提取有效片名时，<strong>保持现有 <code>retry</code> 流程不变</strong>。</li>
         </ul>
       </section>
 
@@ -127,10 +127,11 @@
           <li>已有非空 <code>description</code> 的 <code>rss_media</code> 默认保留原值，不被后续空描述分集覆盖。</li>
         </ul>
 
-        <h3>2. 媒体识别触发条件（严格在远程刮削之后）</h3>
+        <h3>2. 媒体识别触发条件（仅限剧集库，且严格在远程刮削之后）</h3>
         <ul>
-          <li><strong>远程刮削始终优先</strong>：剧集与电影仍按既有流程执行中文/英文远程搜索、精确匹配、AI 判定与单候选兜底。</li>
-          <li><strong>仅在确定无法匹配时触发兜底</strong>：当远程查询成功完成，且结果为<strong>「远程候选为空」</strong>或<strong>「存在候选但均无法确认匹配」</strong>（含单候选冲突）时，才触发 RSS <code>&lt;description&gt;</code> 兜底。</li>
+          <li><strong>仅限剧集库（<code>series</code>）</strong>：电影库（<code>movie</code>）不纳入 RSS 简介兜底，远程无候选或无法确认时直接保持现有 <code>retry</code>。</li>
+          <li><strong>远程刮削始终优先</strong>：剧集仍按既有流程执行中文/英文远程搜索、精确匹配、AI 判定与单候选兜底。</li>
+          <li><strong>仅在确定无法匹配时触发兜底</strong>：当剧集远程查询成功完成，且结果为<strong>「远程候选为空」</strong>或<strong>「存在候选但均无法确认匹配」</strong>（含单候选冲突）时，才触发 RSS <code>&lt;description&gt;</code> 兜底。</li>
           <li><strong>瞬时故障不触发兜底</strong>：若失败原因是 Jellyfin 超时/离线、DeepSeek 5xx 不可用或失去媒体库锁等瞬时异常，直接按原逻辑进入 <code>retry</code>，避免误用简介覆盖本可在 TMDB 命中的正剧。</li>
         </ul>
 
@@ -143,21 +144,19 @@
               <li><strong>提取规则</strong>：取种子内全部文件相对路径的第 1 段（如目录型种子 <code>无名火之歃血同盟.Without.Remorse.2026/...</code> 取 <code>无名火之歃血同盟.Without.Remorse.2026</code>，单文件电影取 <code>Mu.Hou.Zhi.Yan.2026.mkv</code>）；若种子直接在根目录散放多个无公共父目录的平铺文件，则不写入（保持 <code>null</code>）。</li>
             </ul>
           </li>
-          <li><strong>媒体识别时的统一确定性匹配规则</strong>：
-            <p>取 Jellyfin 条目完整 <code>Path</code> 相对所属媒体库根目录的第一层路径段 <code>topSegment</code>，在 MariaDB 中直接按 <code>rss_media.type = library.mediaType AND (rss_media.mixed_dir = topSegment OR rss_media.root_dir = topSegment)</code> 精确查询（仅采纳唯一命中且 <code>description IS NOT NULL</code> 的记录）：</p>
+          <li><strong>媒体识别时的统一确定性匹配规则（仅剧集库）</strong>：
+            <p>取 Jellyfin 剧集条目完整 <code>Path</code> 相对所属剧集库根目录的第一层路径段 <code>topSegment</code>，在 MariaDB 中直接按 <code>rss_media.type = 'series' AND (rss_media.mixed_dir = topSegment OR rss_media.root_dir = topSegment)</code> 精确查询（仅采纳唯一命中且 <code>description IS NOT NULL</code> 的记录）：</p>
             <div class="table-wrap">
               <table>
-                <thead><tr><th scope="col">资源形态</th><th scope="col">Jellyfin 相对媒体库路径示例</th><th scope="col"><code>topSegment</code></th><th scope="col">命中字段</th></tr></thead>
+                <thead><tr><th scope="col">资源形态</th><th scope="col">Jellyfin 相对剧集库路径示例</th><th scope="col"><code>topSegment</code></th><th scope="col">命中字段</th></tr></thead>
                 <tbody>
                   <tr><th scope="row">剧集分集</th><td><code>大盛来了个女法医.S01.2026.Mixed</code></td><td><code>大盛来了个女法医.S01.2026.Mixed</code></td><td><code>mixed_dir</code></td></tr>
                   <tr><th scope="row">剧集全集</th><td><code>画梦录.Where.Colors.Dream.S01.2026...</code></td><td><code>画梦录.Where.Colors.Dream.S01.2026...</code></td><td><code>root_dir</code></td></tr>
-                  <tr><th scope="row">单文件电影</th><td><code>Mu.Hou.Zhi.Yan.2026.mkv</code></td><td><code>Mu.Hou.Zhi.Yan.2026.mkv</code></td><td><code>root_dir</code></td></tr>
-                  <tr><th scope="row">目录电影 / 蓝光原盘</th><td><code>无名火之歃血同盟.Without.Remorse.2026/Without.Remorse.2026.mkv</code></td><td><code>无名火之歃血同盟.Without.Remorse.2026</code></td><td><code>root_dir</code></td></tr>
                 </tbody>
               </table>
             </div>
           </li>
-          <li><strong>跨年电影合集防误写保护</strong>：若命中的 <code>rss_media</code> 为跨年电影合集（<code>type = 'movie'</code> 且 <code>release_year</code> 含逗号，如 <code>"2004,2017"</code>），禁止将单份合集 <code>&lt;description&gt;</code> 自动覆盖该目录下的多部独立子电影，直接跳过兜底并保持 <code>retry</code>。</li>
+          <li><strong>电影库显式排除</strong>：当 <code>library.mediaType === 'movie'</code> 时不触发该兜底，直接跳过并保持 <code>retry</code>。</li>
           <li><strong>未命中或歧义保护</strong>：若 <code>topSegment</code> 无法提取、未命中任何带非空 <code>description</code> 的 <code>rss_media</code>，或命中多条不同记录，均放弃兜底并保持现有 <code>retry</code>。</li>
         </ul>
 
@@ -375,8 +374,8 @@
             <tbody>
               <tr><th scope="row">迁移与兼容</th><td>隔离库验证 <code>root_dir</code>、<code>description</code>、联合索引、<code>match_method</code> 与 <code>extra</code> 迁移升级与回退可逆，既有 RSS 与媒体识别记录无回归。</td></tr>
               <tr><th scope="row">RSS 描述与 <code>root_dir</code> 留存</th><td>HDSky 与 HHClub 短剧/电影 RSS 入库时自动裁剪 <code>【影片参数】</code> / MediaInfo 后存入 <code>rss_media.description</code>；空描述不覆盖已有非空值；剧集全集/电影在目录重命名确认后（及手动导入时）正确写入最终 <code>root_dir</code>，松散平铺多文件种子不写 <code>root_dir</code>。</td></tr>
-              <tr><th scope="row"><code>mixed_dir</code> / <code>root_dir</code> 精确关联与合集保护</th><td>剧集分集、剧集全集、单文件电影、目录电影/蓝光原盘均通过 Jellyfin 相对路径首段 <code>topSegment</code> 精确命中 <code>mixed_dir</code> 或 <code>root_dir</code>；跨年电影合集（<code>release_year</code> 含逗号）显式跳过兜底，不误覆盖子电影。</td></tr>
-              <tr><th scope="row">全类型触发兜底</th><td>剧集或电影在远程搜索候选为空，或候选均无法确认匹配时自动触发 <code>&lt;description&gt;</code> 兜底；网络/上游 5xx 故障不误触发；远程命中时不触发。</td></tr>
+              <tr><th scope="row"><code>mixed_dir</code> / <code>root_dir</code> 精确关联与电影排除</th><td>剧集分集与剧集全集均通过 Jellyfin 相对剧集库路径首段 <code>topSegment</code> 精确命中 <code>mixed_dir</code> 或 <code>root_dir</code>；电影库条目即使存在对应记录也不触发兜底，保持 <code>retry</code>。</td></tr>
+              <tr><th scope="row">剧集触发兜底</th><td>剧集在远程搜索候选为空，或候选均无法确认匹配时自动触发 <code>&lt;description&gt;</code> 兜底；网络/上游 5xx 故障不误触发；远程命中时不触发。</td></tr>
               <tr><th scope="row">DeepSeek 解析与 Jellyfin 回写</th><td>能准确提取片名、年份、类型、简介、演职员及真实海报 URL（排除分隔横幅/非输入 URL），安全合并写入 Jellyfin 并设 <code>LockData: true</code>，同时上传海报落盘。</td></tr>
               <tr><th scope="row">海报失败容错与详情重试</th><td>海报下载/上传失败时仍标为 <code>recognized</code>（<code>extra.metadata.posterStatus = 'failed'</code>）；详情抽屉展示原因与「重试写入海报」按钮，点击重试成功后自动更新海报预览与状态。</td></tr>
               <tr><th scope="row">无描述保持 retry</th><td>关联不到 <code>rss_media</code>、描述为空或无法从描述提取有效片名时，继续保持现有 <code>retry</code> 状态与告警逻辑。</td></tr>

@@ -1385,16 +1385,7 @@ test('JellyfinClient merges item metadata with LockData, unlocks on demand, and 
   assert.equal(uploadReq.body, jpg.toString('base64'));
 });
 
-test('RSS description fallback writes metadata on empty/unmatched candidates, tolerates poster failure, skips movie collections, and supports retryPoster and manual unlock', async t => {
-  const posterServer = createServer((req, res) => {
-    if (req.url === '/ok.jpg') {
-      res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-      return;
-    }
-    res.writeHead(502).end();
-  });
-  await new Promise(resolve => posterServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => posterServer.close(resolve)));
+test('RSS description fallback applies only to series on empty/unmatched candidates, tolerates poster failure, skips movies, and supports retryPoster and manual unlock', async t => {
   // 通过本地代理转发，既走真实公网 URL 校验又能在隔离测试中访问本地 mock 图床。
   const proxyServer = createServer((req, res) => {
     if (req.url.endsWith('/ok.jpg')) {
@@ -1415,14 +1406,14 @@ test('RSS description fallback writes metadata on empty/unmatched candidates, to
       description: '<img src="http://img.example.com/ok.jpg" /><br />* 片名 大盛来了个女法医',
     },
     {
-      id: 'rss-movie-1', type: 'movie', nameZh: '冷门影片', name: null, releaseYear: '2026',
-      mixedDir: null, rootDir: '冷门影片.2026',
-      description: '<img src="http://img.example.com/fail.jpg" /><br />* 片名 冷门影片',
+      id: 'rss-short-2', type: 'series', nameZh: '帝心难藏', name: null, releaseYear: '2026',
+      mixedDir: null, rootDir: '帝心难藏.Di.Xin.Nan.Cang.S01.2026',
+      description: '<img src="http://img.example.com/fail.jpg" /><br />* 片名 帝心难藏',
     },
     {
-      id: 'rss-pack-1', type: 'movie', nameZh: null, name: 'SAW', releaseYear: '2004,2017',
-      mixedDir: null, rootDir: 'SAW.1-8.2004-2017',
-      description: '<img src="http://img.example.com/ok.jpg" /><br />* 片名 电锯惊魂合集',
+      id: 'rss-movie-1', type: 'movie', nameZh: '冷门影片', name: null, releaseYear: '2026',
+      mixedDir: null, rootDir: '冷门影片.2026',
+      description: '<img src="http://img.example.com/ok.jpg" /><br />* 片名 冷门影片',
     },
   ];
   const recognitionRows = new Map();
@@ -1466,10 +1457,6 @@ test('RSS description fallback writes metadata on empty/unmatched candidates, to
         return 1;
       }
       if (script.includes('PEXPIRE')) return lockHolder === args[0] ? 1 : 0;
-      if (script.includes('HGET')) return JSON.stringify({
-        name: '大盛来了个女法医', year: 2026, path: '/tv/大盛来了个女法医.S01.2026.Mixed',
-        candidate: { name: '大盛来了个女法医', year: 2026, providerIds: { Tmdb: '999999' }, raw: { Name: '大盛来了个女法医' } },
-      });
       return 1;
     },
   };
@@ -1481,18 +1468,18 @@ test('RSS description fallback writes metadata on empty/unmatched candidates, to
   const mockMatcher = {
     parse: async name => name.includes('女法医')
       ? { nameZh: '大盛来了个女法医', nameEn: null, year: 2026, seasonNumber: '01' }
-      : name.includes('冷门')
-        ? { nameZh: '冷门影片', nameEn: null, year: 2026 }
-        : { nameZh: null, nameEn: 'Saw II', year: 2005 },
+      : name.includes('帝心')
+        ? { nameZh: '帝心难藏', nameEn: null, year: 2026, seasonNumber: '01' }
+        : { nameZh: '冷门影片', nameEn: null, year: 2026 },
     match: async () => ({ candidate: null, message: '未找到匹配候选' }),
     matchSingleCandidate: () => null,
     parseRssDescription: async ({ description }) => description.includes('女法医')
       ? { name: '大盛来了个女法医', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-25', genres: ['悬疑'], overview: '短剧简介', people: [], posterUrl: 'http://img.example.com/ok.jpg' }
-      : { name: '冷门影片', originalTitle: null, productionYear: 2026, premiereDate: null, genres: [], overview: '电影简介', people: [], posterUrl: 'http://img.example.com/fail.jpg' },
+      : { name: '帝心难藏', originalTitle: null, productionYear: 2026, premiereDate: null, genres: ['古装'], overview: '全集短剧简介', people: [], posterUrl: 'http://img.example.com/fail.jpg' },
   };
   const mockClient = {
-    candidates: async (_lib, _id, name) => name === '冷门影片'
-      ? [{ name: '同名旧片', year: 1999, providerIds: { Tmdb: '1' }, raw: {} }]
+    candidates: async (_lib, _id, name) => name === '帝心难藏'
+      ? [{ name: '同名旧剧', year: 1999, providerIds: { Tmdb: '1' }, raw: {} }]
       : [],
     mediaPaths: async ids => new Map(ids.map(itemId => [itemId, recognitionRows.get(itemId)?.path ?? null])),
     mediaProviderIds: async () => new Map(),
@@ -1510,7 +1497,7 @@ test('RSS description fallback writes metadata on empty/unmatched candidates, to
   );
   service.saveTask = async () => {};
 
-  // 1. 短剧无候选 -> 通过 mixed_dir 命中 rss_media，元数据+海报全部写入成功。
+  // 1. 分集短剧无候选 -> 通过 mixed_dir 命中 rss_media，元数据+海报全部写入成功。
   const shortId = id(301);
   const shortRes = await service.identify(
     seriesLib, mockClient, {}, shortId, '大盛来了个女法医.S01.2026.Mixed', '/tv/大盛来了个女法医.S01.2026.Mixed', { customTag: 'keep' },
@@ -1523,36 +1510,36 @@ test('RSS description fallback writes metadata on empty/unmatched candidates, to
   assert.equal(metadataWrites.length, 1);
   assert.equal(posterUploads.length, 1);
 
-  // 2. 电影存在候选但 AI 无法确认匹配 -> 通过 root_dir 命中 rss_media，海报下载 502 失败但仍标为已识别。
-  const movieId = id(302);
+  // 2. 全集短剧存在候选但 AI 无法确认匹配 -> 通过 root_dir 命中 rss_media，海报下载 502 失败但仍标为已识别。
+  const seasonShortId = id(302);
+  const seasonShortRes = await service.identify(
+    seriesLib, mockClient, {}, seasonShortId, '帝心难藏.Di.Xin.Nan.Cang.S01.2026', '/tv/帝心难藏.Di.Xin.Nan.Cang.S01.2026', null,
+  );
+  assert.equal(seasonShortRes.status, 'rss_desc');
+  assert.equal(seasonShortRes.extra.metadata.posterStatus, 'failed');
+  assert.match(seasonShortRes.extra.metadata.posterError, /HTTP 502/);
+  assert.match(seasonShortRes.message, /海报写入失败/);
+
+  // 3. 电影不纳入 RSS 简介兜底（即便存在带 description 的 rss_media），保持 retry。
+  const movieId = id(303);
   const movieRes = await service.identify(
     movieLib, mockClient, {}, movieId, 'Cold.Film.2026', '/movies/冷门影片.2026/Cold.Film.2026.mkv', null,
   );
-  assert.equal(movieRes.status, 'rss_desc');
-  assert.equal(movieRes.extra.metadata.posterStatus, 'failed');
-  assert.match(movieRes.extra.metadata.posterError, /HTTP 502/);
-  assert.match(movieRes.message, /海报写入失败/);
-
-  // 3. 跨年电影合集（releaseYear="2004,2017"）禁止套用合集简介，保持 retry。
-  const packChildId = id(303);
-  const packRes = await service.identify(
-    movieLib, mockClient, {}, packChildId, 'Saw.II.2005', '/movies/SAW.1-8.2004-2017/Saw.II.2005.mkv', null,
-  );
-  assert.equal(packRes.status, 'retry');
+  assert.equal(movieRes.status, 'retry');
   assert.equal(metadataWrites.length, 2);
 
   // 4. 详情页 retryPoster：失败仍保留 recognized 并记录最新错误；换为可用 URL 后重试成功。
-  recognitionRows.set(movieId, {
-    jellyfinLibraryId: movieLibraryId, jellyfinItemId: movieId, status: 'recognized', matchMethod: 'rss_desc',
-    path: '/movies/冷门影片.2026/Cold.Film.2026.mkv',
-    extra: movieRes.extra, message: movieRes.message, recognizedAt: new Date(), lastAttemptAt: new Date(),
+  recognitionRows.set(seasonShortId, {
+    jellyfinLibraryId: seriesLibraryId, jellyfinItemId: seasonShortId, status: 'recognized', matchMethod: 'rss_desc',
+    path: '/tv/帝心难藏.Di.Xin.Nan.Cang.S01.2026',
+    extra: seasonShortRes.extra, message: seasonShortRes.message, recognizedAt: new Date(), lastAttemptAt: new Date(),
   });
-  await assert.rejects(() => service.retryPoster(movieLibraryId, movieId), /HTTP 502/);
-  assert.equal(recognitionRows.get(movieId).status, 'recognized');
-  assert.equal(recognitionRows.get(movieId).extra.metadata.posterStatus, 'failed');
+  await assert.rejects(() => service.retryPoster(seriesLibraryId, seasonShortId), /HTTP 502/);
+  assert.equal(recognitionRows.get(seasonShortId).status, 'recognized');
+  assert.equal(recognitionRows.get(seasonShortId).extra.metadata.posterStatus, 'failed');
 
-  recognitionRows.get(movieId).extra.metadata.posterUrl = 'http://img.example.com/ok.jpg';
-  const retried = await service.retryPoster(movieLibraryId, movieId);
+  recognitionRows.get(seasonShortId).extra.metadata.posterUrl = 'http://img.example.com/ok.jpg';
+  const retried = await service.retryPoster(seriesLibraryId, seasonShortId);
   assert.equal(retried.extra.metadata.posterStatus, 'uploaded');
   assert.equal(retried.extra.metadata.posterError, null);
   assert.equal(retried.message, '已通过 RSS 简介写入元数据与海报');
