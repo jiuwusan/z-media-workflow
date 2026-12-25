@@ -10,7 +10,7 @@ import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { jellyfinSearchTerms, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { relatedMediaPath } from '../util/media-completion-path';
-import { hasOwnContentPath, reviewSeasonCompletion, storageOverlaps, torrentStoragePaths } from '../util/rss-download-replacement';
+import { reviewSeasonCompletion, storageOverlaps } from '../util/rss-download-replacement';
 import { ownsRssTorrent, startedRssStatuses } from '../util/rss-queue-records';
 import { DatabaseService } from './database.service';
 import { JellyfinService } from './jellyfin.service';
@@ -168,32 +168,23 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
         return null;
       }
       if (whole.progress !== 1 || !complete.test(whole.state)) { await mark('waiting', '整季当前尚未完成'); return null; }
-      if (target.progress !== 1 || !complete.test(target.state)) { await mark('waiting', '旧任务未完成或正在校验，保留文件'); return null; }
-      if (!hasOwnContentPath(target.contentPath, target.savePath)) {
-        await mark('retained', '保存路径重叠或无法确认文件独占，保留旧任务');
-        return null;
-      }
-      const [seasonFiles, oldFiles] = await Promise.all([qb.files(whole.hash), qb.files(target.hash)]);
+      const seasonFiles = await qb.files(whole.hash);
       if (reviewSeasonCompletion(season.torrentFiles, seasonFiles, season.source === 'manual').status !== 'verified') {
         await mark('waiting', '整季文件选择或完成状态已变化');
         return null;
       }
-      if (oldFiles.some(file => file.priority > 0 && file.progress !== 1)) {
-        await mark('waiting', '旧任务的选中文件尚未完成，保留文件');
-        return null;
-      }
-      const oldPaths = torrentStoragePaths(target.savePath, oldFiles);
-      // 分集与全集通常保存在不同分类目录，同剧多分集共用剧集子目录属常态；仅核对旧任务自身路径合法且不与新全集重叠。
-      if (!oldPaths?.every(path => storageOverlaps(target.contentPath, path)) || storageOverlaps(target.contentPath, whole.contentPath)) {
-        await mark('retained', '文件路径重叠或无法确认文件独占，保留旧任务');
+      // 整季已完成时允许直接清理尚未下完或位于未完成目录的旧分集，仅校验不与新全集内容目录重叠以防误删新全集。
+      if (target.contentPath && whole.contentPath && storageOverlaps(target.contentPath, whole.contentPath)) {
+        await mark('retained', '与新全集文件路径重叠，保留旧任务');
         return null;
       }
       if (this.stopped || !(await this.preferences.snapshot()).settings.enabled) return null;
       const fresh = await qb.torrents();
       const pair = (tasks: QBittorrentQueueTorrent[]) => tasks.filter(task => task.hash === target.hash || task.hash === whole.hash);
-      const stillComplete = (record: RssMediaRecord) => fresh.some(task =>
-        task.progress === 1 && complete.test(task.state) && ownsRssTorrent(record, task));
-      if (storageSnapshot(pair(fresh)) !== storageSnapshot([target, whole]) || !stillComplete(old) || !stillComplete(season)) {
+      const seasonStillComplete = fresh.some(task =>
+        task.hash === whole.hash && task.progress === 1 && complete.test(task.state) && ownsRssTorrent(season, task));
+      const oldStillOwned = fresh.some(task => task.hash === target.hash && ownsRssTorrent(old, task));
+      if (storageSnapshot(pair(fresh)) !== storageSnapshot([target, whole]) || !oldStillOwned || !seasonStillComplete) {
         await mark('waiting', '核对期间任务或路径发生变化，等待重新检查');
         return null;
       }

@@ -3,7 +3,7 @@
 import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
 import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatReleaseYear, formatSeasons, isMovieCollectionYear, matchesReleaseYearKeyword, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
+import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatDownloadPercent, formatReleaseYear, formatSeasons, isMovieCollectionYear, matchesReleaseYearKeyword, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
 import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
 import { RssActiveDownloads } from './rss-active-downloads';
 import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
@@ -1003,7 +1003,7 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
             {related.length > 0 && <ul>{related.map(item => <li key={item.id}>
               {downloadEpisodes(item.seasonNumber,item.episodes)} · {item.replacement?.reason}
             </li>)}</ul>}
-            {record.downloadProgress !== null && <Progress percent={Math.round(record.downloadProgress * 100)} />}
+            {record.downloadProgress !== null && <Progress percent={formatDownloadPercent(record.downloadProgress)} />}
             <Space wrap>
               {record.torrentHash && record.replacement?.status !== 'removed' && <Button size="small" onClick={() => showFiles(record)}>查看文件</Button>}
               {status === 'failed' && <Button size="small" loading={retryId === record.id} onClick={() => retry(record.id)}>重试添加</Button>}

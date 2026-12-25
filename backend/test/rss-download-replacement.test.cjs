@@ -166,22 +166,23 @@ test('retains the database row until qBittorrent removes the torrent and retries
   assert.deepEqual(h.deleted,[h.old.torrentHash]);
 });
 
-test('cleanup retains the recorded episode selection and waits for active old downloads', async () => {
+test('cleanup retains the recorded episode selection and directly cleans stalled or incomplete old downloads in downloadPath', async () => {
   const h = replacementHarness();
   h.whole.episodes = '01,03';
   h.whole.torrentFiles = [1,3];
   h.contents.get(h.whole.torrentHash)[1].priority = 0;
-  h.contents.get(h.old.torrentHash)[0].progress = 0.9;
-  await h.service.runOnce();
-  assert.equal(h.cached.get(h.old.id).status,'waiting');
-  assert.deepEqual(h.deleted,[]);
-
-  h.contents.get(h.old.torrentHash)[0].progress = 1;
+  h.old.status = 'added';
+  h.torrents[1].progress = 0.9977;
+  h.torrents[1].state = 'stalledDL';
+  h.torrents[1].downloadPath = '/media/incomplete/episodes';
+  h.torrents[1].contentPath = '/media/incomplete/episodes/Show.Mixed/S02E01.mkv';
+  h.contents.get(h.old.torrentHash)[0].progress = 0.9977;
   await h.service.runOnce();
   assert.deepEqual(h.updates,[]);
   assert.equal(h.whole.episodes,'01,03');
   assert.equal(h.old.episodes,'01');
   assert.deepEqual(h.deleted,[h.old.torrentHash]);
+  assert.deepEqual(h.records,[h.whole]);
 });
 
 test('cleanup keeps episode records linked to another media ID', async () => {
@@ -330,7 +331,7 @@ test('waits until all old episode records for the media are removed before delet
     episodes: '02', torrentFiles: [1], torrentHash: secondHash, rssName: 'Feed', source: 'rss',
   });
   h.torrents.push({
-    hash: secondHash, tags: ['Feed'], progress: 0.5, state: 'downloading',
+    hash: secondHash, tags: ['OtherTag'], progress: 0.5, state: 'downloading',
     contentPath: '/MediasVol3/episodes/花落花开.Flowers.Bloom.S01.1995.Mixed',
     savePath: '/MediasVol3/episodes', category: 'episodes',
   });
@@ -340,9 +341,7 @@ test('waits until all old episode records for the media are removed before delet
   assert.equal(h.records.length, 2);
   assert.deepEqual(h.jfDeleted, []);
 
-  h.torrents[1].progress = 1;
-  h.torrents[1].state = 'stoppedUP';
-  h.contents.get(secondHash)[0].progress = 1;
+  h.torrents[1].tags = ['Feed'];
   await h.service.runOnce();
   assert.deepEqual(h.records, [h.whole]);
   assert.deepEqual(h.jfDeleted, ['jf-old-mixed']);

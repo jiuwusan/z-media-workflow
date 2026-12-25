@@ -6,6 +6,7 @@ import { useState } from 'react';
 import {
   downloadEpisodes,
   formatByteSize,
+  formatDownloadPercent,
   formatEta,
   formatReleaseYear,
   formatSeasons,
@@ -258,7 +259,7 @@ export function RssActiveDownloads({
                     || (item.status === 'pending' ? '等待队列处理' : '等待任务就绪');
                   return <span className={styles.mediaNameSecondary}>{stageHint}</span>;
                 }
-                const percent = Math.round(item.downloadProgress * 100);
+                const percent = formatDownloadPercent(item.downloadProgress);
                 return (
                   <div className={styles.activeProgressCell}>
                     <Progress

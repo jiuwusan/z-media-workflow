@@ -640,10 +640,10 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
         <ol>
           <li><strong>确认整季完成。</strong> 标题中的「全集」「全 12 集」「全季」等表述用于识别整季候选，明确跨季的标题待确认。替换以 qBittorrent 的整季任务状态和已选文件的下载进度为准，无需逐集比对整季和分集的文件。</li>
           <li><strong>下载全集。</strong> 整季候选通过同一套下载偏好后以 <code>type = season</code> 入队，使用「全集分类」。这时媒体的 <code>isEnded</code> 为 <code>true</code>，后续同季分集和全集候选跳过匹配。已存在的分集暂时保留。</li>
-          <li><strong>清理分集与联动移除 Jellyfin 旧条目。</strong> 整季经回查更新为 <code>completed</code> 后，按同一 <code>mediaId</code> 查找旧分集记录，清理符合归属、完成状态和文件路径要求的旧分集种子、文件和下载记录。当该剧季关联的全部旧分集下载记录均已清理完毕后，自动连接 Jellyfin 定位对应的旧分集目录条目（严格位于剧集媒体库下、精确匹配 <code>rss_media.mixed_dir</code> 或已删旧分集内容路径、且绝不与新全集或任何现存任务路径重叠），调用 <code>DELETE /Items/{seriesId}</code> 彻底移除残留的 <code>.nfo</code>/海报及 0 集空壳剧集，并同步将 <code>media_recognition_records</code> 中对应条目状态更新为 <code>removed</code>。Jellyfin 未配置或暂时不可用时不回滚已完成的 qBittorrent 清理，失败时降级刷新对应剧集库。</li>
-          <li><strong>处理异常。</strong> 整季任务失败或完成状态未通过核对时，旧分集继续保留，<code>isEnded</code> 仍为 <code>true</code>，直到最后一条全集下载记录被删除。发行年份不明、旧任务尚未完成、文件路径重叠或无法核对、任务归属不明时保留旧任务。清理失败显示原因，后台会再次核对，也可在记录页手动复查。</li>
+          <li><strong>清理分集与联动移除 Jellyfin 旧条目。</strong> 整季经回查更新为 <code>completed</code> 后，按同一 <code>mediaId</code> 查找旧分集记录，核对任务归属且内容路径不与新全集目录重叠后，直接清理旧分集种子、文件和下载记录（含仍处于下载中、断种或位于未完成目录的旧分集）。当该剧季关联的全部旧分集下载记录均已清理完毕后，自动连接 Jellyfin 定位对应的旧分集目录条目（严格位于剧集媒体库下、精确匹配 <code>rss_media.mixed_dir</code> 或已删旧分集内容路径、且绝不与新全集或任何现存任务路径重叠），调用 <code>DELETE /Items/{seriesId}</code> 彻底移除残留的 <code>.nfo</code>/海报及 0 集空壳剧集，并同步将 <code>media_recognition_records</code> 中对应条目状态更新为 <code>removed</code>。Jellyfin 未配置或暂时不可用时不回滚已完成的 qBittorrent 清理，失败时降级刷新对应剧集库。</li>
+          <li><strong>处理异常。</strong> 整季任务失败或完成状态未通过核对时，旧分集继续保留，<code>isEnded</code> 仍为 <code>true</code>，直到最后一条全集下载记录被删除。发行年份不明、内容路径与新全集重叠、任务归属不明时保留旧任务。清理失败显示原因，后台会再次核对，也可在记录页手动复查。</li>
         </ol>
-        <p>清理旧任务时按记录来源核对任务归属，并检查哈希、保存路径和同目录任务的文件清单。确认 qBittorrent 已受理删除种子及文件的请求，且回查不到旧种子后，删除对应的旧分集数据库记录和 Redis 清理状态。qBittorrent 删除结果无法确认时保留记录并显示原因。数据库删除失败时，后台后续重试。整季记录保留已确认的 <code>episodes</code>。</p>
+        <p>清理旧任务时按记录来源核对任务归属，并确认其内容路径不与新全集重叠（不再要求旧分集完成或校验保存目录隔离）。确认 qBittorrent 已受理删除种子及文件的请求，且回查不到旧种子后，删除对应的旧分集数据库记录和 Redis 清理状态。qBittorrent 删除结果无法确认时保留记录并显示原因。数据库删除失败时，后台后续重试。整季记录保留已确认的 <code>episodes</code>。</p>
       </section>
 
       <section id="design">
@@ -653,7 +653,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <li><strong>下载中（默认第 1 页签）。</strong> 面向具体任务/种子维度实时展示本系统托管的活跃任务（<code>pending</code>、<code>submitting</code>、<code>added</code>、<code>downloading</code>）与异常卡住任务（<code>needs_review</code>），支持自动与手动导入记录：
             <ul>
               <li><strong>顶部工具栏</strong>：左侧显示任务总数与实时总下载速度（如 <code>共 3 个任务 · 总速度 14.2 MB/s</code>），当 <code>qbAvailable === false</code> 时顶部展示降级提示「qBittorrent 暂不可达，当前仅显示队列状态」；右侧提供状态筛选（<code>全部</code> / <code>下载中</code> / <code>准备中</code> / <code>待核对</code>）、自动刷新开关（默认开启，5 秒间隔；仅当前处于「下载中」页签且浏览器标签页前台可见时轮询，切走页签或切后台自动暂停）与手动「刷新」按钮。</li>
-              <li><strong>列表字段</strong>：按「任务 / 媒体」（主行显示中文片名 + 季集号如 <code>S01E05</code> 或 <code>S01 全集</code> 及分集/全集标签，副行显示原始种子标题与来源）、「状态」（融合本系统阶段与 qB 实时状态：<code>排队中</code>、<code>等待确认</code>、<code>选集中</code>、<code>下载中</code>、<code>等待做种/无速度</code>、<code>排队下载</code>、<code>获取元数据</code>、<code>校验中</code>、<code>已暂停</code>、<code>待核对</code>，<code>needs_review</code> 高亮提示并附原因说明）、「进度 / 大小」（Ant Design 进度条 + 已下载/已选文件总大小，未进入 qB 时显示阶段说明）、「速度 / 剩余」（下载速度与格式化 ETA，未知时显示 <code>-</code>）、「操作」（<code>查看文件</code>、<code>重新核对</code>、<code>查看剧季</code>；一期不提供暂停/继续等写操作）。</li>
+              <li><strong>列表字段</strong>：按「任务 / 媒体」（主行显示中文片名 + 季集号如 <code>S01E05</code> 或 <code>S01 全集</code> 及分集/全集标签，副行显示原始种子标题与来源）、「状态」（融合本系统阶段与 qB 实时状态：<code>排队中</code>、<code>等待确认</code>、<code>选集中</code>、<code>下载中</code>、<code>等待做种/无速度</code>、<code>排队下载</code>、<code>获取元数据</code>、<code>校验中</code>、<code>已暂停</code>、<code>待核对</code>，<code>needs_review</code> 高亮提示并附原因说明）、「进度 / 大小」（Ant Design 进度条 + 已下载/已选文件总大小，未真正达到 <code>100%</code> 时向下取整且最高显示 <code>99%</code>，避免 99.x% 提前渲染完成对勾；未进入 qB 时显示阶段说明）、「速度 / 剩余」（下载速度与格式化 ETA，未知时显示 <code>-</code>）、「操作」（<code>查看文件</code>、<code>重新核对</code>、<code>查看剧季</code>；一期不提供暂停/继续等写操作）。</li>
               <li><strong>交互联动与空状态</strong>：点击「查看文件」复用现有文件清单弹窗，点击「重新核对」触发单条复查并刷新列表，点击「查看剧季」直接打开对应剧季的右侧下载记录抽屉；无活跃任务时展示简洁空态提示，可一键切至「下载记录」。</li>
             </ul>
           </li>

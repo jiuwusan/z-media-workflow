@@ -366,3 +366,10 @@ export function formatEta(seconds: number | null | undefined): string {
   const hours = Math.floor((seconds % 86_400) / 3600);
   return hours > 0 ? `约 ${days} 天 ${hours} 小时` : `约 ${days} 天`;
 }
+
+/** 将 0–1 下载进度转换为百分比整数，未真正到达 100% 时最高显示 99%，避免提前渲染完成对勾。 */
+export function formatDownloadPercent(progress: number): number {
+  if (!Number.isFinite(progress) || progress <= 0) return 0;
+  if (progress >= 1) return 100;
+  return Math.min(99, Math.floor(progress * 100));
+}
