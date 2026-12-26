@@ -732,8 +732,7 @@ export default function RssDownloadPage() {
           {mediaRecords.error && <Alert className={styles.sourcesAlert} type="error" showIcon title={mediaRecords.error} />}
           <RecordList key={mediaRecords.media.id} items={mediaRecords.items} loading={mediaRecords.loading}
             retryId={retryId} recheckId={recheckId} refresh={() => void loadRecords(mediaRecords.media)}
-            retry={id => void updateRecord(id, 'retry')} recheck={id => void updateRecord(id, 'recheck')}
-            showFiles={record => void showFiles(record)} />
+            retry={id => void updateRecord(id, 'retry')} recheck={id => void updateRecord(id, 'recheck')} />
         </>}
       </Drawer>
       <Modal open={previewOpen} title="判定预览" width={760} footer={null} onCancel={() => setPreviewOpen(false)}>
@@ -989,13 +988,67 @@ function PreviewList({ items, loading }: { items?: DownloadPreview[]; loading: b
       )} />;
 }
 
-/** 展示队列、下载进度、文件入口和整季清理结果。 */
-function RecordList({ items, loading, retryId, recheckId, refresh, retry, recheck, showFiles }: {
+type InlineFilesState = { loading: boolean; items?: DownloadFile[]; error?: string };
+
+/** 展示队列、下载进度、内联文件清单和整季清理结果；展开单条记录时按需加载文件列表。 */
+function RecordList({ items, loading, retryId, recheckId, refresh, retry, recheck }: {
   items: DownloadRecord[]; loading: boolean; retryId: string; recheckId: string; refresh: () => void;
-  retry: (id: string) => void; recheck: (id: string) => void; showFiles: (record: DownloadRecord) => void;
+  retry: (id: string) => void; recheck: (id: string) => void;
 }) {
+  const [filesMap, setFilesMap] = useState<Record<string, InlineFilesState>>({});
+  const expandedIds = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+  const fileReqSeq = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  /** 按记录 ID 拉取 qBittorrent 文件列表，避免乱序响应覆盖新数据。 */
+  const loadRecordFiles = useCallback(async (id: string) => {
+    const seq = (fileReqSeq.current[id] ?? 0) + 1;
+    fileReqSeq.current[id] = seq;
+    setFilesMap(current => ({
+      ...current,
+      [id]: { ...current[id], loading: true, error: undefined },
+    }));
+    try {
+      const result = await downloadRequest<{ items: DownloadFile[] }>('/queue/' + id + '/files');
+      if (!mountedRef.current || fileReqSeq.current[id] !== seq) return;
+      setFilesMap(current => ({
+        ...current,
+        [id]: { loading: false, items: result?.items ?? [] },
+      }));
+    } catch (error) {
+      if (!mountedRef.current || fileReqSeq.current[id] !== seq) return;
+      setFilesMap(current => ({
+        ...current,
+        [id]: { ...current[id], loading: false, error: failureMessage(error) },
+      }));
+    }
+  }, []);
+
+  /** 刷新抽屉记录，并同步重载当前已展开记录的文件列表。 */
+  function handleRefresh() {
+    refresh();
+    for (const record of items) {
+      if (expandedIds.current.has(record.id) && record.torrentHash && record.replacement?.status !== 'removed') {
+        void loadRecordFiles(record.id);
+      }
+    }
+  }
+
+  /** 重新核对后若该记录正处于展开态，同步重载文件列表以反映最新选集状态。 */
+  function handleRecheck(id: string) {
+    recheck(id);
+    if (expandedIds.current.has(id)) {
+      void loadRecordFiles(id);
+    }
+  }
+
   return <>
-    <div className={styles.recordActions}><Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>刷新</Button></div>
+    <div className={styles.recordActions}><Button icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>刷新</Button></div>
     <List loading={loading} dataSource={items} rowKey="id" pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false}}
       locale={{emptyText:'暂无下载记录'}} renderItem={record => {
         const isMovie = record.type === 'movie';
@@ -1003,7 +1056,23 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
         const status = record.status;
         const selectionConfirmed = ['added', 'downloading', 'completed'].includes(status) || record.phase === 'starting';
         const related = items.filter(item => item.replacement?.seasonId === record.id);
-        return <List.Item><Collapse size="small" className={styles.entry} items={[{
+        const canShowFiles = Boolean(record.torrentHash && record.replacement?.status !== 'removed');
+        const fileState = filesMap[record.id];
+        const selectedCount = fileState?.items?.filter(file => file.priority > 0).length ?? 0;
+        const canRecheck = record.replacement?.status !== 'removed'
+          && ['submitting', 'needs_review', 'added', 'downloading', 'completed'].includes(status);
+
+        return <List.Item><Collapse size="small" className={styles.entry} onChange={keys => {
+          const open = Array.isArray(keys) ? keys.includes(record.id) : keys === record.id;
+          if (open) {
+            expandedIds.current.add(record.id);
+            if (canShowFiles && !filesMap[record.id]?.loading && !filesMap[record.id]?.items) {
+              void loadRecordFiles(record.id);
+            }
+          } else {
+            expandedIds.current.delete(record.id);
+          }
+        }} items={[{
           key:record.id,
           label:<span className={styles.entryTitle}>{record.displayName ?? record.rssName ?? '手动添加'}
             <Tag color={isMovie ? 'purple' : isSeason ? 'processing' : undefined}>{isMovie ? '电影' : isSeason ? '全集' : '分集'}</Tag>
@@ -1012,11 +1081,21 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
           extra:record.createdAt ? <time className={styles.recordTime} dateTime={record.createdAt}>{downloadTime(record.createdAt)}</time> : undefined,
           children:<div className={styles.entryBody}>
             {record.title && <p className={styles.recordRawTitle}>{record.title}</p>}
-            {isMovie
-              ? <p><strong>下载方式</strong> 默认全文件下载</p>
-              : record.episodes
-                ? <p><strong>{selectionConfirmed ? '已选集号' : '计划集号'}</strong> {downloadEpisodes(record.seasonNumber, record.episodes)}</p>
-                : <p>待核对文件</p>}
+            <div className={styles.recordSummaryRow}>
+              <span className={styles.recordSummaryText}>
+                {isMovie
+                  ? <><strong>下载方式</strong> 默认全文件下载</>
+                  : record.episodes
+                    ? <><strong>{selectionConfirmed ? '已选集号' : '计划集号'}</strong> {downloadEpisodes(record.seasonNumber, record.episodes)}</>
+                    : '待核对文件'}
+              </span>
+              {(status === 'failed' || canRecheck) && (
+                <Space size={6} wrap>
+                  {status === 'failed' && <Button size="small" loading={retryId === record.id} onClick={() => retry(record.id)}>重试添加</Button>}
+                  {canRecheck && <Button size="small" loading={recheckId === record.id} onClick={() => handleRecheck(record.id)}>重新核对</Button>}
+                </Space>
+              )}
+            </div>
             <p>{record.source === 'manual' ? '手动添加' : record.rssName}</p>
             {record.reason && <p>{record.reason}</p>}
             {record.message && <Alert type="info" showIcon title={record.message} />}
@@ -1025,12 +1104,45 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
               {downloadEpisodes(item.seasonNumber,item.episodes)} · {item.replacement?.reason}
             </li>)}</ul>}
             {record.downloadProgress !== null && <Progress percent={formatDownloadPercent(record.downloadProgress)} />}
-            <Space wrap>
-              {record.torrentHash && record.replacement?.status !== 'removed' && <Button size="small" onClick={() => showFiles(record)}>查看文件</Button>}
-              {status === 'failed' && <Button size="small" loading={retryId === record.id} onClick={() => retry(record.id)}>重试添加</Button>}
-              {record.replacement?.status !== 'removed' && ['submitting', 'needs_review', 'added', 'downloading', 'completed'].includes(status) &&
-                <Button size="small" loading={recheckId === record.id} onClick={() => recheck(record.id)}>重新核对</Button>}
-            </Space>
+            {canShowFiles && (
+              <div className={styles.inlineFilesBox}>
+                <div className={styles.inlineFilesHeader}>
+                  <span>
+                    <strong>文件清单</strong>
+                    {fileState?.items && (
+                      <span className={styles.inlineFilesCount}>
+                        共 {fileState.items.length} 个 · 已选 {selectedCount} 个
+                      </span>
+                    )}
+                  </span>
+                  {fileState?.loading ? (
+                    <Spin size="small" aria-label="读取文件清单" />
+                  ) : (
+                    <Button type="link" size="small" className={styles.inlineFilesReload} onClick={() => void loadRecordFiles(record.id)}>
+                      刷新文件
+                    </Button>
+                  )}
+                </div>
+                {fileState?.error ? (
+                  <Alert type="error" showIcon title={fileState.error} />
+                ) : fileState?.items ? (
+                  fileState.items.length > 0 ? (
+                    <ul className={styles.inlineFilesList}>
+                      {fileState.items.map(file => (
+                        <li key={file.index} className={styles.inlineFileItem}>
+                          <span className={styles.inlineFileName}>{file.name}</span>
+                          <Tag color={file.priority > 0 ? 'processing' : undefined}>{file.priority > 0 ? '选中' : '跳过'}</Tag>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className={styles.inlineFilesEmpty}>暂无可核对的文件</p>
+                  )
+                ) : (
+                  <p className={styles.inlineFilesEmpty}>正在读取文件清单…</p>
+                )}
+              </div>
+            )}
           </div>,
         }]} /></List.Item>;
       }} />

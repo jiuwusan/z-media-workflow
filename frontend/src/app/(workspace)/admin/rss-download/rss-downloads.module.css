@@ -87,6 +87,18 @@
 .entryBody p, .entryBody ul { margin: 0; }
 .entryBody ul { padding-inline-start: 18px; }
 .recordRawTitle { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-subtle); color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.recordSummaryRow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.recordSummaryText { line-height: 1.5; }
+.inlineFilesBox { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-subtle); }
+.inlineFilesHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.inlineFilesCount { margin-inline-start: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.inlineFilesReload { height: auto; padding: 0; font-size: 12px; }
+.inlineFilesList { list-style: none; margin: 0; padding: 0 !important; max-height: 240px; overflow-y: auto; display: grid; gap: 6px; }
+.inlineFileItem { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 12px; }
+.inlineFileItem:first-child { padding-top: 0; border-top: 0; }
+.inlineFileItem :global(.ant-tag) { margin-inline-end: 0; flex-shrink: 0; }
+.inlineFileName { min-width: 0; color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; }
+.inlineFilesEmpty { margin: 0; color: var(--muted); font-size: 12px; }
 .file { width: 100%; display: flex; justify-content: space-between; align-items: start; gap: 8px; overflow-wrap: anywhere; }
 .modalAlert { margin-top: 10px; }
 .notificationSetting { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
