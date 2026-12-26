@@ -22,6 +22,7 @@ const { RssMedia } = require('../src/model/rss-media.entity');
 const { downloadRemotePoster, extractDescriptionPayload, isPublicHttpUrl } = require('../src/util/rss-description');
 const { MediaRecognitionCompletionService } = require('../src/service/media-recognition-completion.service');
 const { isLaterSeason, MediaRecognitionMatcherService } = require('../src/service/media-recognition-matcher.service');
+const { MediaRecognitionScheduleService } = require('../src/service/media-recognition-schedule.service');
 const { MediaRecognitionService } = require('../src/service/media-recognition.service');
 const { RedisService } = require('../src/service/redis.service');
 const { SessionService } = require('../src/service/session.service');
@@ -503,9 +504,18 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
   assert.equal((await api(path, 'POST', null)).code, 1401);
   assert.equal((await api('libraries/not-a-guid/check', 'POST')).code, 1400);
   assert.deepEqual((await api('libraries')).data.items.map(x => x.mediaType), ['movie', 'series']);
-  assert.deepEqual((await api('settings')).data, { refreshWaitSeconds: 30 });
+  assert.deepEqual((await api('settings')).data, {
+    refreshWaitSeconds: 30,
+    scheduledCheckEnabled: false,
+    scheduledCheckIntervalMinutes: 60,
+  });
   assert.equal((await api('settings', 'PUT', adminToken, { refreshWaitSeconds: -1 })).code, 1400);
-  assert.deepEqual((await api('settings', 'PUT', adminToken, { refreshWaitSeconds: 45 })).data, { refreshWaitSeconds: 45 });
+  assert.equal((await api('settings', 'PUT', adminToken, { refreshWaitSeconds: 45, scheduledCheckIntervalMinutes: 4 })).code, 1400);
+  assert.deepEqual((await api('settings', 'PUT', adminToken, { refreshWaitSeconds: 45 })).data, {
+    refreshWaitSeconds: 45,
+    scheduledCheckEnabled: false,
+    scheduledCheckIntervalMinutes: 60,
+  });
 
   failPage = true;
   let resumePage;
@@ -1560,4 +1570,202 @@ test('RSS description fallback applies only to series on empty/unmatched candida
   assert.deepEqual(unlocks, [shortId]);
   assert.deepEqual(recognitionRows.get(shortId).extra, { customTag: 'keep' });
   assert.equal(applied.length, 1);
+});
+
+test('media recognition settings normalize legacy config, validate bounds, and reschedule on controller update', async () => {
+  let stored = { refreshWaitSeconds: 45 };
+  const configs = {
+    get: async () => stored,
+    update: async (_name, updater) => {
+      stored = updater(stored);
+      return stored;
+    },
+  };
+  const service = new MediaRecognitionService({}, {}, {}, configs, {});
+  assert.deepEqual(await service.settings(), {
+    refreshWaitSeconds: 45,
+    scheduledCheckEnabled: false,
+    scheduledCheckIntervalMinutes: 60,
+  });
+
+  // 省略新增字段时保留既有值。
+  assert.deepEqual(await service.saveSettings({ refreshWaitSeconds: 20 }), {
+    refreshWaitSeconds: 20,
+    scheduledCheckEnabled: false,
+    scheduledCheckIntervalMinutes: 60,
+  });
+
+  // 合法开启并更新边界间隔（5 与 1440）。
+  assert.deepEqual(await service.saveSettings({
+    refreshWaitSeconds: 30,
+    scheduledCheckEnabled: true,
+    scheduledCheckIntervalMinutes: 5,
+  }), {
+    refreshWaitSeconds: 30,
+    scheduledCheckEnabled: true,
+    scheduledCheckIntervalMinutes: 5,
+  });
+  assert.deepEqual(await service.saveSettings({
+    refreshWaitSeconds: 30,
+    scheduledCheckEnabled: false,
+    scheduledCheckIntervalMinutes: 1440,
+  }), {
+    refreshWaitSeconds: 30,
+    scheduledCheckEnabled: false,
+    scheduledCheckIntervalMinutes: 1440,
+  });
+
+  // 校验非法参数。
+  await assert.rejects(() => service.saveSettings({ refreshWaitSeconds: 3601 }), /0 至 3600/);
+  await assert.rejects(() => service.saveSettings({ refreshWaitSeconds: 30, scheduledCheckEnabled: 'yes' }), /布尔值/);
+  await assert.rejects(() => service.saveSettings({ refreshWaitSeconds: 30, scheduledCheckIntervalMinutes: 4 }), /5 至 1440/);
+  await assert.rejects(() => service.saveSettings({ refreshWaitSeconds: 30, scheduledCheckIntervalMinutes: 1441 }), /5 至 1440/);
+  await assert.rejects(() => service.saveSettings({ refreshWaitSeconds: 30, scheduledCheckIntervalMinutes: 15.5 }), /5 至 1440/);
+
+  // Controller 仅在保存成功时触发 reschedule。
+  let reschedules = 0;
+  const controller = new MediaRecognitionController(service, {}, { reschedule: async () => { reschedules++; } });
+  await assert.rejects(
+    () => controller.saveSettings('application/json', { refreshWaitSeconds: 30, scheduledCheckIntervalMinutes: 1 }),
+    /5 至 1440/,
+  );
+  assert.equal(reschedules, 0);
+  const saved = await controller.saveSettings('application/json', {
+    refreshWaitSeconds: 30,
+    scheduledCheckEnabled: true,
+    scheduledCheckIntervalMinutes: 30,
+  });
+  assert.equal(saved.scheduledCheckEnabled, true);
+  assert.equal(saved.scheduledCheckIntervalMinutes, 30);
+  assert.equal(reschedules, 1);
+});
+
+test('scheduled checks enforce 24-hour retry cooldown and safely skip locked libraries', async () => {
+  const queries = [];
+  let returnedPage = false;
+  const repository = {
+    find: async options => {
+      if (!Array.isArray(options.where)) return [];
+      queries.push(options.where);
+      if (returnedPage) return [];
+      returnedPage = true;
+      return [];
+    },
+  };
+  let lockBusy = false;
+  let savedTaskPayload = null;
+  const redis = {
+    evaluate: async (script, _keys, args) => {
+      if (script.includes('NX')) {
+        if (lockBusy) return 0;
+        savedTaskPayload = JSON.parse(args[1]);
+        return 1;
+      }
+      if (script.includes('PEXPIRE')) {
+        savedTaskPayload = JSON.parse(args[1]);
+        return 1;
+      }
+      return 1;
+    },
+    get: async () => null,
+  };
+  const service = new MediaRecognitionService({}, { getRepository: async () => repository }, redis, {}, {});
+  const library = { id: movieLibraryId, name: 'Movies', mediaType: 'movie', locations: ['/movies'] };
+  const client = { page: async () => [] };
+
+  // 1. 库锁被占用时安全跳过并返回 null，不覆盖原任务。
+  lockBusy = true;
+  assert.equal(await service.checkScheduled(library, client), null);
+  assert.equal(savedTaskPayload, null);
+
+  // 2. 未被占用时以 trigger = 'scheduled' 运行并遵守 retry 24 小时冷却条件。
+  lockBusy = false;
+  const outcome = await service.checkScheduled(library, client);
+  assert.equal(outcome.trigger, 'scheduled');
+  assert.equal(outcome.status, 'completed');
+  const retryCriteria = queries[0].find(criteria => criteria.status === 'retry');
+  assert.ok('lastAttemptAt' in retryCriteria);
+});
+
+test('MediaRecognitionScheduleService runs all libraries serially, skips errors, respects mid-run disable, and manages timers', async () => {
+  const movieLib = { id: movieLibraryId, name: 'Movies', mediaType: 'movie', locations: ['/movies'] };
+  const seriesLib = { id: seriesLibraryId, name: 'Shows', mediaType: 'series', locations: ['/shows'] };
+  const thirdLib = { id: 'c'.repeat(32), name: 'Anime', mediaType: 'series', locations: ['/anime'] };
+
+  let currentSettings = {
+    refreshWaitSeconds: 30,
+    scheduledCheckEnabled: false,
+    scheduledCheckIntervalMinutes: 60,
+  };
+  let lockAvailable = true;
+  let jellyfinConnects = 0;
+  let refreshCalls = 0;
+  const checkedOrder = [];
+  let onCheckHook = null;
+
+  const scheduler = new MediaRecognitionScheduleService(
+    { withAdvisoryLock: async (_key, work) => (lockAvailable ? work() : undefined) },
+    {
+      connect: async () => {
+        jellyfinConnects++;
+        return {
+          libraries: async () => [movieLib, seriesLib, thirdLib],
+          refreshLibrary: async () => { refreshCalls++; },
+        };
+      },
+    },
+    {
+      settings: async () => currentSettings,
+      checkScheduled: async library => {
+        checkedOrder.push(library.id);
+        if (onCheckHook) await onCheckHook(library);
+        return { id: 't', libraryId: library.id, trigger: 'scheduled', status: 'completed' };
+      },
+    },
+  );
+
+  // 1. 关闭状态下不执行、不连接 Jellyfin，且 reschedule 不挂定时器。
+  assert.equal(await scheduler.runScheduledOnce(), false);
+  assert.equal(jellyfinConnects, 0);
+  await scheduler.reschedule();
+  assert.equal(scheduler.timer, undefined);
+
+  // 2. 开启但咨询锁不可用时不执行。
+  currentSettings = { refreshWaitSeconds: 30, scheduledCheckEnabled: true, scheduledCheckIntervalMinutes: 15 };
+  lockAvailable = false;
+  assert.equal(await scheduler.runScheduledOnce(), false);
+  assert.equal(jellyfinConnects, 0);
+
+  // 3. 开启且拿到锁：逐库串行巡检全部库，单库报错跳过继续后续库，且不调用 refreshLibrary。
+  lockAvailable = true;
+  onCheckHook = async lib => {
+    if (lib.id === seriesLib.id) throw new Error('single library temporary error');
+  };
+  assert.equal(await scheduler.runScheduledOnce(), true);
+  assert.deepEqual(checkedOrder, [movieLib.id, seriesLib.id, thirdLib.id]);
+  assert.equal(refreshCalls, 0);
+
+  // 4. 巡检中途关闭开关：当前库完成后停止检查剩余库。
+  checkedOrder.length = 0;
+  onCheckHook = async lib => {
+    if (lib.id === movieLib.id) {
+      currentSettings = { ...currentSettings, scheduledCheckEnabled: false };
+    }
+  };
+  assert.equal(await scheduler.runScheduledOnce(), true);
+  assert.deepEqual(checkedOrder, [movieLib.id]);
+
+  // 5. reschedule 开启时创建定时器，关闭或 shutdown 时清理定时器。
+  currentSettings = { refreshWaitSeconds: 30, scheduledCheckEnabled: true, scheduledCheckIntervalMinutes: 30 };
+  await scheduler.reschedule();
+  assert.ok(scheduler.timer);
+  currentSettings = { ...currentSettings, scheduledCheckEnabled: false };
+  await scheduler.reschedule();
+  assert.equal(scheduler.timer, undefined);
+
+  currentSettings = { ...currentSettings, scheduledCheckEnabled: true };
+  await scheduler.reschedule();
+  assert.ok(scheduler.timer);
+  scheduler.onApplicationShutdown();
+  assert.equal(scheduler.timer, undefined);
 });

@@ -1,7 +1,7 @@
 'use client';
 
-import { DeleteOutlined, HistoryOutlined, PictureOutlined, ReloadOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
-import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Tag } from 'antd';
+import { ClockCircleOutlined, DeleteOutlined, HistoryOutlined, PictureOutlined, ReloadOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
+import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Switch, Tag } from 'antd';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { failureText, fetchRecognitionPoster, recognitionRequest, recognitionTime } from './media-recognition-api';
@@ -25,6 +25,11 @@ const recordStatusOptions = [
   ...Object.entries(recordStatus).map(([value, label]) => ({ value, label })),
 ];
 const taskStatus = { waiting: '等待检查', checking: '检查中', completed: '检查完成', failed: '检查失败' };
+const taskTriggers: Record<RecognitionTask['trigger'], string> = {
+  manual: '主动检查',
+  completed: '下载完成通知',
+  scheduled: '定时检查',
+};
 const completionStatus = { completed: '已完成', skipped: '已跳过', failed: '处理失败' };
 
 /** 从已有识别结果优先取得作品的显示名称。 */
@@ -39,6 +44,7 @@ export default function MediaRecognitionPage() {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [settings, setSettings] = useState(false);
+  const [recognitionSettings, setRecognitionSettings] = useState<RecognitionSettings>();
   const [history, setHistory] = useState(false);
 
   useEffect(() => {
@@ -51,6 +57,16 @@ export default function MediaRecognitionPage() {
         setError('');
       })
       .catch(error => { if (!controller.signal.aborted) setError(failureText(error)); });
+    return () => controller.abort();
+  }, [reload]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    recognitionRequest<RecognitionSettings>('settings', { signal: controller.signal })
+      .then(result => {
+        if (result && !controller.signal.aborted) setRecognitionSettings(result);
+      })
+      .catch(() => { /* 页头状态读取失败不阻塞主视图，打开设置弹窗时会单独提示错误 */ });
     return () => controller.abort();
   }, [reload]);
 
@@ -68,7 +84,26 @@ export default function MediaRecognitionPage() {
 
   return <main className={'workspace ' + styles.page}>
     <header className={styles.header}>
-      <h1>媒体识别</h1>
+      <div className={styles.titleGroup}>
+        <h1>媒体识别</h1>
+        {recognitionSettings && (
+          <button
+            type="button"
+            className={styles.scheduleBadgeButton}
+            aria-label="打开媒体识别设置"
+            onClick={() => setSettings(true)}
+          >
+            <Tag
+              icon={<ClockCircleOutlined />}
+              color={recognitionSettings.scheduledCheckEnabled ? 'green' : undefined}
+            >
+              {recognitionSettings.scheduledCheckEnabled
+                ? `定时检查已开启 · 每 ${recognitionSettings.scheduledCheckIntervalMinutes} 分钟`
+                : '定时检查已关闭'}
+            </Tag>
+          </button>
+        )}
+      </div>
       <Space wrap>
         <Button icon={<HistoryOutlined />} onClick={() => setHistory(true)}>完成通知记录</Button>
         <Button icon={<SettingOutlined />} onClick={() => setSettings(true)}>设置</Button>
@@ -81,7 +116,15 @@ export default function MediaRecognitionPage() {
         <div className={styles.controls}>{selector}<Button type="primary" icon={<SearchOutlined />} disabled>主动检查</Button></div>
         {libraries?.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Jellyfin 暂无电影库或剧集库" />}
       </section>}
-    {settings && <SettingsDialog onClose={() => setSettings(false)} />}
+    {settings && (
+      <SettingsDialog
+        onClose={() => setSettings(false)}
+        onSaved={saved => {
+          setRecognitionSettings(saved);
+          setSettings(false);
+        }}
+      />
+    )}
     {history && <CompletionDialog onClose={() => setHistory(false)} />}
   </main>;
 }
@@ -270,7 +313,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
         <div className={styles.taskHeading}>
           <strong>最近检查</strong>
           <Tag color={task.status === 'failed' ? 'error' : task.status === 'completed' ? 'success' : 'processing'}>{taskStatus[task.status]}</Tag>
-          <span>{task.trigger === 'manual' ? '主动检查' : '下载完成通知'} · {recognitionTime(task.startedAt)}</span>
+          <span>{taskTriggers[task.trigger]} · {recognitionTime(task.startedAt)}</span>
         </div>
         <p>新登记 {task.registered} · 已识别 {task.recognized} · 待重试 {task.retry} · 已移除 {task.removed}</p>
         {task.status === 'waiting' && task.checkAfter && <p>开始时间 {recognitionTime(task.checkAfter)}</p>}
@@ -501,9 +544,10 @@ function RecordsTable({ items, onOpen, onIdentify }: {
   </table>;
 }
 
-/** 编辑完成通知触发定向刷新后的等待秒数。 */
-function SettingsDialog({ onClose }: { onClose: () => void }) {
+/** 编辑媒体识别设置：刷新等待秒数与后台定时检查开关及间隔。 */
+function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (settings: RecognitionSettings) => void }) {
   const [form] = Form.useForm<RecognitionSettings>();
+  const scheduledEnabled = Form.useWatch('scheduledCheckEnabled', form);
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -523,7 +567,8 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
     setSaving(true);
     setError('');
     try {
-      if (await recognitionRequest('settings', { method: 'PUT', body: settings })) onClose();
+      const saved = await recognitionRequest<RecognitionSettings>('settings', { method: 'PUT', body: settings });
+      if (saved) onSaved(saved);
     } catch (error) { setError(failureText(error)); }
     finally { setSaving(false); }
   }
@@ -536,6 +581,22 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
       <Form.Item name="refreshWaitSeconds" label="刷新后等待时间（秒）" extra="用于下载完成通知触发的媒体库刷新，默认 30 秒。"
         rules={[{ type: 'integer', min: 0, max: 3600, required: true, message: '请输入 0 至 3600 秒的整数' }]}>
         <InputNumber min={0} max={3600} precision={0} />
+      </Form.Item>
+      <Form.Item
+        name="scheduledCheckEnabled"
+        label="开启定时检查"
+        valuePropName="checked"
+        extra="开启后按固定间隔逐库巡检全部电影库和剧集库，待重试条目遵守 24 小时冷却。"
+      >
+        <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+      </Form.Item>
+      <Form.Item
+        name="scheduledCheckIntervalMinutes"
+        label="定时检查间隔（分钟）"
+        extra="范围 5 至 1440 分钟，默认 60 分钟；保存后立即重新排程。"
+        rules={[{ type: 'integer', min: 5, max: 1440, required: true, message: '请输入 5 至 1440 分钟的整数' }]}
+      >
+        <InputNumber min={5} max={1440} precision={0} disabled={!scheduledEnabled || !ready || saving} />
       </Form.Item>
     </Form>
   </Modal>;

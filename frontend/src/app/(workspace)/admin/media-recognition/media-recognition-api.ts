@@ -2,10 +2,14 @@ import { ApiCode, requestApi } from '../../../api-response';
 import { withBasePath } from '../../../base-path';
 
 export type MediaLibrary = { id: string; name: string; mediaType: 'movie' | 'series' };
-export type RecognitionSettings = { refreshWaitSeconds: number };
+export type RecognitionSettings = {
+  refreshWaitSeconds: number;
+  scheduledCheckEnabled: boolean;
+  scheduledCheckIntervalMinutes: number;
+};
 export type RecognitionTask = {
   id: string;
-  trigger: 'manual' | 'completed';
+  trigger: 'manual' | 'completed' | 'scheduled';
   status: 'waiting' | 'checking' | 'completed' | 'failed';
   registered: number;
   recognized: number;

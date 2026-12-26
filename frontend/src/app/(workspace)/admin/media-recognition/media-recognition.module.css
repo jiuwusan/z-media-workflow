@@ -43,6 +43,30 @@
   margin: 0;
 }
 
+.titleGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.scheduleBadgeButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.scheduleBadgeButton :global(.ant-tag) {
+  margin-inline-end: 0;
+  transition: opacity .15s ease;
+}
+
+.scheduleBadgeButton:hover :global(.ant-tag) {
+  opacity: .85;
+}
+
 .panel {
   min-width: 0;
   display: grid;

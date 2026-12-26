@@ -1,8 +1,9 @@
-import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, NotFoundException, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
+import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, NotFoundException, Optional, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { recognitionStatuses } from '../model/media-recognition.model';
 import { jellyfinId } from '../service/jellyfin.service';
 import { MediaRecognitionCompletionService } from '../service/media-recognition-completion.service';
+import { MediaRecognitionScheduleService } from '../service/media-recognition-schedule.service';
 import { MediaRecognitionService } from '../service/media-recognition.service';
 import { requireJson } from '../util/http';
 
@@ -22,8 +23,12 @@ function readItemId(value: string): string {
 
 @Controller('media-recognition')
 export class MediaRecognitionController {
-  /** 注入媒体识别及完成通知任务查询服务。 */
-  constructor(private readonly recognition: MediaRecognitionService, private readonly completions: MediaRecognitionCompletionService) {}
+  /** 注入媒体识别、完成通知查询及可选的定时检查调度服务。 */
+  constructor(
+    private readonly recognition: MediaRecognitionService,
+    private readonly completions: MediaRecognitionCompletionService,
+    @Optional() private readonly schedule?: MediaRecognitionScheduleService,
+  ) {}
 
   /** 返回最近结束的完成通知任务及其处理结果。 */
   @Get('completions')
@@ -157,11 +162,16 @@ export class MediaRecognitionController {
     return this.recognition.settings();
   }
 
-  /** 校验并保存刷新后的等待秒数。 */
+  /** 校验并保存媒体识别设置，保存成功后立即按新配置重排后台定时检查。 */
   @Put('settings')
   @Header('Cache-Control', 'no-store')
-  saveSettings(@Headers('content-type') contentType: string | undefined, @Body() body?: { refreshWaitSeconds?: unknown }) {
+  async saveSettings(
+    @Headers('content-type') contentType: string | undefined,
+    @Body() body?: { refreshWaitSeconds?: unknown; scheduledCheckEnabled?: unknown; scheduledCheckIntervalMinutes?: unknown },
+  ) {
     requireJson(contentType);
-    return this.recognition.saveSettings(body?.refreshWaitSeconds);
+    const saved = await this.recognition.saveSettings(body);
+    await this.schedule?.reschedule();
+    return saved;
   }
 }

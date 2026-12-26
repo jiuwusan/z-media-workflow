@@ -27,6 +27,7 @@ import { JellyfinSubscriptionAdminService } from './service/jellyfin-subscriptio
 import { JellyfinSubscriptionService } from './service/jellyfin-subscription.service';
 import { MediaRecognitionCompletionService } from './service/media-recognition-completion.service';
 import { MediaRecognitionMatcherService } from './service/media-recognition-matcher.service';
+import { MediaRecognitionScheduleService } from './service/media-recognition-schedule.service';
 import { MediaRecognitionService } from './service/media-recognition.service';
 import { MessageNotificationService } from './service/message-notification.service';
 import { QBittorrentDownloadService } from './service/qbittorrent-download.service';
@@ -70,6 +71,7 @@ import { WorkflowNotificationService } from './service/workflow-notification.ser
     JellyfinSubscriptionService,
     MediaRecognitionCompletionService,
     MediaRecognitionMatcherService,
+    MediaRecognitionScheduleService,
     MediaRecognitionService,
     MessageNotificationService,
     QBittorrentDownloadService,

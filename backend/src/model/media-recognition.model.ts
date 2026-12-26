@@ -1,5 +1,16 @@
 export const mediaRecognitionConfigName = 'media.recognition';
 export const defaultRefreshWaitSeconds = 30;
+export const defaultScheduledCheckEnabled = false;
+export const defaultScheduledCheckIntervalMinutes = 60;
+export const minScheduledCheckIntervalMinutes = 5;
+export const maxScheduledCheckIntervalMinutes = 1440;
+
+/** 媒体识别模块配置，支持定向刷新等待时间与后台定时检查策略。 */
+export interface MediaRecognitionSettings {
+  refreshWaitSeconds: number;
+  scheduledCheckEnabled: boolean;
+  scheduledCheckIntervalMinutes: number;
+}
 
 export type MediaKind = 'movie' | 'series';
 export const recognitionStatuses = ['pending', 'processing', 'confirming', 'retry', 'recognized', 'removed'] as const;
@@ -32,7 +43,7 @@ export type RecognitionProgress = {
 export type RecognitionCheck = {
   id: string;
   libraryId: string;
-  trigger: 'manual' | 'completed';
+  trigger: 'manual' | 'completed' | 'scheduled';
   status: 'waiting' | 'checking' | 'completed' | 'failed';
   registered: number;
   recognized: number;

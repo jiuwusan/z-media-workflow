@@ -5,8 +5,25 @@ import { In, IsNull, LessThan, LessThanOrEqual, MoreThan, Not, Or } from 'typeor
 import type { FindOptionsWhere, Repository } from 'typeorm';
 import { jellyfinSubscriptionConfigName } from '../model/jellyfin-subscription.model';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
-import { defaultRefreshWaitSeconds, mediaRecognitionConfigName } from '../model/media-recognition.model';
-import type { JellyfinMedia, MediaCompletionJob, MediaRecognitionExtra, MediaRecognitionFallbackMetadata, RecognitionCheck, RecognitionLibrary, RecognitionProgress, RecognitionStatus } from '../model/media-recognition.model';
+import {
+  defaultRefreshWaitSeconds,
+  defaultScheduledCheckEnabled,
+  defaultScheduledCheckIntervalMinutes,
+  maxScheduledCheckIntervalMinutes,
+  mediaRecognitionConfigName,
+  minScheduledCheckIntervalMinutes,
+} from '../model/media-recognition.model';
+import type {
+  JellyfinMedia,
+  MediaCompletionJob,
+  MediaRecognitionExtra,
+  MediaRecognitionFallbackMetadata,
+  MediaRecognitionSettings,
+  RecognitionCheck,
+  RecognitionLibrary,
+  RecognitionProgress,
+  RecognitionStatus,
+} from '../model/media-recognition.model';
 import { RssMedia } from '../model/rss-media.entity';
 import { normalizeSubscriptionSettings } from '../util/jellyfin-subscription-snapshot';
 import { relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
@@ -82,6 +99,26 @@ function clearExtraMetadata(current: MediaRecognitionExtra | null | undefined): 
   return Object.keys(rest).length ? rest : null;
 }
 
+/** 将存储的局部或历史配置规范化为完整的媒体识别设置。 */
+function normalizeRecognitionSettings(raw: Partial<MediaRecognitionSettings> | null | undefined): MediaRecognitionSettings {
+  const refreshWaitSeconds = typeof raw?.refreshWaitSeconds === 'number'
+    && Number.isSafeInteger(raw.refreshWaitSeconds)
+    && raw.refreshWaitSeconds >= 0
+    && raw.refreshWaitSeconds <= 3600
+    ? raw.refreshWaitSeconds
+    : defaultRefreshWaitSeconds;
+  const scheduledCheckEnabled = typeof raw?.scheduledCheckEnabled === 'boolean'
+    ? raw.scheduledCheckEnabled
+    : defaultScheduledCheckEnabled;
+  const scheduledCheckIntervalMinutes = typeof raw?.scheduledCheckIntervalMinutes === 'number'
+    && Number.isSafeInteger(raw.scheduledCheckIntervalMinutes)
+    && raw.scheduledCheckIntervalMinutes >= minScheduledCheckIntervalMinutes
+    && raw.scheduledCheckIntervalMinutes <= maxScheduledCheckIntervalMinutes
+    ? raw.scheduledCheckIntervalMinutes
+    : defaultScheduledCheckIntervalMinutes;
+  return { refreshWaitSeconds, scheduledCheckEnabled, scheduledCheckIntervalMinutes };
+}
+
 /** 至少有一个共同来源的标识一致，且所有共同来源的标识均无冲突。 */
 function matchesProviderIds(expected: Record<string, string>, actual: Record<string, string> | undefined): boolean {
   if (!actual) return false;
@@ -104,18 +141,43 @@ export class MediaRecognitionService {
     return { items: await (await this.jellyfin.connect()).libraries() };
   }
 
-  /** 读取刷新后的等待秒数。 */
-  async settings() {
-    return await this.configs.get<{ refreshWaitSeconds: number }>(mediaRecognitionConfigName)
-      ?? { refreshWaitSeconds: defaultRefreshWaitSeconds };
+  /** 读取媒体识别模块设置，兼容仅有旧字段的历史配置。 */
+  async settings(): Promise<MediaRecognitionSettings> {
+    const stored = await this.configs.get<Partial<MediaRecognitionSettings>>(mediaRecognitionConfigName);
+    return normalizeRecognitionSettings(stored);
   }
 
-  /** 保存可编辑的等待秒数，供后续通知任务使用。 */
-  async saveSettings(value: unknown) {
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 3600) {
+  /** 校验并保存媒体识别设置（刷新等待秒数与后台定时检查开关及间隔）。 */
+  async saveSettings(input: {
+    refreshWaitSeconds?: unknown;
+    scheduledCheckEnabled?: unknown;
+    scheduledCheckIntervalMinutes?: unknown;
+  } | undefined): Promise<MediaRecognitionSettings> {
+    const refreshWaitSeconds = input?.refreshWaitSeconds;
+    if (typeof refreshWaitSeconds !== 'number' || !Number.isSafeInteger(refreshWaitSeconds) || refreshWaitSeconds < 0 || refreshWaitSeconds > 3600) {
       throw new BadRequestException('刷新后等待时间应为 0 至 3600 秒的整数');
     }
-    return this.configs.update(mediaRecognitionConfigName, () => ({ refreshWaitSeconds: value }));
+    const scheduledCheckEnabled = input?.scheduledCheckEnabled;
+    if (scheduledCheckEnabled !== undefined && typeof scheduledCheckEnabled !== 'boolean') {
+      throw new BadRequestException('定时检查开关应为布尔值');
+    }
+    const scheduledCheckIntervalMinutes = input?.scheduledCheckIntervalMinutes;
+    if (scheduledCheckIntervalMinutes !== undefined && (
+      typeof scheduledCheckIntervalMinutes !== 'number'
+      || !Number.isSafeInteger(scheduledCheckIntervalMinutes)
+      || scheduledCheckIntervalMinutes < minScheduledCheckIntervalMinutes
+      || scheduledCheckIntervalMinutes > maxScheduledCheckIntervalMinutes
+    )) {
+      throw new BadRequestException(`定时检查间隔应为 ${minScheduledCheckIntervalMinutes} 至 ${maxScheduledCheckIntervalMinutes} 分钟的整数`);
+    }
+    return this.configs.update<MediaRecognitionSettings>(mediaRecognitionConfigName, current => {
+      const base = normalizeRecognitionSettings(current as Partial<MediaRecognitionSettings> | undefined);
+      return {
+        refreshWaitSeconds,
+        scheduledCheckEnabled: scheduledCheckEnabled ?? base.scheduledCheckEnabled,
+        scheduledCheckIntervalMinutes: scheduledCheckIntervalMinutes ?? base.scheduledCheckIntervalMinutes,
+      };
+    });
   }
 
   /** 登记主动检查并立即返回，由后台分页完成同一任务。 */
@@ -155,6 +217,18 @@ export class MediaRecognitionService {
     const task = this.newTask(library.id, job);
     await this.acquire(task);
     return this.run(library, client, task, focus);
+  }
+
+  /** 后台定时巡检单个媒体库；命中库级执行锁时安全跳过并返回 null，不覆盖占用中的任务状态。 */
+  async checkScheduled(library: RecognitionLibrary, client: JellyfinClient): Promise<RecognitionCheck | null> {
+    const task = this.newTask(library.id, undefined, 'scheduled');
+    try {
+      await this.acquire(task);
+    } catch (error) {
+      if (error instanceof ConflictException) return null;
+      throw error;
+    }
+    return this.run(library, client, task);
   }
 
   /** 返回媒体库最近一次检查，租约过期的中断任务可重新发起。 */
@@ -498,9 +572,9 @@ export class MediaRecognitionService {
     return `media-recognition:manual:${libraryId}:${itemId}:${searchId}`;
   }
 
-  /** 创建一次主动或完成通知触发的库检查记录。 */
-  private newTask(libraryId: string, job?: MediaCompletionJob): RecognitionCheck {
-    return { id: job?.id ?? randomUUID(), libraryId, trigger: job ? 'completed' : 'manual', status: 'checking', registered: 0,
+  /** 创建一次主动、完成通知或定时巡检触发的库检查记录。 */
+  private newTask(libraryId: string, job?: MediaCompletionJob, trigger: RecognitionCheck['trigger'] = job ? 'completed' : 'manual'): RecognitionCheck {
+    return { id: job?.id ?? randomUUID(), libraryId, trigger, status: 'checking', registered: 0,
       recognized: 0, retry: 0, removed: 0, startedAt: new Date(job?.receivedAt ?? Date.now()).toISOString(), finishedAt: null, message: null,
       ...(job ? { torrentHash: job.torrentHash } : {}),
       ...(job?.checkAfter === undefined ? {} : { checkAfter: new Date(job.checkAfter).toISOString() }) };

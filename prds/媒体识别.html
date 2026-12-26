@@ -58,6 +58,17 @@
     .drawer-meta-title { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; }
     .drawer-meta-title strong { font-size: 1.02rem; }
     .badge-success { background: #e8f7ee; color: #1f7a44; }
+    .badge-muted { background: #edf1f5; color: var(--muted); }
+    .badge-version { background: #e0f2fe; color: #075985; font-size: .78rem; font-weight: 600; vertical-align: middle; margin-inline-start: .35rem; }
+    .doc-meta { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; margin-top: .75rem; font-size: .88rem; color: var(--muted); }
+    .doc-meta strong { color: var(--ink); font-weight: 600; }
+    .switch-on, .switch-off { display: inline-flex; align-items: center; width: 34px; height: 18px; padding: 2px; border-radius: 999px; vertical-align: middle; }
+    .switch-on { justify-content: flex-end; background: var(--accent); }
+    .switch-off { justify-content: flex-start; background: #cbd5e1; }
+    .switch-dot { width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+    .field-row { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .42rem 0; }
+    .field-row + .field-row { border-top: 1px dashed var(--line); }
+    .field-disabled { opacity: .55; }
     .drawer-dl { margin: 0; display: grid; gap: .32rem; font-size: .84rem; }
     .drawer-dl div { display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: .4rem; }
     .drawer-dl dt { color: var(--muted); }
@@ -76,15 +87,69 @@
   <article class="document">
     <header>
       <h1>媒体识别</h1>
-      <p>从 qBittorrent 下载完成通知或手动检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
-      <p class="muted">Z Media Workflow · 需求待确认</p>
+      <p>从 qBittorrent 下载完成通知、手动主动检查或后台定时检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
+      <div class="doc-meta" aria-label="文档元信息">
+        <span><strong>所属项目：</strong>Z Media Workflow</span>
+        <span><strong>当前版本：</strong><code>v1.4</code></span>
+        <span><strong>文档状态：</strong>已实现（v1.4 定时检查）</span>
+        <span><strong>最后更新：</strong><time datetime="2026-12-26">2026-12-26</time></span>
+        <span><strong>关联子文档：</strong><a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a></span>
+      </div>
     </header>
     <nav aria-label="目录">
-      <a href="#scope">范围</a><a href="#flows">触发流程</a><a href="#incremental">增量检查</a>
+      <a href="#changelog">版本记录</a><a href="#scope">范围</a><a href="#flows">触发流程</a><a href="#incremental">增量检查</a>
       <a href="#matching">识别与确认</a><a href="#model">数据模型</a><a href="#design">页面设计</a><a href="#detail-poster">详情海报原型</a>
       <a href="#steps">开发步骤</a><a href="#acceptance">验收标准</a>
     </nav>
     <main>
+      <section id="changelog">
+        <h2>版本变更记录</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:9%">版本</th>
+                <th scope="col" style="width:14%">变更日期</th>
+                <th scope="col" style="width:12%">状态</th>
+                <th scope="col">变更摘要与影响范围</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>v1.4</code></th>
+                <td>2026-12-26</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>新增「后台定时检查」能力：在「设置」中支持开启/关闭（默认关闭）及配置轮询间隔（默认 60 分钟，5~1440 分钟）；逐库串行检查全部电影库和剧集库，遵守 24 小时重试冷却，单库正忙时安全跳过；页头增加定时检查状态标签（点击快捷打开设置），「最近检查」增加「定时检查」来源。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.3</code></th>
+                <td>2026-12-25</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>剧集库新增 RSS 简介兜底回写元数据（DeepSeek 解析 + 锁库）与主海报失败重试能力，并明确排除电影库；详细设计与验收见子文档 <a href="媒体识别RSS简介兜底.html">媒体识别RSS简介兜底.html</a>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.2</code></th>
+                <td>2026-12-24</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>已识别记录「查看详情」抽屉新增顶部 2:3 Jellyfin 主海报同源代理展示与放大预览；识别记录支持关键词搜索、状态组合筛选以及「清理已移除」批量物理删除。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.1</code></th>
+                <td>2026-12-21</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>新增单候选兜底匹配规则、后续季省略年份查询与 AI 同步解析季号（v2 缓存）；支持对已识别条目重新手动识别与手动候选海报墙展示；接入识别失败消息通知。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.0</code></th>
+                <td>2026-12-18</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>初始基线版本：建立 qBittorrent 下载完成通知定向刷新与延迟检查、页面主动检查、库级增量检查游标、异步提交与 20 分钟回查确认、待重试 24 小时冷却（主动检查跳过冷却）及手动识别抽屉。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section id="scope">
         <h2>范围</h2>
         <ul>
@@ -111,6 +176,13 @@
           <li>立即登记该库的检查任务，直接读取 Jellyfin 已入库的条目，并处理已到重试时间的记录。页面展示本次检查进度和识别结果。</li>
           <li>手动任务与完成通知复用库级检查进度和识别记录。相同媒体库的检查串行执行，同一条目的成功记录可阻止重复提交。</li>
         </ol>
+        <h3>后台定时检查 <span class="badge badge-version">v1.4 新增</span></h3>
+        <ol>
+          <li>定时检查默认<strong>关闭</strong>。管理员在「媒体识别 → 设置」中开启并设置检查间隔（默认 <strong>60 分钟</strong>，范围 <code>5 ~ 1440</code> 分钟）后生效，无需重启服务。</li>
+          <li>每次到达检查间隔时，后台获取全局定时检查锁，拉取 Jellyfin 全部支持的电影库与剧集库，按顺序逐库串行执行增量检查（不主动触发 Jellyfin 库定向刷新）。</li>
+          <li>定时检查复用库级检查进度与库级 Redis 执行锁。若某个媒体库正被主动检查、完成通知检查或手动识别占用，定时检查跳过该库并继续检查其余库，不覆盖原任务状态，也不产生失败告警。</li>
+          <li>服务启动后，若定时检查已开启，按当前配置的间隔排定下一次执行，避免重启瞬间集中扫描。管理员修改开关或间隔并保存后，立即重置后台定时器；关闭后立即取消未触发的定时器，已经开始的单库检查自然收尾。</li>
+        </ol>
       </section>
 
       <section id="incremental">
@@ -119,7 +191,7 @@
           <li>限定目标媒体库和条目类型，按 Jellyfin 的 <code>DateCreated</code> 倒序分页。首次检查分批登记当前已有条目，保存进度，后续可以从已登记位置继续。</li>
           <li>后续从最新一页开始读到该库上次已登记的时间边界。同一时间戳下继续核对条目 ID，处理此前未登记的条目。途中读到「已识别」记录时跳过该条，继续检查边界内的其他条目。</li>
           <li>当本轮新增条目均已成功登记，且已读取到上一轮边界时，才推进库的检查进度。处理中断时，复用已登记条目，继续读取尚未登记的范围。</li>
-          <li>识别失败、提交失败或证据不足的条目进入「待重试」。下载完成通知触发的自动检查在距离上次尝试计满 24 小时后才按已登记 ID 重试（尚无尝试时间的条目可直接处理）；管理员发起的「主动检查」跳过 24 小时门禁，立即重试该库全部待重试条目（本轮刚从丢失的手动识别队列恢复的记录除外）。已从 Jellyfin 移除的条目结束重试。</li>
+          <li>识别失败、提交失败或证据不足的条目进入「待重试」。下载完成通知和定时检查触发的自动检查在距离上次尝试计满 24 小时后才按已登记 ID 重试（尚无尝试时间的条目可直接处理）；管理员发起的「主动检查」跳过 24 小时门禁，立即重试该库全部待重试条目（本轮刚从丢失的手动识别队列恢复的记录除外）。新登记条目（<code>pending</code>）与待确认条目（<code>confirming</code>）在所有触发方式下均立即处理或回查。已从 Jellyfin 移除的条目结束重试。</li>
           <li>完成通知另按内容路径在目标库中核对本次下载，查找对应作品时允许读到增量边界之前。查到作品后优先处理，再按库级增量边界继续检查。若 Jellyfin 采用文件创建时间作为添加时间，从其他来源导入且时间早于边界的文件，普通增量检查可能无法发现。依赖增量主动检查的媒体库宜使用入库时间。</li>
         </ol>
         <p>接口参考 <a href="https://typescript-sdk.jellyfin.org/interfaces/generated-client.LibraryApiGetItemsRequest.html">Jellyfin 条目列表及排序</a>、<a href="https://github.com/jellyfin/jellyfin-web/blob/master/src/strings/en-us.json">Jellyfin 添加时间选项</a>。</p>
@@ -198,19 +270,31 @@
           <table class="fields">
             <thead><tr><th scope="col">字段</th><th scope="col">用途</th><th scope="col">样例</th></tr></thead>
             <tbody>
-              <tr><th scope="row">任务来源<code>trigger</code></th><td>区分完成通知和页面检查。完成通知还保留种子哈希、保存目录和内容路径，供定位目标和合并重复任务。</td><td><code>completed</code> 或 <code>manual</code></td></tr>
+              <tr><th scope="row">任务来源<code>trigger</code></th><td>区分完成通知、页面主动检查和后台定时检查。完成通知还保留种子哈希、保存目录和内容路径，供定位目标和合并重复任务。</td><td><code>completed</code>、<code>manual</code> 或 <code>scheduled</code></td></tr>
               <tr><th scope="row">最早检查时间<code>checkAfter</code></th><td>本次任务何时可以开始检查。完成通知触发时，由定向刷新请求成功时间加上配置的等待秒数计算。主动检查可立即开始。</td><td>14:20:00 刷新受理，<time datetime="2026-12-11T14:20:30+08:00">14:20:30</time> 开始检查</td></tr>
               <tr><th scope="row">检查任务状态<code>runStatus</code></th><td>显示本次任务正在定位媒体库、等待检查、检查中、已完成或失败，便于查看进度和失败原因。</td><td><code>waiting</code> 等待检查</td></tr>
             </tbody>
           </table>
         </div>
         <h3>模块设置</h3>
-        <p>管理员在「媒体识别 → 设置」中维护刷新后等待时间，对之后新建的任务生效。配置沿用项目现有的系统配置存储。</p>
+        <p>管理员在「媒体识别 → 设置」中维护刷新后等待时间与定时检查配置，配置沿用项目现有的系统配置存储（<code>system_configs.name = 'media.recognition'</code>），兼容仅有旧字段的历史配置。</p>
         <div class="table-wrap">
           <table class="fields">
             <thead><tr><th scope="col">字段</th><th scope="col">用途</th><th scope="col">样例</th></tr></thead>
             <tbody>
-              <tr><th scope="row">刷新后等待秒数<code>refreshWaitSeconds</code></th><td>模块设置。定向刷新成功后至少等待该时间再检查；页面可修改。</td><td>默认 30</td></tr>
+              <tr><th scope="row">刷新后等待秒数<code>refreshWaitSeconds</code></th><td>模块设置。定向刷新成功后至少等待该时间再检查；范围 <code>0 ~ 3600</code> 整数。</td><td>默认 30</td></tr>
+              <tr><th scope="row">定时检查开关<code>scheduledCheckEnabled</code></th><td>模块设置。是否开启后台定时检查全部电影库与剧集库；默认关闭，变更后立即重排定时器。</td><td>默认 <code>false</code></td></tr>
+              <tr><th scope="row">定时检查间隔（分钟）<code>scheduledCheckIntervalMinutes</code></th><td>模块设置。开启定时检查后的轮询周期；范围 <code>5 ~ 1440</code> 整数，开启与关闭状态下均保留配置值。</td><td>默认 60</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>设置接口约定</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">接口</th><th scope="col">权限</th><th scope="col">请求 / 响应说明</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>GET /api/media-recognition/settings</code></th><td>管理员登录会话</td><td>返回规范化后的完整配置：<code>{ refreshWaitSeconds, scheduledCheckEnabled, scheduledCheckIntervalMinutes }</code>。</td></tr>
+              <tr><th scope="row"><code>PUT /api/media-recognition/settings</code></th><td>管理员登录会话 + <code>X-Media-Workflow-Request: 1</code></td><td>校验 <code>refreshWaitSeconds</code>（0~3600 整数）、<code>scheduledCheckEnabled</code>（布尔，可选，省略时沿用已保存值或默认 <code>false</code>）及 <code>scheduledCheckIntervalMinutes</code>（5~1440 整数，可选，省略时沿用已保存值或默认 60），落库并立即重排后台定时器，返回最新完整配置。</td></tr>
             </tbody>
           </table>
         </div>
@@ -227,10 +311,10 @@
           <div class="mock-workspace">
             <div class="mock-menu"><span>RSS 下载</span><span class="mock-active">媒体识别</span></div>
             <div class="mock-body">
-              <div class="mock-row"><strong>媒体识别</strong><span class="control">完成通知记录</span><span class="control">设置</span></div>
+              <div class="mock-row"><strong>媒体识别</strong><span class="mock-actions"><span class="badge badge-success">定时检查已开启 · 每 60 分钟</span><span class="control">完成通知记录</span><span class="control">设置</span></span></div>
               <div class="mock-panel mock-row"><span class="control">媒体库 · 电影 ▾</span><span class="control primary">主动检查</span></div>
               <div class="mock-panel">
-                <div class="mock-row"><strong>最近检查</strong><span class="badge">等待检查 · 30 秒</span></div>
+                <div class="mock-row"><strong>最近检查</strong><span><span class="badge">检查完成</span> <span class="muted">定时检查 · 2026/12/26 10:00:00</span></span></div>
                 <div class="mock-row"><strong>识别记录</strong><span><span class="control">搜索片名或原始名称</span> <span class="control">状态 · 全部 ▾</span> <span class="control">清理已移除 (2)</span></span></div>
                 <table><thead><tr><th scope="col">媒体</th><th scope="col">匹配结果</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
                   <tbody><tr><th scope="row">海边电影院</th><td>海边电影院 · 2024</td><td>已识别</td><td>识别 · 查看详情</td></tr><tr><th scope="row">午夜剧场</th><td>候选同名，年份不明确</td><td>待重试</td><td>识别 · 查看详情</td></tr><tr><th scope="row">山间来信</th><td>等待下次检查确认</td><td>待确认</td><td>查看详情</td></tr></tbody>
@@ -254,7 +338,56 @@
           </div>
           <figcaption>手机用单列卡片显示记录，保留媒体库选择、主动检查、完成通知记录和设置。</figcaption>
         </figure>
-        <p>未选择媒体库或已有检查正在等待、执行时，禁用「主动检查」。「完成通知记录」显示最近处理的下载完成通知及结果，保存目录无法匹配媒体库时也可在这里查看原因。「设置」对话框以秒为单位编辑「刷新后等待时间」。</p>
+        <p>未选择媒体库或已有检查正在等待、执行时，禁用「主动检查」。「完成通知记录」显示最近处理的下载完成通知及结果，保存目录无法匹配媒体库时也可在这里查看原因。页头右侧展示当前定时检查状态标签（已开启时为绿色标签「定时检查已开启 · 每 N 分钟」，未开启时为中性标签「定时检查已关闭」），点击该标签可直接打开「设置」对话框，保存后页头状态即时同步更新。「最近检查」中任务来源按 <code>trigger</code> 区分显示为「主动检查」「下载完成通知」或「定时检查」。</p>
+        <h3>设置对话框（定时检查配置） <span class="badge badge-version">v1.4 更新</span></h3>
+        <div class="drawer-mocks">
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>媒体识别设置</strong><span class="muted">定时检查开启态</span></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="field-row">
+                  <div><strong>刷新后等待时间（秒）</strong><div class="muted">用于下载完成通知触发的媒体库刷新，默认 30 秒。</div></div>
+                  <span class="control">30</span>
+                </div>
+                <div class="field-row">
+                  <div><strong>开启定时检查</strong><div class="muted">按固定间隔逐库巡检全部电影库和剧集库，待重试条目遵守 24 小时冷却。</div></div>
+                  <span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span>
+                </div>
+                <div class="field-row">
+                  <div><strong>定时检查间隔（分钟）</strong><div class="muted">范围 5 至 1440 分钟，默认 60 分钟，保存后立即重新排程。</div></div>
+                  <span class="control">60</span>
+                </div>
+                <div class="mock-row" style="margin-top:.6rem;justify-content:flex-end">
+                  <span class="control">取消</span><span class="control primary">保存</span>
+                </div>
+              </div>
+            </div>
+            <figcaption>开启定时检查后可编辑检查间隔，保存成功关闭弹窗并立即刷新页头状态标签。</figcaption>
+          </figure>
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>媒体识别设置</strong><span class="muted">定时检查关闭态（默认）</span></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="field-row">
+                  <div><strong>刷新后等待时间（秒）</strong><div class="muted">用于下载完成通知触发的媒体库刷新，默认 30 秒。</div></div>
+                  <span class="control">30</span>
+                </div>
+                <div class="field-row">
+                  <div><strong>开启定时检查</strong><div class="muted">关闭后仅由下载完成通知或手动主动检查触发媒体识别。</div></div>
+                  <span class="switch-off" aria-hidden="true"><span class="switch-dot"></span></span>
+                </div>
+                <div class="field-row field-disabled">
+                  <div><strong>定时检查间隔（分钟）</strong><div class="muted">关闭状态下保留原数值，输入框置灰禁用。</div></div>
+                  <span class="control">60</span>
+                </div>
+                <div class="mock-row" style="margin-top:.6rem;justify-content:flex-end">
+                  <span class="control">取消</span><span class="control primary">保存</span>
+                </div>
+              </div>
+            </div>
+            <figcaption>默认关闭，关闭时间隔输入框置灰但保留上次配置的分钟数，再次开启无需重填。</figcaption>
+          </figure>
+        </div>
         <h3>手动识别抽屉</h3>
         <figure class="mock phone">
           <div class="mock-top"><strong>手动识别</strong></div>
@@ -381,6 +514,11 @@
           <li><strong>后端同源海报代理接口。</strong> 新增管理员接口 <code>GET /api/media-recognition/libraries/:libraryId/records/:itemId/poster</code>：校验媒体库与条目 ID 及记录归属，确认记录为已识别状态后，通过 <code>JellyfinClient</code> 请求 <code>/Items/:itemId/Images/Primary?fillWidth=360&amp;quality=90</code>；校验响应为合法 <code>image/*</code> 类型且体积不超过上限（5 MB），直接输出图片字节与私有短缓存头；Jellyfin 无主海报（404）返回 404，上游异常返回非 200 状态以便前端降级展示。无需改动数据库表结构。</li>
           <li><strong>详情抽屉海报区与验收。</strong> 在「查看详情」抽屉中，仅当记录为 <code>recognized</code> 时展示顶部海报摘要区（2:3 海报支持点击放大预览，附带基于 <code>recognizedAt</code> 的查询参数避免手动重新识别后命中旧图缓存），区分无海报与加载失败占位态，兼容桌面与窄屏布局，并通过单测、构建与外部浏览器验收。</li>
         </ol>
+        <h3>定时检查扩展 <span class="badge badge-version">v1.4</span></h3>
+        <ol>
+          <li><strong>步骤 1：后端配置、接口与定时调度服务。</strong> 扩展 <code>media.recognition</code> 配置结构与默认值（<code>scheduledCheckEnabled: false</code>、<code>scheduledCheckIntervalMinutes: 60</code>），更新 <code>GET/PUT /api/media-recognition/settings</code> 读写与参数校验并兼容存量配置；扩展 <code>RecognitionCheck.trigger</code> 支持 <code>'scheduled'</code>，在 <code>MediaRecognitionService</code> 提供单库定时检查入口（复用增量检查、24 小时重试冷却与库级锁）；新增 <code>MediaRecognitionScheduleService</code> 负责应用启动排程、保存设置后立即重排、咨询锁互斥与全库串行巡检（单库占用安全跳过）；补充单元测试验证配置校验、定时器启停/重排、全库串行执行、单库锁冲突跳过与 24 小时冷却。<em>验收条件：后端构建与单测全部通过，无表结构变更。确认后进入步骤 2。</em></li>
+          <li><strong>步骤 2：前端状态展示、设置弹窗与完整验收。</strong> 更新 <code>media-recognition-api.ts</code> 类型定义；在「媒体识别」页面设置弹窗增加「开启定时检查」开关与「定时检查间隔（分钟）」输入项（关闭时置灰禁用），页头右侧增加可点击的状态标签（点击打开设置弹窗），并在「最近检查」卡片展示「定时检查」来源；完成前后端构建、lint、单测以及外部浏览器界面与接口联调验收。<em>验收条件：前后端构建/lint/测试通过，按验收清单逐项通过。</em></li>
+        </ol>
       </section>
 
       <section id="acceptance">
@@ -413,6 +551,9 @@
               <tr><th scope="row">记录排序、搜索与分页</th><td>较早登记的待重试记录仍排在较晚登记的已识别记录前，已移除记录排在最后。同组优先展示最新登记的记录。支持按状态与关键词（匹配原始名称、解析片名及选中候选，自动转义通配符）组合过滤并按登记时间倒序分页，分页总数统计符合条件的记录，<code>removedTotal</code> 仍反映当前库全部已移除总数。</td></tr>
               <tr><th scope="row">已识别详情海报</th><td>点击「已识别」记录的「查看详情」时，抽屉顶部展示 2:3 比例的 Jellyfin 实际主海报与核心摘要，点击海报可放大预览；手动重新识别并再次确认后，重新打开详情自动展示新海报不命中旧缓存；Jellyfin 无海报或读取失败时降级显示占位框而不影响下方详情字段；待处理、待确认、待重试和已移除记录打开详情不发起海报请求；接口要求管理员会话且校验媒体库与条目归属，不泄露 Jellyfin API Key。</td></tr>
               <tr><th scope="row">清理已移除记录</th><td>点击「清理已移除」并确认后，仅物理删除当前媒体库中 <code>status = 'removed'</code> 的识别记录，不影响同库其他状态记录及其他媒体库；无已移除记录时按钮禁用且接口幂等返回 <code>{ deleted: 0 }</code>；媒体库检查或手动提交进行中时禁止清理并返回 <code>1409</code>。</td></tr>
+              <tr><th scope="row">定时检查配置与开关</th><td>默认关闭且默认间隔 60 分钟，兼容存量仅含 <code>refreshWaitSeconds</code> 的配置。管理员可在「设置」中切换开关并修改 5~1440 分钟间隔（越界或非整数返回 <code>1400</code>），关闭时间隔输入框禁用但保留原值；保存后页头状态标签实时同步，后台定时器立即重排生效，无需重启；服务重启后按设定间隔排程而不立即触发全库扫描。</td></tr>
+              <tr><th scope="row">定时检查执行与并发隔离</th><td>开启后到点按顺序逐库串行检查 Jellyfin 全部支持的电影库与剧集库，不触发 Jellyfin 库定向刷新；单库正在执行主动检查、完成通知检查或手动识别时安全跳过该库并继续检查其他库，不覆盖原任务状态也不报异常；关闭开关后取消未触发定时器，正在执行的单库检查自然结束。</td></tr>
+              <tr><th scope="row">定时检查冷却与状态展示</th><td>定时检查中 <code>pending</code> 新条目立即识别、<code>confirming</code> 待确认条目立即回查、<code>retry</code> 待重试条目遵守 24 小时冷却；单库完成后「最近检查」来源显示「定时检查」；点击页头定时检查状态标签可快捷打开「设置」弹窗。</td></tr>
             </tbody>
           </table>
         </div>
