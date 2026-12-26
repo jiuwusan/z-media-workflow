@@ -446,13 +446,13 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       return this.finish(repository, row, lease, observedTorrentStatus(activeTorrent, files, row.torrentFiles) ?? 'added', null);
     }
 
-    // 选集前统一分集目录，或为已完结全集/电影的独立顶层目录补齐中文前缀；改名均须回读确认。
+    // 选集前统一分集目录，或为已完结全集的独立顶层目录补齐中文前缀；电影保留原种子目录不改名。
     if (!row.torrentFiles) {
       const targetDir = !isSeason && !isMovie ? await this.resolveEpisodeMixedDir(row.media, lease) : null;
       const renamePlan = targetDir ? planEpisodeDirectoryRename(activeTorrent, files, targetDir)
-        : (isMovie || (isSeason && row.media.isEnded)) ? planSeasonDirectoryRename(activeTorrent, files, row.media) : null;
+        : (isSeason && row.media.isEnded) ? planSeasonDirectoryRename(activeTorrent, files, row.media) : null;
       if (renamePlan) {
-        const directoryLabel = isMovie ? '电影保存目录' : isSeason ? '全集保存目录' : '分集保存目录';
+        const directoryLabel = isSeason ? '全集保存目录' : '分集保存目录';
         const waiting = '等待 qBittorrent 更新' + directoryLabel;
         if (renamePlan.status === 'rename') {
           let rejected = false;

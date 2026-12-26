@@ -26,9 +26,10 @@ import type {
 } from '../model/media-recognition.model';
 import { RssMedia } from '../model/rss-media.entity';
 import { normalizeSubscriptionSettings } from '../util/jellyfin-subscription-snapshot';
-import { relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
+import { extractPathYears, relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { downloadRemotePoster } from '../util/rss-description';
+import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
 import type { JellyfinCandidate, JellyfinClient, JellyfinPosterImage } from './jellyfin.service';
@@ -75,12 +76,47 @@ function sourceName(library: RecognitionLibrary, rawPath: string | null): string
   return (library.mediaType === 'movie' ? name : base) || null;
 }
 
-/** 提取剧集条目相对剧集库根目录的第一层路径段，用于与 rss_media.mixed_dir / root_dir 精确关联。 */
-function extractSeriesTopSegment(library: RecognitionLibrary, rawPath: string | null | undefined): string | null {
-  if (library.mediaType !== 'series' || !rawPath || !Array.isArray(library.locations) || !library.locations.length) return null;
-  const located = relativeSeriesLibraryPath([library], rawPath);
+/** 提取媒体条目相对所属媒体库根目录的第一层路径段，用于与 rss_media.mixed_dir / root_dir 精确关联。 */
+function extractLibraryTopSegment(library: RecognitionLibrary, rawPath: string | null | undefined): string | null {
+  if (!rawPath || !Array.isArray(library.locations) || !library.locations.length) return null;
+  const located = library.mediaType === 'movie'
+    ? relativeMovieLibraryPath([library], rawPath)
+    : relativeSeriesLibraryPath([library], rawPath);
   const segment = located?.relativePath.split('/')[0]?.trim();
   return segment && segment !== '.' && segment !== '..' ? segment : null;
+}
+
+/** 从电影文件名中通过正则提取发行年份；存在多个 4 位年份（如片名含年份）时取最后一个独立年份。 */
+function extractMovieFilenameYear(original: string | null): number | null {
+  if (!original) return null;
+  const years = extractPathYears(original);
+  return years.length ? years[years.length - 1] : null;
+}
+
+/** 将 rss_media 单一年份字符串（如 "2026"）解析为整数；跨年合集区间（"2004,2017"）或无效值返回 null。 */
+function parseSingleReleaseYear(raw: string | null | undefined): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return /^\d{4}$/u.test(trimmed) ? Number(trimmed) : null;
+}
+
+/** 基于关联的 rss_media 构造识别片名、年份与季号；电影优先用正则从文件名提取年份，兼容合集场景。 */
+function resolveTitleFromRssMedia(
+  library: RecognitionLibrary,
+  rssMedia: RssMedia,
+  original: string | null,
+): { nameZh: string | null; nameEn: string | null; year: number | null; seasonNumber: string | null } | null {
+  const nameZh = rssMedia.nameZh?.trim() || null;
+  const nameEn = rssMedia.name?.trim() || null;
+  if (!nameZh && !nameEn) return null;
+  const singleYear = parseSingleReleaseYear(rssMedia.releaseYear);
+  if (library.mediaType === 'movie') {
+    const fileYear = extractMovieFilenameYear(original);
+    return { nameZh, nameEn, year: fileYear ?? singleYear, seasonNumber: null };
+  }
+  const rawSeason = rssMedia.seasonNumber?.trim() || '';
+  const seasonNumber = rawSeason && !rawSeason.includes(',') ? rawSeason : null;
+  return { nameZh, nameEn, year: singleYear, seasonNumber };
 }
 
 /** 合并写入 extra.metadata，保留 extra 中其他扩展子键。 */
@@ -824,7 +860,7 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 按中文、英文顺序尝试常规匹配，再考虑单候选兜底；远程无候选或无法确认时尝试 RSS 简介兜底。 */
+  /** 优先按种子根路径反查 rss_media 获取片名与年份（无结果再调 AI）；远程无候选或无法确认时尝试 RSS 简介兜底。 */
   private async identify(
     library: RecognitionLibrary,
     client: JellyfinClient,
@@ -838,7 +874,9 @@ export class MediaRecognitionService {
       selectedCandidate: null as MediaRecognitionRecord['selectedCandidate'], matchMethod: null as MediaRecognitionRecord['matchMethod'] };
     try {
       if (!original) return { ...fields, status: 'retry' as const, message: 'Jellyfin 未提供可用的文件名或目录名' };
-      const { nameZh, nameEn, year, seasonNumber } = await this.matcher.parse(original, library.mediaType);
+      const linkedRssMedia = await this.findLinkedRssMedia(library, rawPath);
+      const fromRss = linkedRssMedia ? resolveTitleFromRssMedia(library, linkedRssMedia, original) : null;
+      const { nameZh, nameEn, year, seasonNumber } = fromRss ?? await this.matcher.parse(original, library.mediaType);
       fields.parsedYear = year;
       const laterSeason = library.mediaType === 'series' && isLaterSeason(original, seasonNumber);
       const queries = [{ name: nameZh, language: '中文' }, { name: nameEn, language: '英文' }];
@@ -865,14 +903,14 @@ export class MediaRecognitionService {
       const best = fallback.find(match => match.method === 'nameOnly') ?? fallback[0];
       if (best) {
         if (fallback.some(match => match.method === best.method && !matchesProviderIds(best.candidate.providerIds, match.candidate.providerIds))) {
-          const descFallback = await this.tryRssDescriptionFallback(library, client, task, id, original, rawPath, fields, existingExtra);
+          const descFallback = await this.tryRssDescriptionFallback(library, client, task, id, original, linkedRssMedia, fields, existingExtra);
           if (descFallback) return descFallback;
           return { ...fields, status: 'retry' as const, message: '中文和英文查询的单候选指向不同作品' };
         }
         return { ...fields, parsedName: best.name, status: 'submit' as const, candidate: best.candidate, matchMethod: best.method };
       }
-      // 远程候选为空或均无法确认时，尝试按 mixed_dir / root_dir 反查 RSS description 兜底回写。
-      const descFallback = await this.tryRssDescriptionFallback(library, client, task, id, original, rawPath, fields, existingExtra);
+      // 远程候选为空或均无法确认时，尝试用已关联的 RSS description 兜底回写（单部电影与剧集）。
+      const descFallback = await this.tryRssDescriptionFallback(library, client, task, id, original, linkedRssMedia, fields, existingExtra);
       if (descFallback) return descFallback;
       const message = failures.length > 1
         ? failures.map(({ language, reason }) => `${language}：${reason.slice(0, 120)}`).join('；')
@@ -895,41 +933,38 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 仅针对剧集库，按 Jellyfin 相对路径首段精确查找唯一的带 description 的 rss_media。 */
-  private async findFallbackRssMedia(library: RecognitionLibrary, rawPath: string | null): Promise<RssMedia | null> {
-    if (library.mediaType !== 'series') return null;
-    const topSegment = extractSeriesTopSegment(library, rawPath);
+  /** 按 Jellyfin 条目相对媒体库根目录的首段路径反查唯一关联的 rss_media（兼容剧集与电影）。 */
+  private async findLinkedRssMedia(library: RecognitionLibrary, rawPath: string | null): Promise<RssMedia | null> {
+    const topSegment = extractLibraryTopSegment(library, rawPath);
     if (!topSegment || typeof this.database?.getRepository !== 'function') return null;
     const repo = await this.database.getRepository(RssMedia);
     if (typeof repo?.find !== 'function') return null;
     const rows = await repo.find({
       where: [
-        { type: 'series', mixedDir: topSegment },
-        { type: 'series', rootDir: topSegment },
+        { type: library.mediaType, mixedDir: topSegment },
+        { type: library.mediaType, rootDir: topSegment },
       ],
     });
-    const unique = [...new Map(rows.map(row => [row.id, row])).values()]
-      .filter(row => typeof row.description === 'string' && row.description.trim().length > 0);
+    const unique = [...new Map(rows.map(row => [row.id, row])).values()];
     return unique.length === 1 ? unique[0] : null;
   }
 
-  /** 仅针对剧集库：使用 DeepSeek 解析关联的 RSS description 并直接回写 Jellyfin 元数据与主海报；海报失败仍标为已识别。 */
+  /** 对剧集与单部电影：使用 DeepSeek 解析关联的 RSS description 并直接回写 Jellyfin 元数据与主海报；跨年电影合集跳过兜底防串名。 */
   private async tryRssDescriptionFallback(
     library: RecognitionLibrary,
     client: JellyfinClient,
     task: RecognitionCheck,
     id: string,
     original: string,
-    rawPath: string | null,
+    rssMedia: RssMedia | null,
     fields: { parsedName: string | null; parsedYear: number | null },
     existingExtra: MediaRecognitionExtra | null,
   ) {
-    if (library.mediaType !== 'series' || typeof this.matcher?.parseRssDescription !== 'function'
-        || typeof client?.updateItemMetadata !== 'function') {
+    if (typeof this.matcher?.parseRssDescription !== 'function' || typeof client?.updateItemMetadata !== 'function') {
       return null;
     }
-    const rssMedia = await this.findFallbackRssMedia(library, rawPath);
-    if (!rssMedia?.description) return null;
+    if (!rssMedia?.description?.trim()) return null;
+    if (library.mediaType === 'movie' && isMovieCollectionYear(rssMedia.releaseYear)) return null;
     await this.saveTask(task);
     const parsed = await this.matcher.parseRssDescription({
       sourceName: original,

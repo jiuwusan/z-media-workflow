@@ -1156,16 +1156,16 @@ test('listActive aggregates managed active/needs_review tasks read-only, checks 
   assert.equal(qbConnectCalls, connectsBeforeEmpty);
 });
 
-test('movie queue downloads all files without filePrio, prefixes independent top folder, and skips file selection for single-file or BDMV movies', async t => {
+test('movie queue downloads all files without filePrio or folder rename and persists original root_dir', async t => {
   const h = await queueHarness(t);
   const root = 'Without.Remorse.2026.2160p.WEB-DL.H265-HHWEB';
   h.row.type = 'movie';
   h.row.episodes = '';
-  h.row.media = { id: 'media', type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', seasonNumber: '', releaseYear: 2026, mixedDir: null };
+  h.row.media = { id: 'media', type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', seasonNumber: '', releaseYear: '2026', mixedDir: null, rootDir: null };
   h.torrent.category = 'movies';
   h.torrent.save_path = '/Medias/movies';
   h.torrent.content_path = `/Medias/movies/${root}`;
-  // 模拟多文件（视频 + 字幕 + NFO + 花絮），电影分支默认全下载，不调用 filePrio。
+  // 模拟多文件（视频 + 字幕 + NFO + 花絮），电影分支默认全下载，不调用 filePrio 也不修改原目录名。
   h.files.splice(0, h.files.length,
     file(0, `${root}/Without.Remorse.2026.mkv`, 1),
     file(1, `${root}/Without.Remorse.2026.ass`, 1),
@@ -1178,14 +1178,13 @@ test('movie queue downloads all files without filePrio, prefixes independent top
   await h.next();
 
   assert.equal(h.requests.some(r => r.action === 'filePrio'), false);
-  assert.deepEqual(h.requests.map(r => r.action), ['add', 'renameFolder', 'addTags', 'deleteTags', 'start']);
+  assert.equal(h.requests.some(r => r.action === 'renameFolder' || r.action === 'renameFile'), false);
+  assert.deepEqual(h.requests.map(r => r.action), ['add', 'addTags', 'deleteTags', 'start']);
   assert.equal(h.requests[0].category, 'movies');
-  assert.equal(h.requests[1].oldPath, root);
-  assert.equal(h.requests[1].newPath, `无名火之歃血同盟.${root}`);
   assert.deepEqual(h.row.torrentFiles, [0, 1, 2, 3]);
   assert.equal(h.row.episodes, '');
-  // 电影目录完成中文前缀重命名后固化最终顶层目录到 rss_media.root_dir。
-  assert.deepEqual(h.mediaUpdates, [{ id: 'media', rootDir: `无名火之歃血同盟.${root}` }]);
+  // 电影保留原始顶层目录名并固化到 rss_media.root_dir，供媒体识别反查。
+  assert.deepEqual(h.mediaUpdates, [{ id: 'media', rootDir: root }]);
 
   // 单文件电影不生成 .Mixed 目录也不改名，同样不调用 filePrio，但固化单文件名到 root_dir。
   const single = await queueHarness(t);

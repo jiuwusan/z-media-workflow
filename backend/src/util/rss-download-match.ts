@@ -325,7 +325,7 @@ export function planRssDownloads(
           id: randomUUID(), type: 'movie', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh,
           releaseYear: normalizedAnalysis.releaseYear, seasonNumber: '', isEnded: true,
           createdAt: null, endedAt: null, status: 'active', statusUpdatedAt: null, cleanupNote: null,
-          mixedDir: null, rootDir: null, description: null,
+          mixedDir: null, rootDir: null, description,
         };
         identities.push(identity);
         pendingMedia.push(identity);
@@ -333,6 +333,7 @@ export function planRssDownloads(
         identity.name ??= normalizedAnalysis.name;
         identity.nameZh ??= normalizedAnalysis.nameZh;
         identity.releaseYear ??= normalizedAnalysis.releaseYear;
+        identity.description ??= description;
         identity.isEnded = true;
         updatedMedia.set(identity.id, identity);
       }

@@ -90,7 +90,7 @@
       <p>从 qBittorrent 下载完成通知、手动主动检查或后台定时检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v1.5</code></span>
+        <span><strong>当前版本：</strong><code>v1.6</code></span>
         <span><strong>文档状态：</strong>已实现</span>
         <span><strong>最后更新：</strong><time datetime="2026-12-26">2026-12-26</time></span>
         <span><strong>关联子文档：</strong><a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a></span>
@@ -115,6 +115,12 @@
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.6</code></th>
+                <td>2026-12-26</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>优化片名与年份识别链路：移除电影对根文件夹/单文件添加中文前缀的重命名逻辑；剧集与电影均优先按相对媒体库根目录的首段路径反查 <code>rss_media.mixed_dir</code> / <code>root_dir</code> 直接读取 <code>name</code>、<code>name_zh</code>、<code>release_year</code>（电影优先通过正则提取媒体文件名中的年份以兼容合集，无结果再调用 AI 兼容其他来源）；同步恢复单部电影的 <code>rss_media.description</code> 保存与 RSS 简介兜底（跨年电影合集跳过简介兜底）。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.5</code></th>
                 <td>2026-12-26</td>

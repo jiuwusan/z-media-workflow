@@ -1421,9 +1421,14 @@ test('RSS description fallback applies only to series on empty/unmatched candida
       description: '<img src="http://img.example.com/fail.jpg" /><br />* 片名 帝心难藏',
     },
     {
-      id: 'rss-movie-1', type: 'movie', nameZh: '冷门影片', name: null, releaseYear: '2026',
-      mixedDir: null, rootDir: '冷门影片.2026',
-      description: '<img src="http://img.example.com/ok.jpg" /><br />* 片名 冷门影片',
+      id: 'rss-movie-1', type: 'movie', nameZh: '青蛇轮回', name: null, releaseYear: '2026',
+      mixedDir: null, rootDir: 'Qing.She.Lun.Hui.2026.1080p-HHWEB',
+      description: '<img src="http://img.example.com/ok.jpg" /><br />◎片名 青蛇轮回',
+    },
+    {
+      id: 'rss-movie-pack', type: 'movie', nameZh: '电锯惊魂', name: 'SAW', releaseYear: '2004,2017',
+      mixedDir: null, rootDir: 'SAW.1-8.2004-2017.BluRay',
+      description: '<img src="http://img.example.com/ok.jpg" /><br />◎片名 电锯惊魂全集',
     },
   ];
   const recognitionRows = new Map();
@@ -1475,22 +1480,28 @@ test('RSS description fallback applies only to series on empty/unmatched candida
       proxy: { host: '127.0.0.1', port: proxyServer.address().port, username: '', password: '' },
     }),
   };
+  const aiParseCalls = [];
+  const candidateQueries = [];
   const mockMatcher = {
-    parse: async name => name.includes('女法医')
-      ? { nameZh: '大盛来了个女法医', nameEn: null, year: 2026, seasonNumber: '01' }
-      : name.includes('帝心')
-        ? { nameZh: '帝心难藏', nameEn: null, year: 2026, seasonNumber: '01' }
-        : { nameZh: '冷门影片', nameEn: null, year: 2026 },
+    parse: async name => {
+      aiParseCalls.push(name);
+      return { nameZh: '其他来源影片', nameEn: null, year: 2025, seasonNumber: null };
+    },
     match: async () => ({ candidate: null, message: '未找到匹配候选' }),
     matchSingleCandidate: () => null,
     parseRssDescription: async ({ description }) => description.includes('女法医')
       ? { name: '大盛来了个女法医', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-25', genres: ['悬疑'], overview: '短剧简介', people: [], posterUrl: 'http://img.example.com/ok.jpg' }
-      : { name: '帝心难藏', originalTitle: null, productionYear: 2026, premiereDate: null, genres: ['古装'], overview: '全集短剧简介', people: [], posterUrl: 'http://img.example.com/fail.jpg' },
+      : description.includes('青蛇轮回')
+        ? { name: '青蛇轮回', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-26', genres: ['爱情', '奇幻'], overview: '青蛇青冥简介', people: [], posterUrl: 'http://img.example.com/ok.jpg' }
+        : { name: '帝心难藏', originalTitle: null, productionYear: 2026, premiereDate: null, genres: ['古装'], overview: '全集短剧简介', people: [], posterUrl: 'http://img.example.com/fail.jpg' },
   };
   const mockClient = {
-    candidates: async (_lib, _id, name) => name === '帝心难藏'
-      ? [{ name: '同名旧剧', year: 1999, providerIds: { Tmdb: '1' }, raw: {} }]
-      : [],
+    candidates: async (_lib, _id, name, year) => {
+      candidateQueries.push({ name, year });
+      return name === '帝心难藏'
+        ? [{ name: '同名旧剧', year: 1999, providerIds: { Tmdb: '1' }, raw: {} }]
+        : [];
+    },
     mediaPaths: async ids => new Map(ids.map(itemId => [itemId, recognitionRows.get(itemId)?.path ?? null])),
     mediaProviderIds: async () => new Map(),
     updateItemMetadata: async (itemId, data) => { metadataWrites.push({ itemId, data }); },
@@ -1530,13 +1541,37 @@ test('RSS description fallback applies only to series on empty/unmatched candida
   assert.match(seasonShortRes.extra.metadata.posterError, /HTTP 502/);
   assert.match(seasonShortRes.message, /海报写入失败/);
 
-  // 3. 电影不纳入 RSS 简介兜底（即便存在带 description 的 rss_media），保持 retry。
+  // 3. 单部拼音电影通过 root_dir 反查 rss_media 免调 AI 直接得到「青蛇轮回」与文件名年份 2026，且远程无候选时走 RSS 简介兜底成功。
   const movieId = id(303);
   const movieRes = await service.identify(
-    movieLib, mockClient, {}, movieId, 'Cold.Film.2026', '/movies/冷门影片.2026/Cold.Film.2026.mkv', null,
+    movieLib, mockClient, {}, movieId, 'Qing.She.Lun.Hui.2026.1080p-HHWEB', '/movies/Qing.She.Lun.Hui.2026.1080p-HHWEB/Qing.She.Lun.Hui.2026.1080p-HHWEB.mkv', null,
   );
-  assert.equal(movieRes.status, 'retry');
-  assert.equal(metadataWrites.length, 2);
+  assert.equal(aiParseCalls.length, 0);
+  assert.equal(movieRes.status, 'rss_desc');
+  assert.equal(movieRes.parsedName, '青蛇轮回');
+  assert.equal(movieRes.parsedYear, 2026);
+  assert.equal(movieRes.extra.metadata.posterStatus, 'uploaded');
+  assert.equal(movieRes.extra.metadata.rssMediaId, 'rss-movie-1');
+  assert.equal(metadataWrites.length, 3);
+  assert.equal(posterUploads.length, 2);
+
+  // 3b. 跨年电影合集反查 rss_media 免调 AI，优先从具体 mkv 文件名正则提取年份 2005，且合集跳过 RSS 简介兜底防止多部串名。
+  candidateQueries.length = 0;
+  const packMovieId = id(304);
+  const packRes = await service.identify(
+    movieLib, mockClient, {}, packMovieId, 'SAW.II.2005.1080p.BluRay', '/movies/SAW.1-8.2004-2017.BluRay/SAW.II.2005.1080p.BluRay.mkv', null,
+  );
+  assert.equal(aiParseCalls.length, 0);
+  assert.deepEqual(candidateQueries, [{ name: '电锯惊魂', year: 2005 }, { name: 'SAW', year: 2005 }]);
+  assert.equal(packRes.status, 'retry');
+  assert.equal(metadataWrites.length, 3);
+
+  // 3c. 未命中 rss_media 的其他来源电影回退调用 AI 识别。
+  const externalMovieId = id(305);
+  await service.identify(
+    movieLib, mockClient, {}, externalMovieId, 'External.Film.2025.1080p', '/movies/External.Film.2025/External.Film.2025.1080p.mkv', null,
+  );
+  assert.deepEqual(aiParseCalls, ['External.Film.2025.1080p']);
 
   // 4. 详情页 retryPoster：失败仍保留 recognized 并记录最新错误；换为可用 URL 后重试成功。
   recognitionRows.set(seasonShortId, {
@@ -1553,7 +1588,7 @@ test('RSS description fallback applies only to series on empty/unmatched candida
   assert.equal(retried.extra.metadata.posterStatus, 'uploaded');
   assert.equal(retried.extra.metadata.posterError, null);
   assert.equal(retried.message, '已通过 RSS 简介写入元数据与海报');
-  assert.equal(posterUploads.length, 2);
+  assert.equal(posterUploads.length, 3);
 
   // 5. 对 rss_desc 已识别条目手动改选 TMDB 候选时先解锁 LockData 并仅移除 extra.metadata，保留 extra 其他子键。
   recognitionRows.set(shortId, {

@@ -84,12 +84,13 @@
 <body>
   <article class="document">
     <header>
-      <p class="meta">Z Media Workflow · 需求规格 · 2026-12-25</p>
+      <p class="meta">Z Media Workflow · 当前版本：<code>v1.2</code> · 状态：已实现 · 最后更新：2026-12-26 · 关联主文档：<a href="媒体识别.html">媒体识别.html</a></p>
       <h1>媒体识别 · RSS 简介兜底回写</h1>
-      <p>解决 TMDB 等远程影视库未收录国产微短剧及冷门剧集导致大量识别失败的问题：在 RSS 入库时为剧集持久化保存文章 <code>&lt;description&gt;</code>，当<strong>剧集库（<code>series</code>）</strong>媒体识别遇到<strong>远程候选为空</strong>或<strong>远程候选无法确认匹配</strong>时，通过 DeepSeek 结构化提取简介与海报，直接回写 Jellyfin 元数据并本地化上传海报；若海报下载失败则仍标为已识别并在详情抽屉提供「重试海报」按钮；<strong>电影库不纳入该兜底</strong>，无 <code>&lt;description&gt;</code> 时继续保持现有 <code>retry</code> 流程。</p>
+      <p>解决 TMDB 等远程影视库未收录国产微短剧、冷门剧集及国产网络电影导致识别失败的问题：在 RSS 入库时为剧集与电影持久化保存清洗后的文章 <code>&lt;description&gt;</code>，当<strong>剧集库（<code>series</code>）或电影库单部电影（<code>movie</code>，不含跨年电影合集）</strong>媒体识别遇到<strong>远程候选为空</strong>或<strong>远程候选无法确认匹配</strong>时，通过 DeepSeek 结构化提取简介与海报，直接回写 Jellyfin 元数据并本地化上传海报；若海报下载失败则仍标为已识别并在详情抽屉提供「重试海报」按钮；无 <code>&lt;description&gt;</code> 时继续保持现有 <code>retry</code> 流程。</p>
     </header>
 
     <nav aria-label="文档目录">
+      <a href="#changelog">版本记录</a>
       <a href="#scope">背景与范围</a>
       <a href="#rules">核心业务规则</a>
       <a href="#data-model">数据模型与迁移</a>
@@ -100,6 +101,37 @@
     </nav>
 
     <main>
+      <section id="changelog">
+        <h2>版本变更记录</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col" style="width:10%">版本</th><th scope="col" style="width:15%">变更日期</th><th scope="col" style="width:12%">状态</th><th scope="col">变更摘要与影响范围</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>v1.2</code></th>
+                <td>2026-12-26</td>
+                <td><span class="pill pill-ok">已实现</span></td>
+                <td>恢复保存电影的 <code>rss_media.description</code> 并恢复单部电影 RSS 简介兜底（跨年多部电影合集跳过简介兜底防止多部串名）；统一通过相对媒体库根目录的首段路径反查 <code>rss_media.mixed_dir</code> / <code>root_dir</code>，优先免 AI 读取片名与年份。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.1</code></th>
+                <td>2026-12-25</td>
+                <td><span class="pill">历史</span></td>
+                <td>曾限制 RSS 简介兜底及 <code>rss_media.description</code> 仅适用于剧集库，排除电影库。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.0</code></th>
+                <td>2026-12-25</td>
+                <td><span class="pill">历史</span></td>
+                <td>初始实现：新增 <code>rss_media.root_dir</code>、<code>rss_media.description</code> 与 <code>media_recognition_records.extra</code>，支持 DeepSeek 简介解析、Jellyfin 回写锁库、主海报代理下载上传与详情页重试海报。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section id="scope">
         <h2>背景与范围</h2>
         <p>TMDB 官方通常不收录国产竖屏/微短剧以及部分冷门影视作品，导致 Jellyfin <code>/Items/RemoteSearch/*</code> 约 90% 短剧返回空候选，或因同名其他作品干扰导致 AI 无法确认匹配，最终长期堆积在 <code>retry</code> 状态并反复触发 24 小时重试和告警。</p>

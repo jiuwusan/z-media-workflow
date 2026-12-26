@@ -579,6 +579,16 @@ test('cleanRssDescription strips MediaInfo/screenshot tails and planRssDownloads
   }, options, settings, categories);
   const thirdPlan = planRssDownloads([thirdCandidate], secondPlan.updatedMedia, [...firstPlan.pending, ...secondPlan.pending]);
   assert.equal(thirdPlan.updatedMedia.length, 0);
+
+  // 电影入库同样清洗并保存 rss_media.description，供媒体识别简介兜底使用。
+  const movieSettings = parseRssDownloadPreferences({ ...preferences, movieCategory: 'movies' }).settings;
+  const movieCandidate = filterRssCandidate({
+    ...entry('MOV1', 'a', { mediaType: 'movie', name: null, nameZh: '青蛇轮回', seasonNumber: null, releaseYear: '2026', episodes: '' }),
+    article: { id: 'MOV1', title: 'MOV1', torrentURL: 'https://example.invalid/mov1', description: hdskyRaw },
+  }, options, movieSettings, [...categories, 'movies']);
+  const moviePlan = planRssDownloads([movieCandidate], [], []);
+  assert.equal(moviePlan.pendingMedia[0].type, 'movie');
+  assert.equal(moviePlan.pendingMedia[0].description, cleaned);
 });
 
 test('single analysis_error does not head-of-line block later articles while 3 consecutive errors circuit-break the feed', async () => {
