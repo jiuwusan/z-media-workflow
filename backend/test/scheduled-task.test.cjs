@@ -270,9 +270,14 @@ test('all 4 business scheduled tasks register cleanly, migrate legacy settings, 
     ['rss.download', { enabled: true, scanIntervalMinutes: 30, retentionCleanupEnabled: true, retentionCheckTime: '04:15', syncFallbackEnabled: false }],
     ['media.recognition', { refreshWaitSeconds: 30, scheduledCheckEnabled: true, scheduledCheckIntervalMinutes: 60 }],
   ]);
+  // 模拟真实 SystemConfigService.update 契约：表行不存在且未提供 initial 时抛「服务配置不存在」。
   const configs = {
     get: async name => configStore.get(name) ?? null,
-    update: async (name, updater) => {
+    update: async (name, updater, initial) => {
+      if (!configStore.has(name)) {
+        if (initial === undefined) throw new Error('服务配置不存在');
+        configStore.set(name, initial);
+      }
       const next = updater(configStore.get(name));
       configStore.set(name, next);
       return next;
@@ -392,6 +397,16 @@ test('all 4 business scheduled tasks register cleanly, migrate legacy settings, 
   const recRun = runs.find(r => r.taskKey === 'media.recognition');
   assert.equal(recRun.status, 'succeeded');
   assert.match(recRun.summary, /巡检 1\/1 个媒体库，新登记 2，已识别 1/);
+
+  // 全新空库（rss.download 与 media.recognition 均不存在）时保存定时任务仍能自动初始化配置行。
+  configStore.clear();
+  await scheduler.updateTask('media.recognition', { enabled: true, cron: '*/5 * * * *' });
+  await scheduler.updateTask('rss.scan', { enabled: true, cron: '*/15 * * * *' });
+  await scheduler.syncTaskEnabled('rss.scan', false);
+  assert.equal(configStore.get('scheduled.tasks')['media.recognition'].cron, '*/5 * * * *');
+  assert.equal(configStore.get('media.recognition').scheduledCheckEnabled, true);
+  assert.equal(configStore.get('rss.download').enabled, true);
+  assert.equal(configStore.get('scheduled.tasks')['rss.scan'].enabled, false);
 
   scheduler.onApplicationShutdown();
 });

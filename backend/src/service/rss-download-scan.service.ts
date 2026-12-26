@@ -2,7 +2,7 @@ import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown, OnMo
 import { defaultScanIntervalMinutes, rssDownloadConfigName } from '../model/rss-media.model';
 import type { RssDownloadSettings } from '../model/rss-download-preferences.model';
 import { intervalMinutesToCron } from '../util/cron';
-import { maxScanIntervalMinutes } from '../util/rss-download-match';
+import { defaultRssDownloadSettings, maxScanIntervalMinutes } from '../util/rss-download-match';
 import { RssDownloadMatchService } from './rss-download-match.service';
 import { ScheduledTaskService } from './scheduled-task.service';
 import { SystemConfigService } from './system-config.service';
@@ -45,9 +45,9 @@ export class RssDownloadScanService implements OnModuleInit, OnApplicationBootst
       onConfigSaved: async entry => {
         // 与 RSS 自动下载总开关双向联动，确保扫描、队列投递与整季替换状态一致。
         await this.configs.update<RssDownloadSettings>(rssDownloadConfigName, current => ({
-          ...(current ?? {}),
+          ...(current ?? defaultRssDownloadSettings),
           enabled: entry.enabled,
-        }));
+        }), { ...defaultRssDownloadSettings });
       },
       handler: async () => this.runScheduledScan(),
     });

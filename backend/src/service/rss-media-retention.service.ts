@@ -12,7 +12,7 @@ import { SystemConfig } from '../model/system-config.entity';
 import { dailyTimeToCron } from '../util/cron';
 import { extractPathSeasons, extractPathYears, jellyfinSearchTerms, pathMatchesMediaName, pathMatchesMediaYear, relativeMovieLibraryPath, relativeSeriesLibraryPath, sameSeasonSet } from '../util/jellyfin-media-match';
 import { libraryForSavePath } from '../util/media-completion-path';
-import { defaultRetentionCheckTime, defaultRetentionDays, nextDailyCheckTime } from '../util/rss-download-match';
+import { defaultRetentionCheckTime, defaultRetentionDays, defaultRssDownloadSettings, nextDailyCheckTime } from '../util/rss-download-match';
 import { hasOwnContentPath } from '../util/rss-download-replacement';
 import { normalizeSeasons } from '../util/rss-media-title';
 import { ownsRssTorrent, temporaryRssTag } from '../util/rss-queue-records';
@@ -83,9 +83,9 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       onConfigSaved: async entry => {
         // 同步回写保留状态展示所需的 retentionCleanupEnabled 开关。
         await this.configs.update<RssDownloadSettings>(rssDownloadConfigName, current => ({
-          ...(current ?? {}),
+          ...(current ?? defaultRssDownloadSettings),
           retentionCleanupEnabled: entry.enabled,
-        }));
+        }), { ...defaultRssDownloadSettings });
       },
       handler: async ({ trigger }) => this.runExpiredCleanupWithSummary(new Date(), { force: trigger === 'manual' }),
     });

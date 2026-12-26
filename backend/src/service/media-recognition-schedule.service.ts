@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import type { OnApplicationBootstrap, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
-import { mediaRecognitionConfigName } from '../model/media-recognition.model';
+import { defaultRefreshWaitSeconds, mediaRecognitionConfigName } from '../model/media-recognition.model';
 import type { MediaRecognitionSettings } from '../model/media-recognition.model';
 import { intervalMinutesToCron } from '../util/cron';
 import { DatabaseService } from './database.service';
@@ -53,7 +53,7 @@ export class MediaRecognitionScheduleService implements OnModuleInit, OnApplicat
         await this.configs.update<Partial<MediaRecognitionSettings>>(mediaRecognitionConfigName, current => ({
           ...(current ?? {}),
           scheduledCheckEnabled: entry.enabled,
-        }));
+        }), { refreshWaitSeconds: defaultRefreshWaitSeconds });
       },
       handler: async ({ trigger, isStopped }) => this.runScheduledWithSummary({ force: trigger === 'manual', isStopped }),
     });

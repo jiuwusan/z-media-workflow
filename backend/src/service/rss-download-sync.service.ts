@@ -12,7 +12,7 @@ import { SystemConfig } from '../model/system-config.entity';
 import type { MediaCompletionJob } from '../model/media-recognition.model';
 import { completionDoneKey, completionDueKey, completionJobsKey, receiveTorrentEvent } from '../util/media-completion-queue';
 import { extractTorrentRootDir } from '../util/rss-download-files';
-import { matchesBlockedRssMedia, resolveRssMedia } from '../util/rss-download-match';
+import { defaultRssDownloadSettings, matchesBlockedRssMedia, resolveRssMedia } from '../util/rss-download-match';
 import { isMovieCollectionYear, normalizeReleaseYear } from '../util/rss-media-title';
 import { ownsRssTorrent, rssQueuePhase, rssRecordPages, startedRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
 import { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } from '../util/rss-torrent-sync';
@@ -74,9 +74,9 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       },
       onConfigSaved: async entry => {
         await this.configs.update<RssDownloadSettings>(rssDownloadConfigName, current => ({
-          ...(current ?? {}),
+          ...(current ?? defaultRssDownloadSettings),
           syncFallbackEnabled: entry.enabled,
-        }));
+        }), { ...defaultRssDownloadSettings });
       },
       handler: async ({ trigger }) => this.compensateWithSummary({ force: trigger === 'manual' }),
     });

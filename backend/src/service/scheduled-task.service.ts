@@ -173,7 +173,7 @@ export class ScheduledTaskService implements OnApplicationBootstrap, OnApplicati
     await this.configs.update<ScheduledTasksConfigMap>(scheduledTasksConfigName, current => ({
       ...(current && typeof current === 'object' ? current : {}),
       [taskKey]: nextEntry,
-    }));
+    }), {});
     if (definition.onConfigSaved) {
       await definition.onConfigSaved(nextEntry);
     }
@@ -196,7 +196,7 @@ export class ScheduledTaskService implements OnApplicationBootstrap, OnApplicati
     await this.configs.update<ScheduledTasksConfigMap>(scheduledTasksConfigName, stored => ({
       ...(stored && typeof stored === 'object' ? stored : {}),
       [taskKey]: nextEntry,
-    }));
+    }), {});
     await this.reschedule(taskKey);
   }
 
