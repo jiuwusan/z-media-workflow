@@ -50,21 +50,46 @@
   gap: 10px;
 }
 
-.scheduleBadgeButton {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
+.scheduleBadgeLink {
+  display: inline-flex;
+  text-decoration: none;
   line-height: 1;
 }
 
-.scheduleBadgeButton :global(.ant-tag) {
+.scheduleBadgeLink :global(.ant-tag) {
   margin-inline-end: 0;
   transition: opacity .15s ease;
 }
 
-.scheduleBadgeButton:hover :global(.ant-tag) {
+.scheduleBadgeLink:hover :global(.ant-tag) {
   opacity: .85;
+}
+
+.scheduleNoticeBox {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.scheduleNoticeHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.scheduleNoticeHeader :global(.ant-tag) {
+  margin-inline-end: 0;
+}
+
+.scheduleNoticeDesc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .panel {

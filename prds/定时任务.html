@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>定时任务管理需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17263a;
+      --muted: #52647a;
+      --line: #d9e2ec;
+      --accent: #124d74;
+      --tint: #eef5f9;
+      --violet: #5750b7;
+      --success-bg: #e8f7ee;
+      --success-ink: #1f7a44;
+      --warn-bg: #fef3c7;
+      --warn-ink: #92400e;
+      --danger-bg: #fee2e2;
+      --danger-ink: #b91c1c;
+      --info-bg: #e0f2fe;
+      --info-ink: #075985;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f7fa; color: var(--ink); font: 16px/1.65 system-ui, "Microsoft YaHei", sans-serif; }
+    .document { max-width: 1040px; margin: 28px auto; background: #fff; box-shadow: 0 2px 12px rgba(23, 38, 58, .05); }
+    header, nav, main { padding-inline: clamp(16px, 5vw, 48px); }
+    header { padding-block: 26px 22px; border-top: 6px solid var(--accent); background: var(--tint); }
+    header p { margin-bottom: 0; }
+    h1 { margin: 0; font-size: clamp(1.9rem, 4vw, 2.5rem); }
+    h2 { font-size: 1.35rem; margin: 0 0 .65rem; }
+    h3 { font-size: 1.08rem; margin: 1.15rem 0 .45rem; }
+    nav { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding-block: 12px; border-bottom: 1px solid var(--line); }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    main { padding-bottom: 44px; }
+    section { margin-top: 32px; scroll-margin-top: 12px; }
+    p, ol, ul { margin: .5rem 0 .75rem; }
+    ol, ul { padding-inline-start: 1.5rem; }
+    li + li { margin-top: .32rem; }
+    code { color: var(--accent); overflow-wrap: anywhere; font-size: .9em; }
+    .doc-meta { display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; margin-top: .8rem; font-size: .88rem; color: var(--muted); }
+    .doc-meta strong { color: var(--ink); font-weight: 600; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { padding: .5rem .62rem; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+    thead, .note { background: var(--tint); }
+    .fields tbody th { width: 25%; }
+    .fields tbody th code { display: block; font-size: .82rem; font-weight: 400; }
+    .note { padding: .65rem .85rem; border-inline-start: 3px solid var(--accent); margin: .75rem 0; }
+    .note.warn { background: #fffbeb; border-inline-start-color: #d97706; }
+    .badge { display: inline-block; padding: .1rem .45rem; border-radius: 5px; font-size: .8rem; font-weight: 500; background: #edf1f5; color: var(--muted); white-space: nowrap; }
+    .badge-info { background: var(--info-bg); color: var(--info-ink); }
+    .badge-success { background: var(--success-bg); color: var(--success-ink); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-ink); }
+    .badge-danger { background: var(--danger-bg); color: var(--danger-ink); }
+    .badge-violet { background: #eeecfa; color: #4941a2; }
+
+    /* 原型样式 */
+    .mock { margin: .85rem 0; border: 1px solid var(--line); border-radius: 12px; background: #f6f6fa; overflow: hidden; font-size: .86rem; }
+    .mock.phone { max-width: 380px; }
+    .mock-top { padding: .48rem .75rem; border-bottom: 1px solid var(--line); background: #fff; }
+    .mock-body { padding: .75rem; }
+    .mock-workspace { display: grid; grid-template-columns: minmax(120px, 18%) minmax(0, 1fr); }
+    .mock-menu { padding: .6rem .55rem; border-inline-end: 1px solid var(--line); background: #fff; font-size: .82rem; }
+    .mock-menu-group { margin-top: .55rem; color: var(--muted); font-size: .72rem; letter-spacing: .04em; }
+    .mock-menu-group:first-child { margin-top: 0; }
+    .mock-menu span.item { display: block; padding: .24rem .4rem; border-radius: 5px; margin-top: .15rem; }
+    .mock-active { background: #eeecfa; color: #4941a2; font-weight: 600; }
+    .mock-panel { min-width: 0; padding: .65rem; margin-top: .55rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .mock-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .4rem .65rem; }
+    .mock-actions { display: flex; gap: .38rem; flex-wrap: wrap; align-items: center; }
+    .mock-tabs { display: flex; gap: 1rem; border-bottom: 1px solid var(--line); padding-bottom: .35rem; margin-bottom: .55rem; }
+    .mock-tab { color: var(--muted); font-weight: 500; }
+    .mock-tab.active { color: var(--accent); border-bottom: 2px solid var(--accent); padding-bottom: .35rem; margin-bottom: -.4rem; }
+    .control { display: inline-block; padding: .15rem .48rem; border: 1px solid var(--line); border-radius: 5px; background: #fff; font-size: .8rem; }
+    .control.primary { color: #fff; background: var(--violet); border-color: var(--violet); }
+    .control.link { border-color: transparent; color: var(--accent); padding-inline: .25rem; }
+    .switch-on, .switch-off { display: inline-flex; align-items: center; width: 32px; height: 17px; padding: 2px; border-radius: 999px; vertical-align: middle; }
+    .switch-on { justify-content: flex-end; background: var(--accent); }
+    .switch-off { justify-content: flex-start; background: #cbd5e1; }
+    .switch-dot { width: 13px; height: 13px; border-radius: 50%; background: #fff; }
+    .mock-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 14px; margin: .85rem 0; }
+    .mock-grid .mock { margin: 0; }
+    .field-row { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .42rem 0; }
+    .field-row + .field-row { border-top: 1px dashed var(--line); }
+    .mock-entry + .mock-entry { margin-top: .55rem; padding-top: .55rem; border-top: 1px solid var(--line); }
+    .kpi-strip { display: flex; flex-wrap: wrap; gap: .4rem; }
+    .arch-flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: .8rem 0; }
+    .arch-box { border: 1px solid var(--line); border-radius: 8px; padding: .65rem .75rem; background: #fafcff; }
+    .arch-box strong { display: block; color: var(--accent); margin-bottom: .25rem; }
+    .arch-box p { margin: 0; font-size: .85rem; color: var(--muted); }
+    figcaption, .muted { color: var(--muted); }
+    figcaption { padding: .45rem .75rem; border-top: 1px solid var(--line); background: #fff; font-size: .82rem; }
+    @media (max-width: 660px) {
+      .document { margin: 0; }
+      .mock-workspace { grid-template-columns: minmax(0, 1fr); }
+      .mock-menu { display: none; }
+      th, td { padding: .38rem .42rem; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <h1>定时任务管理</h1>
+      <p>引入统一的后端定时任务调度与可观测性模块，并在主菜单「系统管理」下新增「定时任务」页面，集中查看、启停、配置、手动触发和审计周期性业务定时作业。</p>
+      <div class="doc-meta" aria-label="文档元信息">
+        <span><strong>所属项目：</strong>Z Media Workflow</span>
+        <span><strong>当前版本：</strong><code>v1.3</code></span>
+        <span><strong>文档状态：</strong>已实现</span>
+        <span><strong>最后更新：</strong><time datetime="2026-12-26">2026-12-26</time></span>
+        <span><strong>关联文档：</strong><a href="RSS 下载.html">RSS 下载</a> · <a href="完结剧集到期自动清理与屏蔽.html">到期自动清理</a> · <a href="媒体识别.html">媒体识别</a></span>
+      </div>
+    </header>
+
+    <nav aria-label="目录">
+      <a href="#changelog">版本记录</a>
+      <a href="#background">背景与目标</a>
+      <a href="#inventory">业务边界划分</a>
+      <a href="#rules">业务规则与架构</a>
+      <a href="#model">数据模型</a>
+      <a href="#api">接口约定</a>
+      <a href="#design">页面设计</a>
+      <a href="#exceptions">异常与边界</a>
+      <a href="#decisions">待确认决策</a>
+      <a href="#steps">开发步骤</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="changelog">
+        <h2>版本变更记录</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:9%">版本</th>
+                <th scope="col" style="width:14%">变更日期</th>
+                <th scope="col" style="width:12%">状态</th>
+                <th scope="col">变更摘要与影响范围</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>v1.3</code></th>
+                <td>2026-12-26</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>最终定稿：确认调度配置统一收口至「定时任务」（原业务页保留业务参数 + 只读 Cron 状态与快捷跳转）；确认 <code>rss.scan</code> 与 <code>rss.download.enabled</code> 同步联动；执行历史记录保留周期由 30 天调整为 <strong>7 天</strong>（单任务最多 200 条）。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.2</code></th>
+                <td>2026-12-26</td>
+                <td><span class="badge">已修订</span></td>
+                <td>统一采用标准 5 位 Cron 表达式（<code>分 时 日 月 周</code>，本地时区）作为全部业务定时任务的调度配置；<code>rss.sync_fallback</code> 由秒级优化为分钟级（默认 <code>*/5 * * * *</code>）；新增 Cron 校验与未来 5 次执行时间实时预览接口及配置弹窗快捷预设；明确旧配置的平滑接管规则。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.1</code></th>
+                <td>2026-12-26</td>
+                <td><span class="badge">已修订</span></td>
+                <td>收窄模块边界：按业务语义区分「周期性业务作业」与「内部事件/队列 Worker」，明确移除 6 个底层轮询引擎的监控接入与只读 Tab，聚焦 4 个有业务管理价值的定时任务，简化接口、页面和代码侵入。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.0</code></th>
+                <td>2026-12-26</td>
+                <td><span class="badge">已修订</span></td>
+                <td>初始方案：设计统一调度注册中心、任务分级（4 个可管理业务定时任务 + 6 个只读系统轮询引擎）、持久化执行历史表 <code>scheduled_task_runs</code>、统一 API <code>/api/scheduled-tasks</code> 及主菜单「系统管理 → 定时任务」管理界面。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="background">
+        <h2>背景与目标</h2>
+        <p>目前项目已有 10 处后端定时循环（RSS 订阅扫描、完结剧集到期清理、媒体识别定时检查、qBittorrent 状态补偿以及 6 处底层队列/回调/告警轮询），分散在 9 个 NestJS Service 中各自维护 <code>setTimeout</code>、开关和排程逻辑，存在以下痛点：</p>
+        <ul>
+          <li><strong>缺乏全局视图</strong>：管理员无法在一处看到当前系统有哪些定时任务正在运行、上次何时执行、下次何时执行、最近是否报错。</li>
+          <li><strong>管理分散</strong>：开关与周期散落在「RSS 下载 → 配置」「媒体识别 → 设置」等不同弹窗或 Tab 中，排查「为什么没自动跑」需要逐个页面检查。</li>
+          <li><strong>缺少手动触发与执行记录</strong>：想立即验证一次到期清理、全库识别或状态补偿时，缺少统一的「立即执行」入口和可追溯的运行日志（耗时、结果摘要、失败原因）。</li>
+        </ul>
+        <p><strong>建设目标</strong>：引入独立的「定时任务」模块（后端统一调度注册中心 + 前端「系统管理 → 定时任务」页面），在不破坏既有业务模块锁机制与配置的前提下，实现<strong>统一观测、集中配置、按需手动触发、历史可审计</strong>。</p>
+      </section>
+
+      <section id="inventory">
+        <h2>业务划分：纳入与不纳入边界 <span class="badge badge-info">v1.1 修订</span></h2>
+        <p>并非代码里使用 <code>setTimeout</code> 的循环都属于「定时任务」。本模块严格按<strong>业务语义</strong>而非技术实现来划分边界，纳入「定时任务」模块须同时满足：</p>
+        <ul>
+          <li>属于<strong>周期性业务作业</strong>：按明确的时间节奏（每 N 分钟 / 每天固定时刻）定期触发，有清晰的「单轮开始 → 业务执行 → 结束与结果统计」语义。</li>
+          <li>具备<strong>管理员运维价值</strong>：管理员需要关心其启停开关、周期/时刻、上次执行结果摘要、下次预计执行时间，或需要按需「立即执行一次」。</li>
+        </ul>
+
+        <h3>1. 有必要纳入（4 个周期性业务定时任务 · 全部采用标准 5 位 Cron） <span class="badge badge-info">v1.2 更新</span></h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">任务标识 <code>taskKey</code></th>
+                <th scope="col">任务名称</th>
+                <th scope="col">所属模块</th>
+                <th scope="col">默认标准 Cron 与状态</th>
+                <th scope="col">纳入理由</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>rss.scan</code></td>
+                <td>RSS 订阅扫描与匹配</td>
+                <td>RSS 下载</td>
+                <td><code>*/15 * * * *</code>（每 15 分钟）</td>
+                <td>核心周期业务：管理员需要按 Cron 灵活调节扫描频率、手动立即扫一轮、查看每轮扫描/匹配/过滤/失败统计。</td>
+              </tr>
+              <tr>
+                <td><code>rss.retention</code></td>
+                <td>完结剧集到期自动清理</td>
+                <td>RSS 下载</td>
+                <td><code>0 3 * * *</code>（每天 03:00，默认关）</td>
+                <td>高影响定时删除作业：支持按日/按周等 Cron 计划执行，管理员强关注开关、下次时间、清理结果与异常，也需支持手动立即触发。</td>
+              </tr>
+              <tr>
+                <td><code>media.recognition</code></td>
+                <td>媒体识别后台定时检查</td>
+                <td>媒体识别</td>
+                <td><code>0 * * * *</code>（每小时整点，默认关）</td>
+                <td>典型全库周期巡检：支持自由 Cron（如每小时或仅夜间巡检）、手动立即全库检查一次，并查看新登记/已识别/待重试结果。</td>
+              </tr>
+              <tr>
+                <td><code>rss.sync_fallback</code></td>
+                <td>qBittorrent 下载状态补偿</td>
+                <td>RSS 下载</td>
+                <td><code>*/5 * * * *</code>（每 5 分钟，默认关）</td>
+                <td>已由秒级优化为分钟级兜底巡检：平时可关闭，在回调偶发丢失时按分钟级 Cron 开启，或手动点一次「立即执行」全量核对活跃下载状态。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2. 无必要纳入（6 个内部队列 / 状态机 Worker，保持各模块内部自管理）</h3>
+        <p>以下 6 处循环本质上是<strong>异步事件消费者或基础设施守护协程</strong>（用 Redis + 定时轮询替代 MQ 长连接），不具备独立业务调度语义，也不应暴露给用户启停、改周期或记录执行日志，<strong>不纳入</strong>定时任务模块：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">内部循环</th>
+                <th scope="col">所在服务</th>
+                <th scope="col">轮询频率</th>
+                <th scope="col">不纳入原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>RSS 下载队列执行器</td>
+                <td><code>RssDownloadQueueService</code></td>
+                <td>2 秒</td>
+                <td>Redis 异步任务队列消费者，由入库事件驱动，纯下载流水线执行引擎。</td>
+              </tr>
+              <tr>
+                <td>qBittorrent 回调事件箱消费</td>
+                <td><code>RssDownloadSyncService</code></td>
+                <td>2 秒</td>
+                <td>Webhook 回调缓冲收件箱的异步消费者，用于解耦回调接收与队列锁，纯技术实现细节。</td>
+              </tr>
+              <tr>
+                <td>RSS Redis 队列对账补投</td>
+                <td><code>RssQueueDeliveryService</code></td>
+                <td>60 秒</td>
+                <td>MariaDB 与 Redis 的一致性自愈守护协程，属于底层故障恢复机制，非业务任务。</td>
+              </tr>
+              <tr>
+                <td>整季替换核对与旧分集清理</td>
+                <td><code>RssDownloadReplacementService</code></td>
+                <td>60 秒</td>
+                <td>整季下载完成回调已直接触发处理，60 秒轮询仅为等待做种状态稳定与失败重试的内部状态机延续。</td>
+              </tr>
+              <tr>
+                <td>媒体识别完成通知与手动确认队列</td>
+                <td><code>MediaRecognitionCompletionService</code></td>
+                <td>2 秒</td>
+                <td>由下载完成事件及管理员点击「手动识别」触发的异步队列消费者，属于事件驱动流水线。</td>
+              </tr>
+              <tr>
+                <td>工作流异常消息汇总投递</td>
+                <td><code>WorkflowNotificationService</code></td>
+                <td>15 秒</td>
+                <td>告警通知的防刷屏聚合缓冲队列，属于消息推送通道内部实现，不应单独作为定时任务管理。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">此外，前端页面中的 3 处自动刷新轮询（RSS「下载中」5s、媒体识别任务状态 2.5s/8s、刚提交记录 2.5s）属于纯界面状态刷新，同样不纳入本模块。</p>
+      </section>
+
+      <section id="rules">
+        <h2>业务规则与架构设计</h2>
+        <div class="arch-flow" aria-label="调度模块架构示意">
+          <div class="arch-box">
+            <strong>1. 统一注册中心</strong>
+            <p>各业务 Service 启动时向 <code>ScheduledTaskService</code> 注册元信息、配置适配器、锁键与执行回调。</p>
+          </div>
+          <div class="arch-box">
+            <strong>2. 标准 Cron 排程引擎</strong>
+            <p>统一解析标准 5 位 Cron（<code>分 时 日 月 周</code>，本地时区），精准计算 <code>nextRunAt</code>，变更配置即时 <code>reschedule</code>，优雅停机清理定时器。</p>
+          </div>
+          <div class="arch-box">
+            <strong>3. 并发锁与执行记录</strong>
+            <p>复用各业务既有 MariaDB 咨询锁防重入；每次运行自动写入 <code>scheduled_task_runs</code>，记录耗时、结果摘要与脱敏异常，并自动裁剪旧记录。</p>
+          </div>
+        </div>
+
+        <h3>核心规则 <span class="badge badge-info">v1.2 更新</span></h3>
+        <ol>
+          <li><strong>角色与权限</strong>：本模块为管理员专属功能，所有接口均受现有单管理员会话鉴权保护（未登录返回 <code>1401</code> 跳转登录），所有写接口（<code>PUT</code>/<code>POST</code>）校验 <code>X-Media-Workflow-Request: 1</code> 与 JSON Content-Type。</li>
+          <li><strong>标准 5 位 Cron 规范</strong>：
+            <ul>
+              <li>格式为 5 个空白分隔字段：<code>&lt;分 0-59&gt; &lt;时 0-23&gt; &lt;日 1-31&gt; &lt;月 1-12&gt; &lt;周 0-7&gt;</code>（<code>0</code> 与 <code>7</code> 均表示周日），按服务器本地时区计算触发时刻。</li>
+              <li>支持标准语法：通配符 <code>*</code>、单值 <code>n</code>、范围 <code>a-b</code>、步进 <code>*/s</code> 与 <code>a-b/s</code>、列表 <code>a,b,c</code>；当日字段和周字段同时非 <code>*</code> 时遵循标准 Cron <strong>OR</strong> 语义。</li>
+              <li>拒绝非 5 段表达式、越界值、步进 <code>&lt;= 0</code> 或未来 4 年内永不匹配的无效日期（如 <code>0 0 31 2 *</code>），返回 <code>1400</code> 及具体字段错误提示。</li>
+              <li>单次定时器严格对齐到下一匹配分钟的 <code>:00</code> 秒触发；为规避 Node.js <code>setTimeout</code> 32 位毫秒上限（约 24.8 天），长间隔触发采用分段休眠精确唤醒。</li>
+            </ul>
+          </li>
+          <li><strong>统一配置存储与历史配置平滑接管</strong>：
+            <ul>
+              <li>全部业务定时任务的调度配置统一持久化于 <code>system_configs</code> 的 <code>scheduled.tasks</code> 键中（结构：<code>{ [taskKey]: { enabled: boolean, cron: string } }</code>），作为<strong>唯一调度配置源</strong>。</li>
+              <li>首次读取某任务且 <code>scheduled.tasks</code> 中尚无记录时，自动从既有业务配置平滑推导初始值：
+                <ul>
+                  <li><code>rss.scan</code>：沿用 <code>rss.download.enabled</code> 与 <code>scanIntervalMinutes</code>（整除 60 转为 <code>*/N * * * *</code>，等于 60 转为 <code>0 * * * *</code>，大于 60 的整小时转为 <code>0 */H * * *</code>，其余默认 <code>*/15 * * * *</code>）。</li>
+                  <li><code>rss.retention</code>：沿用 <code>rss.download.retentionCleanupEnabled</code> 与 <code>retentionCheckTime</code>（如 <code>03:00</code> → <code>0 3 * * *</code>）。</li>
+                  <li><code>media.recognition</code>：沿用 <code>media.recognition.scheduledCheckEnabled</code> 与 <code>scheduledCheckIntervalMinutes</code>（如 60 → <code>0 * * * *</code>）。</li>
+                  <li><code>rss.sync_fallback</code>：沿用 <code>rss.download.syncFallbackEnabled</code>，默认 <code>*/5 * * * *</code>（分钟级）。</li>
+                </ul>
+              </li>
+              <li>各业务模块保留自身<strong>非调度业务参数</strong>（如 RSS 屏蔽词、下载分类、完结保留天数、媒体识别刷新等待秒数）。</li>
+            </ul>
+          </li>
+          <li><strong>立即执行一次（手动触发）</strong>：
+            <ul>
+              <li>任意业务定时任务均支持点击「立即执行」，异步启动并立即返回 <code>runId</code>，页面状态切换为「运行中」。</li>
+              <li>手动触发<strong>允许在任务定时开关关闭时执行</strong>（便于按需临时跑一次），触发来源记为 <code>manual</code>；执行完成不打乱原有 Cron 排程计划。</li>
+              <li>若目标任务正在运行（无论定时或手动触发），重复点击返回业务码 <code>1409</code>（冲突），不排队堆积。</li>
+            </ul>
+          </li>
+          <li><strong>执行结果分类</strong>：
+            <ul>
+              <li><code>running</code>：任务已开始执行，尚未结束（若进程异常崩溃重启，启动时自动将遗留的 <code>running</code> 记录收敛为 <code>failed</code>，说明「服务重启导致任务中断」）。</li>
+              <li><code>succeeded</code>：执行完成，记录结构化简要摘要（如「扫描 12 篇，匹配 2 条，失败 0 条」「检查 2 个媒体库，新登记 1，已识别 1」）。</li>
+              <li><code>skipped</code>：前置条件未满足或锁被其他操作占用而安全跳过（如「RSS 自动下载总开关未开启」「下载队列锁被占用，本轮跳过」），不计为故障。</li>
+              <li><code>failed</code>：运行过程中抛出未捕获异常或关键依赖不可用，记录脱敏错误摘要（严禁包含 URL 凭据、API Key 或密码）。</li>
+            </ul>
+          </li>
+          <li><strong>历史记录自动清理</strong>：避免日志表无限增长，保留最近 <strong>7 天</strong> 且每个任务最多保留 <strong>200 条</strong>最新记录，超出部分在写入后自动裁剪。</li>
+          <li><strong>重启行为</strong>：后端重启时，所有已启用的定时任务按配置重新计算 <code>nextRunAt</code> 并排程，<strong>不在启动瞬间集中触发业务扫描或清理</strong>（避免容器重启风暴）。</li>
+        </ol>
+      </section>
+
+      <section id="model">
+        <h2>数据模型 <span class="badge badge-info">v1.2 更新</span></h2>
+        <p>本次仅新增一张持久化执行历史表（显式 TypeORM 迁移文件 <code>&lt;13位时间戳&gt;_create_scheduled_task_runs.ts</code>，保持 <code>synchronize: false</code>）；定时任务的启用开关与标准 Cron 表达式统一保存在 <code>system_configs.name = 'scheduled.tasks'</code> 中，首次访问自动兼容接管历史配置。</p>
+
+        <h3>定时任务执行记录表 <code>scheduled_task_runs</code></h3>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead>
+              <tr>
+                <th scope="col">字段</th>
+                <th scope="col">类型与约束</th>
+                <th scope="col">用途与样例</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">主键<code>id</code></th>
+                <td><code>CHAR(36) PRIMARY KEY</code></td>
+                <td>单次运行记录 UUID，用于手动触发返回与日志定位。</td>
+              </tr>
+              <tr>
+                <th scope="row">任务标识<code>task_key</code></th>
+                <td><code>VARCHAR(64) NOT NULL</code></td>
+                <td>固定业务任务键，如 <code>rss.scan</code>、<code>rss.retention</code>、<code>media.recognition</code>、<code>rss.sync_fallback</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">触发来源<code>trigger_source</code></th>
+                <td><code>VARCHAR(16) NOT NULL</code></td>
+                <td><code>scheduled</code>（定时触发）或 <code>manual</code>（手动立即执行）。</td>
+              </tr>
+              <tr>
+                <th scope="row">运行状态<code>status</code></th>
+                <td><code>VARCHAR(16) NOT NULL</code></td>
+                <td><code>running</code>、<code>succeeded</code>、<code>skipped</code> 或 <code>failed</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">开始时间<code>started_at</code></th>
+                <td><code>DATETIME(3) NOT NULL</code></td>
+                <td>本次任务实际开始执行的时间，与 <code>task_key</code> 建联合索引 <code>idx_scheduled_task_runs_task_started (task_key, started_at)</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">结束时间<code>finished_at</code></th>
+                <td><code>DATETIME(3) NULL</code></td>
+                <td>执行结束时间；运行中时为 <code>NULL</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">耗时（毫秒）<code>duration_ms</code></th>
+                <td><code>INT UNSIGNED NULL</code></td>
+                <td>执行总耗时，便于识别慢任务；运行中时为 <code>NULL</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">结果摘要<code>summary</code></th>
+                <td><code>VARCHAR(255) NULL</code></td>
+                <td>可读的简短结果统计或跳过原因，例如「检查 2 个媒体库，新登记 3，已识别 2，跳过 0」。</td>
+              </tr>
+              <tr>
+                <th scope="row">错误信息<code>error_message</code></th>
+                <td><code>VARCHAR(500) NULL</code></td>
+                <td>失败时的脱敏异常说明，过滤地址、密钥与控制字符。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note"><strong>索引设计</strong>：联合索引 <code>(task_key, started_at)</code> 支撑按任务倒序分页查询和按任务上限裁剪；索引 <code>(started_at)</code> 支撑按 7 天保留窗口清理及统计近 24 小时失败数。</p>
+      </section>
+
+      <section id="api">
+        <h2>接口约定</h2>
+        <p>所有接口挂载在同源 <code>/api/scheduled-tasks</code> 下，响应统一使用 HTTP <code>200</code> + <code>{ code, message, data? }</code>。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">方法与路径</th>
+                <th scope="col">权限与校验</th>
+                <th scope="col">请求参数</th>
+                <th scope="col">返回内容与错误码</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>GET /api/scheduled-tasks</code></th>
+                <td>管理员会话</td>
+                <td>无</td>
+                <td>返回 <code>{ summary: { total, enabled, running, failedLast24h }, tasks: ScheduledTaskItem[] }</code>。每条任务含 <code>taskKey</code>、<code>name</code>、<code>moduleName</code>、<code>modulePath</code>、<code>description</code>、<code>enabled</code>、<code>cron</code>、<code>defaultCron</code>、<code>running</code>、<code>nextRunAt</code> 与 <code>lastRun</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>PUT /api/scheduled-tasks/:taskKey</code></th>
+                <td>管理员会话 + <code>X-Media-Workflow-Request: 1</code> + JSON</td>
+                <td><code>{ enabled: boolean, cron: string }</code></td>
+                <td>校验任务存在性及标准 5 位 Cron 合法性，写入 <code>scheduled.tasks</code>（并按需同步关联开关）后立即 <code>reschedule</code>，返回更新后的 <code>ScheduledTaskItem</code>。任务不存在返回 <code>1404</code>，Cron 非法返回 <code>1400</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/scheduled-tasks/cron/preview</code></th>
+                <td>管理员会话 + <code>X-Media-Workflow-Request: 1</code> + JSON</td>
+                <td><code>{ cron: string, count?: number }</code>（<code>count</code> 默认 5，上限 10）</td>
+                <td>实时校验标准 5 位 Cron 表达式，返回 <code>{ valid: true, nextRuns: string[] }</code>；表达式非法返回业务码 <code>1400</code> 及精确错误说明。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/scheduled-tasks/:taskKey/run</code></th>
+                <td>管理员会话 + <code>X-Media-Workflow-Request: 1</code> + JSON</td>
+                <td>空 JSON 对象 <code>{}</code></td>
+                <td>异步触发一次执行，立即返回 <code>{ runId, taskKey, status: 'running', startedAt }</code>。若该任务已在运行返回 <code>1409</code>；任务不存在返回 <code>1404</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/scheduled-tasks/:taskKey/runs</code></th>
+                <td>管理员会话</td>
+                <td>Query：<code>offset</code>（默认 0）、<code>limit</code>（默认 20，最大 100）、<code>status</code>（可选 <code>succeeded|skipped|failed|running</code>）</td>
+                <td>返回 <code>{ items: ScheduledTaskRunItem[], total: number }</code>，按 <code>startedAt DESC</code> 排序。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计 <span class="badge badge-info">v1.1 修订</span></h2>
+        <p>在主菜单「系统管理」分组下新增「定时任务」（路由 <code>/admin/scheduled-tasks</code>，图标 <code>ScheduleOutlined</code>），置于「系统配置」上方。页面采用清爽的单视图卡片布局，聚焦展示全部已注册的业务定时任务，无多余底层监控 Tab。存在运行中任务时页面自动 3 秒轮询刷新状态，空闲时支持手动刷新或关闭自动刷新。</p>
+
+        <h3>桌面端主视图</h3>
+        <figure class="mock">
+          <div class="mock-top"><strong>Z Media Workflow</strong></div>
+          <div class="mock-workspace">
+            <div class="mock-menu">
+              <div class="mock-menu-group">概览</div>
+              <span class="item">首页</span>
+              <div class="mock-menu-group">媒体与订阅</div>
+              <span class="item">RSS 管理</span>
+              <span class="item">RSS 下载</span>
+              <span class="item">媒体识别</span>
+              <span class="item">Jellyfin 订阅</span>
+              <div class="mock-menu-group">系统管理</div>
+              <span class="item mock-active">定时任务</span>
+              <span class="item">系统配置</span>
+            </div>
+            <div class="mock-body">
+              <div class="mock-row">
+                <div class="mock-actions">
+                  <strong>定时任务</strong>
+                  <span class="badge badge-success">已启用 3 / 4</span>
+                  <span class="badge badge-info">运行中 1</span>
+                  <span class="badge">近 24h 异常 0</span>
+                </div>
+                <div class="mock-actions">
+                  <span class="muted">自动刷新</span>
+                  <span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span>
+                  <span class="control">刷新</span>
+                </div>
+              </div>
+              <div class="mock-panel">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">任务</th>
+                      <th scope="col">Cron 计划</th>
+                      <th scope="col">启用</th>
+                      <th scope="col">最近执行</th>
+                      <th scope="col">下次预计执行</th>
+                      <th scope="col">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>RSS 订阅扫描与匹配</strong><div class="muted">RSS 下载 · 定时拉取并匹配未读订阅</div></td>
+                      <td><code>*/15 * * * *</code><div class="muted">每 15 分钟</div></td>
+                      <td><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></td>
+                      <td><span class="badge badge-success">成功</span> 10:45 · 1.8s<div class="muted">扫描 8 篇，匹配 1 条</div></td>
+                      <td>11:00:00</td>
+                      <td><span class="control link">立即执行</span><span class="control link">配置</span><span class="control link">记录</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>完结剧集到期自动清理</strong><div class="muted">RSS 下载 · 满保留天数联动清理</div></td>
+                      <td><code>0 3 * * *</code><div class="muted">每天 03:00</div></td>
+                      <td><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></td>
+                      <td><span class="badge badge-success">成功</span> 03:00 · 0.6s<div class="muted">无到期剧集</div></td>
+                      <td>明日 03:00:00</td>
+                      <td><span class="control link">立即执行</span><span class="control link">配置</span><span class="control link">记录</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>媒体识别后台定时检查</strong><div class="muted">媒体识别 · 逐库巡检电影与剧集库</div></td>
+                      <td><code>0 * * * *</code><div class="muted">每小时整点</div></td>
+                      <td><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></td>
+                      <td><span class="badge badge-info">运行中</span> 11:00 开始<div class="muted">定时触发</div></td>
+                      <td>12:00:00</td>
+                      <td><span class="control link muted">运行中</span><span class="control link">配置</span><span class="control link">记录</span></td>
+                    </tr>
+                    <tr>
+                      <td><strong>qBittorrent 下载状态补偿</strong><div class="muted">RSS 下载 · 回调遗漏分钟级核对</div></td>
+                      <td><code>*/5 * * * *</code><div class="muted">每 5 分钟</div></td>
+                      <td><span class="switch-off" aria-hidden="true"><span class="switch-dot"></span></span></td>
+                      <td><span class="badge">暂无记录</span></td>
+                      <td>-</td>
+                      <td><span class="control link">立即执行</span><span class="control link">配置</span><span class="control link">记录</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+          <figcaption>桌面端聚焦展示全部业务定时任务，支持行内开关一键启停、立即执行、修改调度周期及打开执行记录抽屉；任务所属模块支持一键跳转对应业务页。</figcaption>
+        </figure>
+
+        <h3>配置弹窗（标准 Cron + 快捷预设 + 未来时间预览）、执行记录抽屉与手机端视图 <span class="badge badge-info">v1.2 更新</span></h3>
+        <div class="mock-grid">
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>配置定时任务 · 媒体识别后台定时检查</strong><span class="muted">配置弹窗</span></div>
+            <div class="mock-body">
+              <div class="mock-panel" style="margin-top:0">
+                <div class="field-row">
+                  <div><strong>启用定时调度</strong><div class="muted">关闭后仅停止自动触发，仍可手动「立即执行」。</div></div>
+                  <span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span>
+                </div>
+                <div class="field-row" style="display:block">
+                  <strong>Cron 表达式（分 时 日 月 周）</strong>
+                  <div class="mock-actions" style="margin-top:.35rem">
+                    <span class="control" style="flex:1;font-family:monospace">0 * * * *</span>
+                    <span class="control">恢复默认</span>
+                  </div>
+                  <div class="mock-actions" style="margin-top:.4rem">
+                    <span class="badge">每 5 分钟</span>
+                    <span class="badge">每 15 分钟</span>
+                    <span class="badge">每 30 分钟</span>
+                    <span class="badge badge-info">每小时整点</span>
+                    <span class="badge">每天 03:00</span>
+                    <span class="badge">每周日 03:00</span>
+                  </div>
+                </div>
+                <div class="field-row" style="display:block">
+                  <div class="muted">未来 5 次预计执行（本地时间）：</div>
+                  <div class="muted" style="font-family:monospace;font-size:.78rem;margin-top:.2rem">
+                    2026-12-26 12:00 · 13:00 · 14:00 · 15:00 · 16:00
+                  </div>
+                </div>
+                <div class="mock-row" style="margin-top:.55rem;justify-content:flex-end">
+                  <span class="control">取消</span><span class="control primary">保存</span>
+                </div>
+              </div>
+            </div>
+            <figcaption>提供一键常用预设标签与自由 Cron 输入框，实时校验并预览未来 5 次执行时间，防止误配。</figcaption>
+          </figure>
+
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>✕ 执行记录 · RSS 订阅扫描与匹配</strong><span class="control">状态 · 全部 ▾</span></div>
+            <div class="mock-body">
+              <div class="mock-panel" style="margin-top:0">
+                <div class="mock-entry">
+                  <div class="mock-row"><span><span class="badge badge-success">成功</span> <span class="badge badge-violet">手动</span></span><span class="muted">12/26 11:02:10 · 1.4s</span></div>
+                  <div class="muted" style="margin-top:.25rem">扫描 5 篇，匹配 1 条，过滤 4 条</div>
+                </div>
+                <div class="mock-entry">
+                  <div class="mock-row"><span><span class="badge badge-warn">跳过</span> <span class="badge">定时</span></span><span class="muted">12/26 10:45:00 · 0.02s</span></div>
+                  <div class="muted" style="margin-top:.25rem">RSS 自动下载总开关未开启，已跳过</div>
+                </div>
+                <div class="mock-entry">
+                  <div class="mock-row"><span><span class="badge badge-danger">失败</span> <span class="badge">定时</span></span><span class="muted">12/26 10:30:00 · 5.1s</span></div>
+                  <div class="muted" style="margin-top:.25rem">FreshRSS 请求超时，将在下一轮重试</div>
+                </div>
+              </div>
+            </div>
+            <figcaption>右侧抽屉分页展示最近 7 天（最多 200 条）执行记录，区分定时/手动触发来源及成功/跳过/失败状态。</figcaption>
+          </figure>
+        </div>
+
+        <figure class="mock phone">
+          <div class="mock-top mock-row"><strong>定时任务</strong><span class="control">刷新</span></div>
+          <div class="mock-body">
+            <div class="kpi-strip" style="margin-bottom:.5rem">
+              <span class="badge badge-success">已启用 3 / 4</span>
+              <span class="badge badge-info">运行中 1</span>
+            </div>
+            <div class="mock-panel" style="margin-top:0">
+              <div class="mock-entry">
+                <div class="mock-row"><strong>RSS 订阅扫描与匹配</strong><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></div>
+                <div class="muted">每 15 分钟 · 下次 11:00</div>
+                <div class="mock-row" style="margin-top:.3rem"><span class="badge badge-success">成功 · 1.8s</span><span><span class="control link">执行</span><span class="control link">配置</span><span class="control link">记录</span></span></div>
+              </div>
+              <div class="mock-entry">
+                <div class="mock-row"><strong>媒体识别后台定时检查</strong><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></div>
+                <div class="muted">每 60 分钟 · 运行中</div>
+                <div class="mock-row" style="margin-top:.3rem"><span class="badge badge-info">运行中</span><span><span class="control link">配置</span><span class="control link">记录</span></span></div>
+              </div>
+            </div>
+          </div>
+          <figcaption>手机端自动折叠为单列卡片，完整保留开关、立即执行、配置与历史记录功能。</figcaption>
+        </figure>
+      </section>
+
+      <section id="exceptions">
+        <h2>异常场景与边界处理</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">异常场景</th>
+                <th scope="col">处理策略</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">同一任务定时与手动触发重叠</th>
+                <td>进程内 <code>runningTasks</code> 集合与数据库咨询锁双重互斥。手动触发遇运行中直接返回 <code>1409</code>；定时到点遇手动执行中则本次跳过或记为 <code>skipped</code>，并正常排定下一轮。</td>
+              </tr>
+              <tr>
+                <th scope="row">任务运行中途服务重启</th>
+                <td>进程重启初始化时，将 <code>scheduled_task_runs</code> 中所有残留的 <code>status = 'running'</code> 记录批量标记为 <code>failed</code>（原因：「服务重启导致任务中断」），避免前端永久显示运行中。</td>
+              </tr>
+              <tr>
+                <th scope="row">运行中修改开关或间隔</th>
+                <td>若改为关闭：取消未触发定时器，正在运行的本轮自然收尾（支持中断检查的任务如媒体识别/到期清理在单条间隙感知关闭后提前结束）；若改间隔：本轮结束后按新间隔重新排程。</td>
+              </tr>
+              <tr>
+                <th scope="row">数据库/Redis 短暂不可用</th>
+                <td>读取配置失败时 60 秒后自动重试排程，不阻塞 NestJS 启动；写入执行历史失败时仅记录警告日志，不影响核心业务任务执行。</td>
+              </tr>
+              <tr>
+                <th scope="row">异常信息脱敏</th>
+                <td><code>error_message</code> 与 <code>summary</code> 持久化前统一剥离 URL、Token、API Key 及控制字符并截断至字段长度上限。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="decisions">
+        <h2>已确认决策 <span class="badge badge-success">v1.3 定稿</span></h2>
+        <div class="note">以下边界与规则已由用户明确确认，作为开发与验收基准：</div>
+        <ol>
+          <li><strong>调度配置统一收口至「定时任务」</strong>：将「RSS 扫描间隔」「到期清理开关与时刻」「状态同步补偿开关」「媒体识别定时检查开关与间隔」统一收口到「系统管理 → 定时任务」编辑（标准 5 位 Cron）；原「RSS 下载 → 配置」和「媒体识别 → 设置」保留非调度业务参数，并在原位置展示只读的当前 Cron 状态与「前往定时任务管理」快捷跳转。</li>
+          <li><strong><code>rss.scan</code> 与 <code>rss.download.enabled</code> 双向同步联动</strong>：保持「RSS 自动下载总开关（<code>rss.download.enabled</code>）」与 <code>rss.scan</code> 定时启用开关同步联动（关闭或开启任一处均同步更新），确保扫描、下载队列与整季替换行为一致。</li>
+          <li><strong>执行历史保留策略</strong>：执行记录保留最近 <strong>7 天</strong>，且每个任务最多保留 <strong>200 条</strong>，超出部分自动裁剪。</li>
+          <li><strong>分钟级标准 Cron 统一调度</strong>：4 个业务定时任务（含优化为分钟级的 <code>rss.sync_fallback</code>，默认 <code>*/5 * * * *</code>）统一采用标准 5 位 Cron；其余 6 个内部队列 / 状态机 Worker 保持各模块自管理、零侵入。</li>
+        </ol>
+      </section>
+
+      <section id="steps">
+        <h2>开发步骤拆分 <span class="badge badge-info">v1.2 更新</span></h2>
+        <p class="note">待上述 2 项边界确认后，按以下 4 个独立可验证步骤依次交付，每步完成后确认再进入下一步：</p>
+        <ol>
+          <li><strong>步骤 1：标准 Cron 引擎、数据库迁移与统一调度核心</strong>
+            <ul>
+              <li>交付：实现零外部依赖的标准 5 位 Cron 解析与 <code>nextCronDate</code>/<code>previewCronDates</code> 工具（含全边界单测）；新增 <code>ScheduledTaskRun</code> 实体与 TypeORM 显式迁移文件；实现 <code>ScheduledTaskService</code>（注册表、Cron 分段精确排程、<code>reschedule</code>、<code>triggerNow</code>、重启收敛残留 <code>running</code>、7 天/200 条自动裁剪）。</li>
+              <li>验收：在隔离库验证迁移升级与回退；Cron 解析器与核心调度器单测及后端构建全部通过。</li>
+            </ul>
+          </li>
+          <li><strong>步骤 2：接入 4 个业务定时任务及后端 API</strong>
+            <ul>
+              <li>交付：改造 <code>RssDownloadScanService</code>、<code>RssMediaRetentionService</code>、<code>MediaRecognitionScheduleService</code> 与 <code>RssDownloadSyncService.compensate</code>（升级为分钟级默认 <code>*/5 * * * *</code>）接入统一调度中心并返回结构化执行摘要，兼容首次从旧配置平滑推导初始 Cron；其余 6 个内部队列 Worker 零侵入保持不变；实现 <code>ScheduledTasksController</code>（含 <code>cron/preview</code> 共 5 个接口）与单测。</li>
+              <li>验收：后端构建与全量单测全部通过。</li>
+            </ul>
+          </li>
+          <li><strong>步骤 3：前端菜单与「定时任务」管理页面</strong>
+            <ul>
+              <li>交付：在 <code>workspace-shell.tsx</code>「系统管理」下新增「定时任务」菜单项；实现 <code>/admin/scheduled-tasks</code>（概览指标、任务表与手机卡片、行内开关、立即执行、含快捷预设与未来 5 次实时预览的 Cron 配置弹窗、执行记录抽屉及运行中自动刷新）。</li>
+              <li>验收：前后端构建、<code>eslint</code> 与冒烟测试通过。</li>
+            </ul>
+          </li>
+          <li><strong>步骤 4：原业务页面收口联动与全量验收</strong>
+            <ul>
+              <li>交付：按确认的方案完成「RSS 下载」「媒体识别」页面与「定时任务」的联动改造；外部浏览器逐项验收并同步回写本文档版本号与实现状态。</li>
+              <li>验收：按下表验收标准逐项核对通过。</li>
+            </ul>
+          </li>
+        </ol>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">验收场景</th>
+                <th scope="col">预期结果</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">菜单入口与权限</th>
+                <td>管理员登录后的左侧主菜单「系统管理」下显示「定时任务」，可正常进入 <code>/admin/scheduled-tasks</code>；未登录访问接口返回 <code>1401</code> 跳转登录；写请求缺失 <code>X-Media-Workflow-Request: 1</code> 被拒绝。</td>
+              </tr>
+              <tr>
+                <th scope="row">业务任务全景展示</th>
+                <td>完整展示全部纳入的业务定时任务的当前启用状态、调度周期、最近执行结果与摘要、下次预计执行时间；不混入底层内部队列 Worker。</td>
+              </tr>
+              <tr>
+                <th scope="row">启停与标准 Cron 配置</th>
+                <td>行内开关或「配置」弹窗修改开关与标准 5 位 Cron（支持快捷预设与自由编辑，实时预览未来 5 次触发时间）后即时落库、立即重排并更新下次预计执行时间；非法 Cron 或永不触发日期返回 <code>1400</code> 并保留表单输入；历史旧配置首次平滑转换为等价 Cron。</td>
+              </tr>
+              <tr>
+                <th scope="row">手动立即执行与并发互斥</th>
+                <td>点击「立即执行」异步启动任务，页面显示「运行中」并自动刷新直到结束；运行中重复触发返回 <code>1409</code> 提示；任务开关关闭时手动点击仍可按预期触发（或按规则记录 <code>skipped</code> 原因）。</td>
+              </tr>
+              <tr>
+                <th scope="row">执行历史与自动清理</th>
+                <td>点击「记录」打开右侧抽屉，分页展示最近执行历史，支持按成功/跳过/失败筛选，清晰区分定时与手动来源、耗时、摘要和脱敏错误信息；超过 7 天或单任务超过 200 条的旧记录自动清理。</td>
+              </tr>
+              <tr>
+                <th scope="row">服务重启与迁移</th>
+                <td>数据库迁移在隔离库可正常升级与回退；服务重启时残留 <code>running</code> 记录自动收敛为中断失败，已启用任务按配置排程而不立即集中触发全量执行。</td>
+              </tr>
+              <tr>
+                <th scope="row">响应式体验</th>
+                <td>桌面端表格与手机端单列卡片布局清晰无溢出，开关、立即执行、配置弹窗和执行记录抽屉在窄屏均可顺畅操作。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

@@ -1,7 +1,8 @@
 'use client';
 
 import { ClockCircleOutlined, DeleteOutlined, HistoryOutlined, PictureOutlined, ReloadOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
-import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Switch, Tag } from 'antd';
+import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Tag } from 'antd';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { failureText, fetchRecognitionPoster, recognitionRequest, recognitionTime } from './media-recognition-api';
@@ -87,21 +88,20 @@ export default function MediaRecognitionPage() {
       <div className={styles.titleGroup}>
         <h1>媒体识别</h1>
         {recognitionSettings && (
-          <button
-            type="button"
-            className={styles.scheduleBadgeButton}
-            aria-label="打开媒体识别设置"
-            onClick={() => setSettings(true)}
+          <Link
+            href="/admin/scheduled-tasks"
+            className={styles.scheduleBadgeLink}
+            aria-label="前往定时任务管理"
           >
             <Tag
               icon={<ClockCircleOutlined />}
               color={recognitionSettings.scheduledCheckEnabled ? 'green' : undefined}
             >
               {recognitionSettings.scheduledCheckEnabled
-                ? `定时检查已开启 · 每 ${recognitionSettings.scheduledCheckIntervalMinutes} 分钟`
+                ? `定时检查已开启 · ${recognitionSettings.scheduledCheckCron ?? `每 ${recognitionSettings.scheduledCheckIntervalMinutes} 分钟`}`
                 : '定时检查已关闭'}
             </Tag>
-          </button>
+          </Link>
         )}
       </div>
       <Space wrap>
@@ -544,11 +544,10 @@ function RecordsTable({ items, onOpen, onIdentify }: {
   </table>;
 }
 
-/** 编辑媒体识别设置：刷新等待秒数与后台定时检查开关及间隔。 */
+/** 编辑媒体识别业务参数（刷新等待秒数），定时检查调度统一收口至「定时任务」管理。 */
 function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (settings: RecognitionSettings) => void }) {
-  const [form] = Form.useForm<RecognitionSettings>();
-  const scheduledEnabled = Form.useWatch('scheduledCheckEnabled', form);
-  const [ready, setReady] = useState(false);
+  const [form] = Form.useForm<{ refreshWaitSeconds: number }>();
+  const [loaded, setLoaded] = useState<RecognitionSettings>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -556,22 +555,33 @@ function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (s
     const controller = new AbortController();
     recognitionRequest<RecognitionSettings>('settings', { signal: controller.signal }).then(result => {
       if (!result || controller.signal.aborted) return;
-      form.setFieldsValue(result);
-      setReady(true);
+      form.setFieldsValue({ refreshWaitSeconds: result.refreshWaitSeconds });
+      setLoaded(result);
     }).catch(error => { if (!controller.signal.aborted) setError(failureText(error)); });
     return () => controller.abort();
   }, [form]);
 
   /** 保存设置，校验失败时在当前对话框保留输入。 */
-  async function save(settings: RecognitionSettings) {
+  async function save(values: { refreshWaitSeconds: number }) {
     setSaving(true);
     setError('');
     try {
-      const saved = await recognitionRequest<RecognitionSettings>('settings', { method: 'PUT', body: settings });
-      if (saved) onSaved(saved);
+      const saved = await recognitionRequest<RecognitionSettings>('settings', {
+        method: 'PUT',
+        body: { refreshWaitSeconds: values.refreshWaitSeconds },
+      });
+      if (saved) {
+        onSaved({
+          ...saved,
+          scheduledCheckEnabled: loaded?.scheduledCheckEnabled ?? saved.scheduledCheckEnabled,
+          scheduledCheckCron: loaded?.scheduledCheckCron ?? saved.scheduledCheckCron,
+        });
+      }
     } catch (error) { setError(failureText(error)); }
     finally { setSaving(false); }
   }
+
+  const ready = Boolean(loaded);
 
   return <Modal open title="媒体识别设置" okText="保存" cancelText="取消" confirmLoading={saving}
     okButtonProps={{ disabled: !ready }} onOk={() => form.submit()} onCancel={onClose}>
@@ -582,22 +592,20 @@ function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (s
         rules={[{ type: 'integer', min: 0, max: 3600, required: true, message: '请输入 0 至 3600 秒的整数' }]}>
         <InputNumber min={0} max={3600} precision={0} />
       </Form.Item>
-      <Form.Item
-        name="scheduledCheckEnabled"
-        label="开启定时检查"
-        valuePropName="checked"
-        extra="开启后按固定间隔逐库巡检全部电影库和剧集库，待重试条目遵守 24 小时冷却。"
-      >
-        <Switch checkedChildren="开启" unCheckedChildren="关闭" />
-      </Form.Item>
-      <Form.Item
-        name="scheduledCheckIntervalMinutes"
-        label="定时检查间隔（分钟）"
-        extra="范围 5 至 1440 分钟，默认 60 分钟；保存后立即重新排程。"
-        rules={[{ type: 'integer', min: 5, max: 1440, required: true, message: '请输入 5 至 1440 分钟的整数' }]}
-      >
-        <InputNumber min={5} max={1440} precision={0} disabled={!scheduledEnabled || !ready || saving} />
-      </Form.Item>
+      {loaded && (
+        <div className={styles.scheduleNoticeBox}>
+          <div className={styles.scheduleNoticeHeader}>
+            <strong>后台定时检查</strong>
+            <Tag color={loaded.scheduledCheckEnabled ? 'green' : undefined}>
+              {loaded.scheduledCheckEnabled
+                ? `已开启 · ${loaded.scheduledCheckCron ?? `每 ${loaded.scheduledCheckIntervalMinutes} 分钟`}`
+                : '已关闭'}
+            </Tag>
+          </div>
+          <p className={styles.scheduleNoticeDesc}>定时检查开关与 Cron 计划已统一收口至「定时任务」管理。</p>
+          <Link href="/admin/scheduled-tasks" onClick={onClose}>前往定时任务管理</Link>
+        </div>
+      )}
     </Form>
   </Modal>;
 }

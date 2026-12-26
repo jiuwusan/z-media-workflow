@@ -11,6 +11,7 @@ import { RssDownloadCallbackController } from './controller/rss-download-callbac
 import { RssNotificationProbeController } from './controller/rss-notification-probe.controller';
 import { RssMediaController } from './controller/rss-media.controller';
 import { RssController } from './controller/rss.controller';
+import { ScheduledTasksController } from './controller/scheduled-tasks.controller';
 import { SetupController } from './controller/setup.controller';
 import { SystemConfigController } from './controller/system-config.controller';
 import { databaseOptions } from './database/database-options';
@@ -45,6 +46,7 @@ import { RssMediaRecognitionService } from './service/rss-media-recognition.serv
 import { RssMediaRetentionService } from './service/rss-media-retention.service';
 import { RssDownloadScanService } from './service/rss-download-scan.service';
 import { RssService } from './service/rss.service';
+import { ScheduledTaskService } from './service/scheduled-task.service';
 import { SessionService } from './service/session.service';
 import { SetupService } from './service/setup.service';
 import { SystemConfigService } from './service/system-config.service';
@@ -59,7 +61,7 @@ import { WorkflowNotificationService } from './service/workflow-notification.ser
       manualInitialization: true,
     }),
   ],
-  controllers: [AuthController, HealthController, JellyfinSubscriptionClientController, JellyfinSubscriptionController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssMediaController, RssNotificationProbeController, RssController, SetupController, SystemConfigController],
+  controllers: [AuthController, HealthController, JellyfinSubscriptionClientController, JellyfinSubscriptionController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssMediaController, RssNotificationProbeController, RssController, ScheduledTasksController, SetupController, SystemConfigController],
   providers: [
     AuthService,
     DatabaseService,
@@ -89,6 +91,7 @@ import { WorkflowNotificationService } from './service/workflow-notification.ser
     RssMediaRetentionService,
     RssDownloadScanService,
     RssService,
+    ScheduledTaskService,
     SessionService,
     SetupService,
     SystemConfigService,

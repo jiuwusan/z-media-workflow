@@ -1,6 +1,6 @@
 'use client';
 
-import { DownloadOutlined, HomeOutlined, LogoutOutlined, MenuOutlined, PlayCircleOutlined, SettingOutlined, UserOutlined, VideoCameraOutlined, WifiOutlined } from '@ant-design/icons';
+import { DownloadOutlined, HomeOutlined, LogoutOutlined, MenuOutlined, PlayCircleOutlined, ScheduleOutlined, SettingOutlined, UserOutlined, VideoCameraOutlined, WifiOutlined } from '@ant-design/icons';
 import { Alert, Button, Drawer, Spin, Tag } from 'antd';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -33,6 +33,7 @@ const menuGroups = [
   {
     label: '系统管理',
     items: [
+      { href: '/admin/scheduled-tasks', label: '定时任务', icon: ScheduleOutlined },
       { href: '/admin/system-config', label: '系统配置', icon: SettingOutlined },
     ],
   },

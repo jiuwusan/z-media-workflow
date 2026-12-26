@@ -69,6 +69,13 @@
 .mediaActions :global(.ant-btn-link) { padding-inline: 4px; }
 .headingTags { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .headingTags :global(.ant-tag) { margin-inline-end: 0; }
+.scheduleTagLink { display: inline-flex; text-decoration: none; }
+.scheduleSummaryBox { margin: 4px 0 18px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-subtle); display: grid; gap: 8px; }
+.scheduleSummaryHead { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.scheduleSummaryTitle { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); }
+.scheduleSummaryHint { margin: 0; color: var(--muted); font-size: 12px; }
+.scheduleSummaryTags { display: flex; flex-wrap: wrap; gap: 6px; }
+.scheduleSummaryTags :global(.ant-tag) { margin-inline-end: 0; }
 .configDivider { border-top: 1px solid var(--line); margin: 4px 0 18px; padding-top: 16px; }
 .blockedWordsLabel { display: inline-flex; align-items: center; gap: 8px; }
 .blockedWordsCount { color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }

@@ -6,6 +6,7 @@ export type RecognitionSettings = {
   refreshWaitSeconds: number;
   scheduledCheckEnabled: boolean;
   scheduledCheckIntervalMinutes: number;
+  scheduledCheckCron?: string;
 };
 export type RecognitionTask = {
   id: string;

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown, OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
 import type { FindOptionsWhere, Repository } from 'typeorm';
 import type { RssDownloadSettings } from '../model/rss-download-preferences.model';
 import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
@@ -23,9 +23,12 @@ import { RedisService } from './redis.service';
 import { RssDownloadReplacementService } from './rss-download-replacement.service';
 import { RssMediaRecognitionService } from './rss-media-recognition.service';
 import { RssQueueDeliveryService } from './rss-queue-delivery.service';
+import { ScheduledTaskService } from './scheduled-task.service';
 import { SystemConfigService } from './system-config.service';
 import { rssAddUnconfirmedReason, WorkflowNotificationService } from './workflow-notification.service';
 
+export const rssSyncFallbackTaskKey = 'rss.sync_fallback';
+const defaultRssSyncFallbackCron = '*/5 * * * *';
 const manualKey = 'rss-download:manual-import';
 const eventKey = 'rss-download:callback-inbox';
 const fallbackDelay = 60_000;
@@ -35,7 +38,7 @@ type ManualCandidate = { torrentHash: string; category: string; type: RssDownloa
 type TorrentEvent = { event: 'added' | 'completed'; torrentHash: string; category?: string; receivedAt?: number };
 
 @Injectable()
-export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplicationShutdown {
+export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(RssDownloadSyncService.name);
   private timer?: NodeJS.Timeout;
   private eventTimer?: NodeJS.Timeout;
@@ -51,11 +54,37 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
     private readonly recognition: RssMediaRecognitionService,
     private readonly replacement: RssDownloadReplacementService,
     private readonly alerts?: WorkflowNotificationService,
+    @Optional() private readonly scheduler?: ScheduledTaskService,
   ) {}
 
-  /** 启动回调消费和按配置执行的定时补偿。 */
+  /** 向统一调度中心注册分钟级 qBittorrent 下载状态补偿任务。 */
+  onModuleInit(): void {
+    this.scheduler?.register({
+      taskKey: rssSyncFallbackTaskKey,
+      name: 'qBittorrent 下载状态补偿',
+      moduleName: 'RSS 下载',
+      modulePath: '/admin/rss-download',
+      description: '按分钟级 Cron 兜底核对未绑定添加请求、活跃下载进度及待导入手动种子，弥补回调偶发遗漏。',
+      defaultEnabled: false,
+      defaultCron: defaultRssSyncFallbackCron,
+      resolveLegacyConfig: async () => {
+        const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
+        if (!settings) return null;
+        return { enabled: Boolean(settings.syncFallbackEnabled), cron: defaultRssSyncFallbackCron };
+      },
+      onConfigSaved: async entry => {
+        await this.configs.update<RssDownloadSettings>(rssDownloadConfigName, current => ({
+          ...(current ?? {}),
+          syncFallbackEnabled: entry.enabled,
+        }));
+      },
+      handler: async ({ trigger }) => this.compensateWithSummary({ force: trigger === 'manual' }),
+    });
+  }
+
+  /** 启动回调事件箱消费（始终运行）；未接入统一调度中心时保留兼容补偿循环。 */
   onApplicationBootstrap(): void {
-    this.schedule();
+    if (!this.scheduler) this.schedule();
     this.scheduleEvents();
   }
 
@@ -374,17 +403,28 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
 
   /** 同一轮补查未绑定的添加请求、已启动的下载与已登记的手动候选。 */
   async compensate(): Promise<void> {
+    await this.compensateWithSummary({ force: false });
+  }
+
+  /** 执行状态补偿并返回结构化摘要；手动立即执行时可忽略定时开关。 */
+  async compensateWithSummary(options?: { force?: boolean }): Promise<{ status: 'succeeded' | 'skipped'; summary: string }> {
+    const force = Boolean(options?.force);
     const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
-    if (!settings?.syncFallbackEnabled) return;
-    const cleanup = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+    if (!force && !settings?.syncFallbackEnabled) {
+      return { status: 'skipped', summary: '下载状态补偿未开启，已跳过' };
+    }
+    const result = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
       const repository = await this.database.getRepository(RssMediaRecord);
       const qb = await this.qbittorrent.connect();
       const completed = new Set<string>();
+      let checkedRecords = 0;
+      let checkedManual = 0;
       for await (const page of rssRecordPages(repository, ['submitting', ...progressStates])) {
         if (this.stopped) break;
         const ids = [...new Set(page.filter(row => row.status !== 'submitting' && row.torrentHash).map(row => row.torrentHash))];
         const tasks = ids.length ? await qb.torrents({ hashes: ids.join('|') }) : [];
         for (const row of page) {
+          checkedRecords++;
           if (!row.torrentHash) await this.lookupByTag(repository, row, qb);
           const torrent = tasks.find(task => task.hash === row.torrentHash);
           if (torrent) {
@@ -402,6 +442,7 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
         for (const hash of values.filter((_value, index) => index % 2 === 0)) {
           const candidate = await this.lookupManual(hash);
           if (!candidate || candidate.message) continue;
+          checkedManual++;
           const [torrent] = await qb.torrents({ hashes: hash });
           if (torrent && torrent.hash === hash) {
             const id = await this.importManual(candidate, qb, torrent);
@@ -409,9 +450,17 @@ export class RssDownloadSyncService implements OnApplicationBootstrap, OnApplica
           }
         }
       } while (cursor !== '0' && !this.stopped);
-      return completed;
+      return { completed, checkedRecords, checkedManual };
     });
-    for (const id of cleanup ?? []) await this.replacement.runOnce(id);
+    if (!result) return { status: 'skipped', summary: '下载队列正在处理中，本轮已跳过' };
+    for (const id of result.completed) await this.replacement.runOnce(id);
+    if (result.checkedRecords === 0 && result.checkedManual === 0) {
+      return { status: 'succeeded', summary: '本轮无活跃任务或待导入手动种子' };
+    }
+    return {
+      status: 'succeeded',
+      summary: `核对 ${result.checkedRecords} 条活跃任务、${result.checkedManual} 条手动候选`,
+    };
   }
 
   /** 共享补偿开关在每轮读取，关闭时保留回调和手动复查。 */

@@ -1,15 +1,17 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Optional, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
 import { RssDownloadMatchService } from '../service/rss-download-match.service';
 import { RssDownloadPreferencesService } from '../service/rss-download-preferences.service';
 import { RssDownloadQueueService } from '../service/rss-download-queue.service';
+import { rssScanTaskKey } from '../service/rss-download-scan.service';
 import { RssDownloadSyncService } from '../service/rss-download-sync.service';
 import { RssMediaRetentionService } from '../service/rss-media-retention.service';
 import { RssNotificationService } from '../service/rss-notification.service';
+import { ScheduledTaskService } from '../service/scheduled-task.service';
 import { requireJson } from '../util/http';
 
 @Controller('rss/download')
 export class RssDownloadController {
-  /** 注入全局偏好、匹配预览和队列服务。 */
+  /** 注入全局偏好、匹配预览、队列与可选的统一调度服务。 */
   constructor(
     private readonly preferences: RssDownloadPreferencesService,
     private readonly matches: RssDownloadMatchService,
@@ -17,6 +19,7 @@ export class RssDownloadController {
     private readonly notifications: RssNotificationService,
     private readonly sync: RssDownloadSyncService,
     private readonly retention: RssMediaRetentionService,
+    @Optional() private readonly scheduler?: ScheduledTaskService,
   ) {}
 
   /** 返回保存的下载偏好与当前技术字典。 */
@@ -48,12 +51,13 @@ export class RssDownloadController {
     return this.notifications.save(body);
   }
 
-  /** 保存全部根目录订阅共用的下载偏好，并按新配置重新排定每日清理时间。 */
+  /** 保存全部根目录订阅共用的下载偏好，并同步联动定时扫描总开关与排程。 */
   @Put('preferences')
   @Header('Cache-Control', 'no-store')
   async save(@Headers('content-type') contentType: string | undefined, @Body() body: unknown) {
     requireJson(contentType);
     const saved = await this.preferences.save(body);
+    await this.scheduler?.syncTaskEnabled(rssScanTaskKey, saved.enabled);
     await this.retention.reschedule();
     return saved;
   }

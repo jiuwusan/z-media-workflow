@@ -1,8 +1,11 @@
 'use client';
 
-import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, SearchOutlined } from '@ant-design/icons';
+import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, ScheduleOutlined, SearchOutlined } from '@ant-design/icons';
 import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { scheduledTasksRequest } from '../scheduled-tasks/scheduled-tasks-api';
+import type { ScheduledTaskItem, ScheduledTaskOverview } from '../scheduled-tasks/scheduled-tasks-api';
 import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatDownloadPercent, formatReleaseYear, formatSeasons, isMovieCollectionYear, matchesReleaseYearKeyword, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
 import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
 import { RssActiveDownloads } from './rss-active-downloads';
@@ -115,6 +118,7 @@ export default function RssDownloadPage() {
   const activeRequest = useRef(0);
   const activeInFlight = useRef(false);
   const [settings, setSettings] = useState<DownloadPreferences>();
+  const [rssScheduleTasks, setRssScheduleTasks] = useState<ScheduledTaskItem[]>([]);
   const [parameterEdits, setParameterEdits] = useState<ParameterEdits>({});
   const [sources, setSources] = useState<DownloadSources>();
   const [preview, setPreview] = useState<DownloadPreview[]>();
@@ -164,12 +168,14 @@ export default function RssDownloadPage() {
     }
   }
 
-  /** 分别加载本地偏好和上游选项，qBittorrent 离线时仍能关闭自动下载。 */
+  /** 分别加载本地偏好、上游选项与关联的定时任务状态，qBittorrent 离线时仍能关闭自动下载。 */
   const loadSettings = useCallback(async () => {
     setError('');
     setSourcesError('');
-    const [preferences, available] = await Promise.allSettled([
-      downloadRequest<DownloadPreferences>('/preferences'), downloadRequest<DownloadSources>('/sources'),
+    const [preferences, available, scheduled] = await Promise.allSettled([
+      downloadRequest<DownloadPreferences>('/preferences'),
+      downloadRequest<DownloadSources>('/sources'),
+      scheduledTasksRequest<ScheduledTaskOverview>(''),
     ]);
     if (preferences.status === 'fulfilled' && preferences.value) {
       setSettings(preferences.value);
@@ -177,6 +183,9 @@ export default function RssDownloadPage() {
     } else if (preferences.status === 'rejected') setError(failureMessage(preferences.reason));
     if (available.status === 'fulfilled' && available.value) setSources(available.value);
     else if (available.status === 'rejected') setSourcesError(failureMessage(available.reason));
+    if (scheduled.status === 'fulfilled' && scheduled.value) {
+      setRssScheduleTasks(scheduled.value.tasks.filter(item => item.taskKey.startsWith('rss.')));
+    }
   }, [form]);
 
   useEffect(() => { void loadSettings(); }, [loadSettings]);
@@ -203,7 +212,7 @@ export default function RssDownloadPage() {
     } finally { setSaving(false); }
   }
 
-  /** 保存配置页的值，启停操作沿用此前已保存的媒体参数。 */
+  /** 保存配置页的业务参数，启停总开关时同步刷新关联定时任务状态。 */
   async function saveConfig(enabled: boolean, useSavedValues = false) {
     if (!settings) return;
     let config: DownloadConfigForm | undefined;
@@ -212,10 +221,18 @@ export default function RssDownloadPage() {
     } else {
       const values = await form.validateFields().catch(() => undefined);
       if (!values) return;
-      config = { ...values, blockedWords: formatBlockedWords(values.blockedWords) };
+      config = {
+        ...downloadConfig(settings),
+        ...values,
+        blockedWords: formatBlockedWords(values.blockedWords),
+      };
     }
     const saved = await savePreferences({ ...config, selected: settings.selected, enabled }, '下载配置已保存');
-    if (saved && !useSavedValues) form.setFieldsValue(downloadConfigFormValues(saved));
+    if (saved) {
+      if (!useSavedValues) form.setFieldsValue(downloadConfigFormValues(saved));
+      const scheduled = await scheduledTasksRequest<ScheduledTaskOverview>('').catch(() => undefined);
+      if (scheduled) setRssScheduleTasks(scheduled.tasks.filter(item => item.taskKey.startsWith('rss.')));
+    }
   }
 
   /** 保存参数启用状态和优先级，沿用已经保存的下载配置。 */
@@ -256,6 +273,7 @@ export default function RssDownloadPage() {
     setPreviewing(true);
     try {
       const result = await downloadRequest<{ items: DownloadPreview[] }>('/preview', 'POST', { preferences: {
+        ...downloadConfig(settings),
         ...values, blockedWords: formatBlockedWords(values.blockedWords),
         ...parameterPreferences(settings.options, parameterEdits), enabled: false,
         episodeCategory: values.episodeCategory ?? null,
@@ -516,7 +534,11 @@ export default function RssDownloadPage() {
           <div className={styles.headingTags}>
             <Tag color={settings.enabled ? 'green' : undefined}>{settings.enabled ? '自动下载已开启' : '自动下载已关闭'}</Tag>
             {settings.retentionCleanupEnabled && (
-              <Tag color="processing">完结保留 {settings.retentionDays ?? 60} 天 · 每日 {settings.retentionCheckTime ?? '03:00'} 清理</Tag>
+              <Link href="/admin/scheduled-tasks" className={styles.scheduleTagLink}>
+                <Tag color="processing">
+                  完结保留 {settings.retentionDays ?? 60} 天 · 定时清理已开启
+                </Tag>
+              </Link>
             )}
           </div>
         )}
@@ -633,38 +655,37 @@ export default function RssDownloadPage() {
                 </Form.Item>
               </div>
               <div className={styles.settingPairs}>
-                <Form.Item name="scanIntervalMinutes" label="扫描间隔（分钟）" rules={[{required:true,message:'填写扫描间隔'}]}>
-                  <InputNumber min={1} max={35791} precision={0} className={styles.number} />
-                </Form.Item>
                 <Form.Item name="queueAddIntervalSeconds" label="添加间隔（秒）" rules={[{required:true,message:'填写添加间隔'}]}>
                   <InputNumber min={0} precision={0} className={styles.number} />
                 </Form.Item>
-              </div>
-              <div className={styles.settingPairs}>
-                <Form.Item name="syncFallbackEnabled" label="定时补偿" valuePropName="checked" extra="每 60 秒补查漏掉的新增与完成通知。">
-                  <Switch />
-                </Form.Item>
-                <Form.Item name="excludeExtraVideos" label="过滤预告/花絮/样片" valuePropName="checked"
-                  extra="选文件时排除预告、花絮、片花及样片（trailer / sample / extra 等）；关闭后仅按视频扩展名与集号选集。">
-                  <Switch />
+                <Form.Item name="retentionDays" label="完结保留天数（天）" rules={[{ required: true, message: '填写完结保留天数' }]}
+                  extra="开启「完结剧集到期自动清理」定时任务后，完结满该天数自动清理。">
+                  <InputNumber min={1} max={3650} precision={0} className={styles.number} />
                 </Form.Item>
               </div>
-              <div className={styles.configDivider}>
-                <Form.Item name="retentionCleanupEnabled" label="完结后自动清理" valuePropName="checked"
-                  extra="完结超过保留天数后，自动删除 qBittorrent 任务及本地文件，并同步删除 Jellyfin 对应媒体。">
-                  <Switch />
-                </Form.Item>
-                <div className={styles.settingPairs}>
-                  <Form.Item name="retentionDays" label="完结保留天数（天）" rules={[{ required: true, message: '填写完结保留天数' }]}>
-                    <InputNumber min={1} max={3650} precision={0} className={styles.number} />
-                  </Form.Item>
-                  <Form.Item name="retentionCheckTime" label="每日清理时间（北京时间）" rules={[
-                    { required: true, message: '填写每日清理时间' },
-                    { pattern: /^([01][0-9]|2[0-3]):([0-5][0-9])$/, message: '时间格式须为 HH:mm' },
-                  ]}>
-                    <Input type="time" />
-                  </Form.Item>
+              <Form.Item name="excludeExtraVideos" label="过滤预告/花絮/样片" valuePropName="checked"
+                extra="选文件时排除预告、花絮、片花及样片（trailer / sample / extra 等）；关闭后仅按视频扩展名与集号选集。">
+                <Switch />
+              </Form.Item>
+              <div className={styles.scheduleSummaryBox}>
+                <div className={styles.scheduleSummaryHead}>
+                  <span className={styles.scheduleSummaryTitle}>
+                    <ScheduleOutlined aria-hidden="true" /> 定时调度策略（只读）
+                  </span>
+                  <Link href="/admin/scheduled-tasks">前往定时任务管理</Link>
                 </div>
+                <p className={styles.scheduleSummaryHint}>
+                  RSS 订阅扫描、完结到期清理与状态补偿的开关及 Cron 计划已统一收口至「系统管理 → 定时任务」维护。
+                </p>
+                {rssScheduleTasks.length > 0 && (
+                  <div className={styles.scheduleSummaryTags}>
+                    {rssScheduleTasks.map(task => (
+                      <Tag key={task.taskKey} color={task.enabled ? 'green' : undefined}>
+                        {task.name}：{task.enabled ? task.cron : '已关闭'}
+                      </Tag>
+                    ))}
+                  </div>
+                )}
               </div>
               <Form.Item name="blockedWords"
                 label={<span className={styles.blockedWordsLabel}><span>屏蔽词</span>

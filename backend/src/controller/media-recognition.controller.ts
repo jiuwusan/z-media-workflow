@@ -3,8 +3,9 @@ import type { Response } from 'express';
 import { recognitionStatuses } from '../model/media-recognition.model';
 import { jellyfinId } from '../service/jellyfin.service';
 import { MediaRecognitionCompletionService } from '../service/media-recognition-completion.service';
-import { MediaRecognitionScheduleService } from '../service/media-recognition-schedule.service';
+import { MediaRecognitionScheduleService, mediaRecognitionTaskKey } from '../service/media-recognition-schedule.service';
 import { MediaRecognitionService } from '../service/media-recognition.service';
+import { ScheduledTaskService } from '../service/scheduled-task.service';
 import { requireJson } from '../util/http';
 
 /** 校验管理员提交的媒体库标识。 */
@@ -28,6 +29,7 @@ export class MediaRecognitionController {
     private readonly recognition: MediaRecognitionService,
     private readonly completions: MediaRecognitionCompletionService,
     @Optional() private readonly schedule?: MediaRecognitionScheduleService,
+    @Optional() private readonly scheduler?: ScheduledTaskService,
   ) {}
 
   /** 返回最近结束的完成通知任务及其处理结果。 */
@@ -155,11 +157,18 @@ export class MediaRecognitionController {
     return this.recognition.confirmManually(readLibraryId(libraryId), readItemId(itemId), searchId, index);
   }
 
-  /** 读取媒体识别模块设置。 */
+  /** 读取媒体识别模块设置；接入统一调度中心时同步返回实时定时开关与 Cron 表达式。 */
   @Get('settings')
   @Header('Cache-Control', 'no-store')
-  settings() {
-    return this.recognition.settings();
+  async settings() {
+    const base = await this.recognition.settings();
+    if (!this.scheduler) return base;
+    try {
+      const task = await this.scheduler.getTaskConfig(mediaRecognitionTaskKey);
+      return { ...base, scheduledCheckEnabled: task.enabled, scheduledCheckCron: task.cron };
+    } catch {
+      return base;
+    }
   }
 
   /** 校验并保存媒体识别设置，保存成功后立即按新配置重排后台定时检查。 */
@@ -171,7 +180,11 @@ export class MediaRecognitionController {
   ) {
     requireJson(contentType);
     const saved = await this.recognition.saveSettings(body);
-    await this.schedule?.reschedule();
+    if (this.scheduler && body?.scheduledCheckEnabled !== undefined) {
+      await this.scheduler.syncTaskEnabled(mediaRecognitionTaskKey, saved.scheduledCheckEnabled);
+    } else {
+      await this.schedule?.reschedule();
+    }
     return saved;
   }
 }

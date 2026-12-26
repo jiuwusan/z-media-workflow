@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown, OnModuleInit, Optional } from '@nestjs/common';
 import { LessThanOrEqual } from 'typeorm';
 import type { Repository } from 'typeorm';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
@@ -9,6 +9,7 @@ import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
+import { dailyTimeToCron } from '../util/cron';
 import { extractPathSeasons, extractPathYears, jellyfinSearchTerms, pathMatchesMediaName, pathMatchesMediaYear, relativeMovieLibraryPath, relativeSeriesLibraryPath, sameSeasonSet } from '../util/jellyfin-media-match';
 import { libraryForSavePath } from '../util/media-completion-path';
 import { defaultRetentionCheckTime, defaultRetentionDays, nextDailyCheckTime } from '../util/rss-download-match';
@@ -23,9 +24,12 @@ import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
 import { RssDownloadPreferencesService } from './rss-download-preferences.service';
 import { RssQueueDeliveryService } from './rss-queue-delivery.service';
 import { RssReplacementCacheService } from './rss-replacement-cache.service';
+import { ScheduledTaskService } from './scheduled-task.service';
 import { SystemConfigService } from './system-config.service';
 import { WorkflowNotificationService } from './workflow-notification.service';
 
+export const rssRetentionTaskKey = 'rss.retention';
+const defaultRssRetentionCron = '0 3 * * *';
 const configRetryDelayMs = 60_000;
 const maxCleanupNoteLength = 255;
 
@@ -37,15 +41,15 @@ function truncateNote(value: string | null): string | null {
   return value.length > maxCleanupNoteLength ? value.slice(0, maxCleanupNoteLength) : value;
 }
 
-/** 统一负责完结剧集每日到期自动清理、一键屏蔽清理与 Jellyfin 媒体联动删除。 */
+/** 统一负责完结剧集到期自动清理、一键屏蔽清理与 Jellyfin 媒体联动删除。 */
 @Injectable()
-export class RssMediaRetentionService implements OnApplicationBootstrap, OnApplicationShutdown {
+export class RssMediaRetentionService implements OnModuleInit, OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(RssMediaRetentionService.name);
   private timer?: NodeJS.Timeout;
   private running = false;
   private stopped = false;
 
-  /** 注入共享数据库、配置、qBittorrent、Jellyfin 与队列缓存服务。 */
+  /** 注入共享数据库、配置、qBittorrent、Jellyfin、队列缓存与统一调度中心。 */
   constructor(
     private readonly database: DatabaseService,
     private readonly configs: SystemConfigService,
@@ -55,11 +59,41 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
     private readonly replacements: RssReplacementCacheService,
     private readonly delivery: RssQueueDeliveryService,
     private readonly alerts?: WorkflowNotificationService,
+    @Optional() private readonly scheduler?: ScheduledTaskService,
   ) {}
 
-  /** 启动后按持久化配置排定下一次每日清理检查，避免白天重启立即删文件。 */
+  /** 向统一调度中心注册完结剧集到期自动清理任务。 */
+  onModuleInit(): void {
+    this.scheduler?.register({
+      taskKey: rssRetentionTaskKey,
+      name: '完结剧集到期自动清理',
+      moduleName: 'RSS 下载',
+      modulePath: '/admin/rss-download',
+      description: '按 Cron 计划巡检满保留天数的已完结剧季与电影，清理 qBittorrent 任务并联动删除 Jellyfin 媒体。',
+      defaultEnabled: false,
+      defaultCron: defaultRssRetentionCron,
+      resolveLegacyConfig: async () => {
+        const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
+        if (!settings) return null;
+        return {
+          enabled: Boolean(settings.retentionCleanupEnabled),
+          cron: dailyTimeToCron(settings.retentionCheckTime, defaultRssRetentionCron),
+        };
+      },
+      onConfigSaved: async entry => {
+        // 同步回写保留状态展示所需的 retentionCleanupEnabled 开关。
+        await this.configs.update<RssDownloadSettings>(rssDownloadConfigName, current => ({
+          ...(current ?? {}),
+          retentionCleanupEnabled: entry.enabled,
+        }));
+      },
+      handler: async ({ trigger }) => this.runExpiredCleanupWithSummary(new Date(), { force: trigger === 'manual' }),
+    });
+  }
+
+  /** 启动后若未接入统一调度中心则按持久化配置排定下一次每日清理检查，避免白天重启立即删文件。 */
   onApplicationBootstrap(): void {
-    void this.scheduleNext();
+    if (!this.scheduler) void this.scheduleNext();
   }
 
   /** 应用退出时取消未触发的定时任务。 */
@@ -68,9 +102,13 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
     clearTimeout(this.timer);
   }
 
-  /** 管理员修改下载配置后立即按最新开关和每日时刻重新排程。 */
+  /** 管理员修改下载配置后立即按最新开关和时刻重新排程。 */
   async reschedule(): Promise<void> {
     if (this.stopped) return;
+    if (this.scheduler) {
+      await this.scheduler.reschedule(rssRetentionTaskKey);
+      return;
+    }
     clearTimeout(this.timer);
     this.timer = undefined;
     await this.scheduleNext();
@@ -78,14 +116,27 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
 
   /** 执行一轮完结到期自动清理；不依赖 qBittorrent 种子状态，满保留天数即执行清理并联动删除 Jellyfin 媒体。 */
   async runExpiredCleanupOnce(now: Date = new Date()): Promise<boolean> {
-    if (this.stopped || !(await this.configs.get<RssDownloadSettings>(rssDownloadConfigName))?.retentionCleanupEnabled) {
-      return false;
+    const result = await this.runExpiredCleanupWithSummary(now, { force: false });
+    return result.status === 'succeeded';
+  }
+
+  /** 执行一轮完结到期清理并返回结构化结果摘要；手动立即执行时可忽略定时开关。 */
+  async runExpiredCleanupWithSummary(
+    now: Date = new Date(),
+    options?: { force?: boolean },
+  ): Promise<{ status: 'succeeded' | 'skipped'; summary: string }> {
+    const force = Boolean(options?.force);
+    if (this.stopped) return { status: 'skipped', summary: '服务正在停止，已跳过' };
+    if (!force && !(await this.configs.get<RssDownloadSettings>(rssDownloadConfigName))?.retentionCleanupEnabled) {
+      return { status: 'skipped', summary: '到期自动清理未开启，已跳过' };
     }
     // 复用队列咨询锁，避免与新任务入队、整季替换或手动屏蔽并发操作同一批种子。
-    return await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
-      if (this.stopped) return false;
+    const outcome = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+      if (this.stopped) return { status: 'skipped' as const, summary: '服务正在停止，已跳过' };
       const { settings } = await this.preferences.snapshot();
-      if (!settings.retentionCleanupEnabled) return false;
+      if (!force && !settings.retentionCleanupEnabled) {
+        return { status: 'skipped' as const, summary: '到期自动清理未开启，已跳过' };
+      }
       const retentionDays = settings.retentionDays ?? defaultRetentionDays;
       const cutoff = new Date(now.getTime() - retentionDays * 86_400_000);
       const mediaRepo = await this.database.getRepository(RssMedia);
@@ -93,11 +144,15 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
         where: { status: 'active', isEnded: true, endedAt: LessThanOrEqual(cutoff) },
         order: { endedAt: 'ASC', id: 'ASC' },
       });
-      if (!dueList.length) return true;
+      if (!dueList.length) {
+        return { status: 'succeeded' as const, summary: '本轮无到期可清理的完结媒体' };
+      }
 
       const recordRepo = await this.database.getRepository(RssMediaRecord);
       let qb: QBittorrentDownloadClient | undefined;
       let library: QBittorrentQueueTorrent[] | undefined;
+      let processed = 0;
+      let failed = 0;
 
       for (const media of dueList) {
         if (this.stopped) break;
@@ -105,13 +160,19 @@ export class RssMediaRetentionService implements OnApplicationBootstrap, OnAppli
           const result = await this.cleanExpiredMedia(mediaRepo, recordRepo, media, qb, library, now);
           qb = result.qb;
           library = result.library;
+          processed++;
         } catch {
+          failed++;
           this.logger.warn('单部完结剧集到期清理暂不可用，将在下次巡检重试');
           await this.saveCleanupNote(mediaRepo, media, '到期清理暂不可用，将在下次巡检重试', false).catch(() => undefined);
         }
       }
-      return true;
-    }) ?? false;
+      return {
+        status: 'succeeded' as const,
+        summary: `到期 ${dueList.length} 部，已处理 ${processed} 部，失败 ${failed} 部`,
+      };
+    });
+    return outcome ?? { status: 'skipped', summary: '下载队列正在处理中，本轮已跳过' };
   }
 
   /** 屏蔽指定剧季：立即阻断再入库，清理关联分集/全集任务与记录，并联动删除 Jellyfin 对应媒体。 */
