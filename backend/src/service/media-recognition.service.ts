@@ -3,7 +3,6 @@ import { posix } from 'node:path';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { In, IsNull, LessThan, LessThanOrEqual, MoreThan, Not, Or } from 'typeorm';
 import type { FindOptionsWhere, Repository } from 'typeorm';
-import { jellyfinSubscriptionConfigName } from '../model/jellyfin-subscription.model';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
 import {
   defaultRefreshWaitSeconds,
@@ -25,7 +24,6 @@ import type {
   RecognitionStatus,
 } from '../model/media-recognition.model';
 import { RssMedia } from '../model/rss-media.entity';
-import { normalizeSubscriptionSettings } from '../util/jellyfin-subscription-snapshot';
 import { extractPathYears, relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { downloadRemotePoster } from '../util/rss-description';
@@ -361,8 +359,7 @@ export class MediaRecognitionService {
 
       const lastAttemptAt = new Date();
       try {
-        const proxy = await this.readPosterProxy();
-        const image = await downloadRemotePoster(metadata.posterUrl, { proxy });
+        const image = await this.fetchPoster(metadata.posterUrl);
         await client.uploadPrimaryPoster(itemId, image);
         const nextExtra = mergeExtraMetadata(record.extra, {
           ...metadata,
@@ -921,16 +918,9 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 读取全局 HTTP 代理配置，供海报下载复用；未配置时返回 null。 */
-  private async readPosterProxy() {
-    if (typeof this.configs?.get !== 'function') return null;
-    try {
-      const raw = await this.configs.get(jellyfinSubscriptionConfigName);
-      const settings = normalizeSubscriptionSettings(raw);
-      return settings.proxy;
-    } catch {
-      return null;
-    }
+  /** 直接下载远端海报图片，不复用仅用于 Jellyfin 客户端订阅下发的代理配置。 */
+  protected fetchPoster(posterUrl: string) {
+    return downloadRemotePoster(posterUrl);
   }
 
   /** 按 Jellyfin 条目相对媒体库根目录的首段路径反查唯一关联的 rss_media（兼容剧集与电影）。 */
@@ -982,8 +972,7 @@ export class MediaRecognitionService {
       message = '已通过 RSS 简介写入元数据（简介未包含海报）';
     } else {
       try {
-        const proxy = await this.readPosterProxy();
-        const image = await downloadRemotePoster(parsed.posterUrl, { proxy });
+        const image = await this.fetchPoster(parsed.posterUrl);
         await client.uploadPrimaryPoster(id, image);
         metadata = { posterUrl: parsed.posterUrl, posterStatus: 'uploaded', posterError: null, rssMediaId: rssMedia.id };
         message = '已通过 RSS 简介写入元数据与海报';

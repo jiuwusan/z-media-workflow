@@ -1,7 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
-import tls from 'node:tls';
 
 const maxDescriptionLength = 16_000;
 const maxDescriptionTextLength = 8_000;
@@ -18,13 +17,6 @@ const tailCutPatterns = [
   /(?:^|\n|>)\s*(?:\[?MEDIAINFO\]?|MediaInfo)\b/iu,
   /(?:^|\n|>)\s*(?:Screenshots?|Screen\s*Shots?)\s*:?/iu,
 ];
-
-export interface PosterHttpProxy {
-  host: string;
-  port: number;
-  username?: string;
-  password?: string;
-}
 
 export interface DownloadedPoster {
   contentType: string;
@@ -155,133 +147,41 @@ function readResponseBuffer(response: http.IncomingMessage, maxBytes: number): P
   });
 }
 
-/** 通过可选 HTTP 代理发起单次 GET 请求，不自动跟随重定向以便逐跳校验目标地址。 */
+/** 直接发起单次 GET 请求，不自动跟随重定向以便逐跳校验目标地址。 */
 async function requestOnce(
   target: URL,
-  proxy: PosterHttpProxy | null | undefined,
   timeoutMs: number,
 ): Promise<{ statusCode: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
   const headers: Record<string, string> = {
     'User-Agent': 'Z-Media-Workflow/1.0',
     Accept: 'image/jpeg,image/png,image/webp,image/gif,*/*;q=0.5',
   };
-  if (!proxy) {
-    const mod = target.protocol === 'https:' ? https : http;
-    return new Promise((resolve, reject) => {
-      const req = mod.request(target, { method: 'GET', headers, timeout: timeoutMs }, async res => {
-        try {
-          const statusCode = res.statusCode ?? 0;
-          if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
-            res.resume();
-            resolve({ statusCode, headers: res.headers, body: Buffer.alloc(0) });
-            return;
-          }
-          const body = await readResponseBuffer(res, maxPosterBytes);
-          resolve({ statusCode, headers: res.headers, body });
-        } catch (error) {
-          reject(error);
-        }
-      });
-      req.on('timeout', () => req.destroy(new Error('海报下载超时')));
-      req.on('error', reject);
-      req.end();
-    });
-  }
-
-  const proxyAuth = proxy.username || proxy.password
-    ? 'Basic ' + Buffer.from(`${proxy.username ?? ''}:${proxy.password ?? ''}`).toString('base64')
-    : undefined;
-
-  if (target.protocol === 'http:') {
-    return new Promise((resolve, reject) => {
-      const req = http.request({
-        host: proxy.host,
-        port: proxy.port,
-        method: 'GET',
-        path: target.toString(),
-        headers: {
-          ...headers,
-          Host: target.host,
-          ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
-        },
-        timeout: timeoutMs,
-      }, async res => {
-        try {
-          const statusCode = res.statusCode ?? 0;
-          if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
-            res.resume();
-            resolve({ statusCode, headers: res.headers, body: Buffer.alloc(0) });
-            return;
-          }
-          const body = await readResponseBuffer(res, maxPosterBytes);
-          resolve({ statusCode, headers: res.headers, body });
-        } catch (error) {
-          reject(error);
-        }
-      });
-      req.on('timeout', () => req.destroy(new Error('海报下载超时')));
-      req.on('error', reject);
-      req.end();
-    });
-  }
-
-  // HTTPS 目标经由 HTTP CONNECT 隧道建立 TLS 连接。
-  const targetPort = target.port ? Number(target.port) : 443;
+  const mod = target.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
-    const connectReq = http.request({
-      host: proxy.host,
-      port: proxy.port,
-      method: 'CONNECT',
-      path: `${target.hostname}:${targetPort}`,
-      headers: {
-        Host: `${target.hostname}:${targetPort}`,
-        ...(proxyAuth ? { 'Proxy-Authorization': proxyAuth } : {}),
-      },
-      timeout: timeoutMs,
-    });
-    connectReq.on('timeout', () => connectReq.destroy(new Error('代理连接超时')));
-    connectReq.on('error', reject);
-    connectReq.on('connect', (connectRes, socket) => {
-      if (connectRes.statusCode !== 200) {
-        socket.destroy();
-        reject(new Error(`代理隧道建立失败（HTTP ${connectRes.statusCode ?? 0}）`));
-        return;
-      }
-      const tlsSocket = tls.connect({ socket, servername: target.hostname });
-      const req = https.request({
-        host: target.hostname,
-        port: targetPort,
-        path: target.pathname + target.search,
-        method: 'GET',
-        headers,
-        createConnection: () => tlsSocket,
-        timeout: timeoutMs,
-      }, async res => {
-        try {
-          const statusCode = res.statusCode ?? 0;
-          if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
-            res.resume();
-            resolve({ statusCode, headers: res.headers, body: Buffer.alloc(0) });
-            return;
-          }
-          const body = await readResponseBuffer(res, maxPosterBytes);
-          resolve({ statusCode, headers: res.headers, body });
-        } catch (error) {
-          reject(error);
+    const req = mod.request(target, { method: 'GET', headers, timeout: timeoutMs }, async res => {
+      try {
+        const statusCode = res.statusCode ?? 0;
+        if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
+          res.resume();
+          resolve({ statusCode, headers: res.headers, body: Buffer.alloc(0) });
+          return;
         }
-      });
-      req.on('timeout', () => req.destroy(new Error('海报下载超时')));
-      req.on('error', reject);
-      req.end();
+        const body = await readResponseBuffer(res, maxPosterBytes);
+        resolve({ statusCode, headers: res.headers, body });
+      } catch (error) {
+        reject(error);
+      }
     });
-    connectReq.end();
+    req.on('timeout', () => req.destroy(new Error('海报下载超时')));
+    req.on('error', reject);
+    req.end();
   });
 }
 
-/** 安全下载远端海报图片，逐跳校验地址、复用可选代理并校验位图类型与体积上限。 */
+/** 安全直连下载远端海报图片，逐跳校验地址并校验位图类型与体积上限。 */
 export async function downloadRemotePoster(
   rawUrl: string,
-  options?: { proxy?: PosterHttpProxy | null; timeoutMs?: number; allowPrivate?: boolean },
+  options?: { timeoutMs?: number; allowPrivate?: boolean },
 ): Promise<DownloadedPoster> {
   const timeoutMs = options?.timeoutMs ?? defaultPosterTimeoutMs;
   let currentUrl = rawUrl.trim();
@@ -298,7 +198,7 @@ export async function downloadRemotePoster(
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw new Error('海报地址仅支持 HTTP/HTTPS');
     }
-    const response = await requestOnce(parsed, options?.proxy, timeoutMs);
+    const response = await requestOnce(parsed, timeoutMs);
     if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
       if (hop === maxPosterRedirects) throw new Error('海报地址重定向次数过多');
       currentUrl = new URL(response.headers.location, parsed).toString();

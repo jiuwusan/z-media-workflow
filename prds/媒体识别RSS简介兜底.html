@@ -84,7 +84,7 @@
 <body>
   <article class="document">
     <header>
-      <p class="meta">Z Media Workflow · 当前版本：<code>v1.2</code> · 状态：已实现 · 最后更新：2026-12-26 · 关联主文档：<a href="媒体识别.html">媒体识别.html</a></p>
+      <p class="meta">Z Media Workflow · 当前版本：<code>v1.3</code> · 状态：已实现 · 最后更新：2026-12-26 · 关联主文档：<a href="媒体识别.html">媒体识别.html</a></p>
       <h1>媒体识别 · RSS 简介兜底回写</h1>
       <p>解决 TMDB 等远程影视库未收录国产微短剧、冷门剧集及国产网络电影导致识别失败的问题：在 RSS 入库时为剧集与电影持久化保存清洗后的文章 <code>&lt;description&gt;</code>，当<strong>剧集库（<code>series</code>）或电影库单部电影（<code>movie</code>，不含跨年电影合集）</strong>媒体识别遇到<strong>远程候选为空</strong>或<strong>远程候选无法确认匹配</strong>时，通过 DeepSeek 结构化提取简介与海报，直接回写 Jellyfin 元数据并本地化上传海报；若海报下载失败则仍标为已识别并在详情抽屉提供「重试海报」按钮；无 <code>&lt;description&gt;</code> 时继续保持现有 <code>retry</code> 流程。</p>
     </header>
@@ -110,9 +110,15 @@
             </thead>
             <tbody>
               <tr>
-                <th scope="row"><code>v1.2</code></th>
+                <th scope="row"><code>v1.3</code></th>
                 <td>2026-12-26</td>
                 <td><span class="pill pill-ok">已实现</span></td>
+                <td>移除海报下载对 Jellyfin 订阅全局 HTTP 代理配置的复用，改为服务端直接发起 HTTP/HTTPS 下载；系统代理配置仅用于 Jellyfin 订阅客户端下发。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.2</code></th>
+                <td>2026-12-26</td>
+                <td><span class="pill">历史</span></td>
                 <td>恢复保存电影的 <code>rss_media.description</code> 并恢复单部电影 RSS 简介兜底（跨年多部电影合集跳过简介兜底防止多部串名）；统一通过相对媒体库根目录的首段路径反查 <code>rss_media.mixed_dir</code> / <code>root_dir</code>，优先免 AI 读取片名与年份。</td>
               </tr>
               <tr>
@@ -215,7 +221,7 @@
           <li><strong>海报下载与本地化上传</strong>：
             <ul>
               <li>校验 <code>posterUrl</code> 必须为 <code>http://</code> 或 <code>https://</code> 公网地址（禁止内网/回环地址，防止 SSRF）；</li>
-              <li>后端发起下载（复用全局 HTTP 代理设置，15 秒超时，校验位图 MIME <code>jpeg/png/webp/gif</code> 与 5 MB 体积上限）；</li>
+              <li>后端直接发起下载（不复用仅用于 Jellyfin 订阅客户端下发的代理配置，15 秒超时，校验位图 MIME <code>jpeg/png/webp/gif</code> 与 5 MB 体积上限）；</li>
               <li>将图片二进制转 Base64，调用 <code>POST /Items/{itemId}/Images/Primary</code>（<code>Content-Type</code> 为对应图片 MIME）直接上传至 Jellyfin 本地存储。</li>
             </ul>
           </li>
@@ -378,7 +384,7 @@
                 <th scope="row">步骤 2<br>DeepSeek 解析、Jellyfin 写入与海报重试接口</th>
                 <td>
                   1. 实现 DeepSeek <code>&lt;description&gt;</code> 结构化解析服务（兼容 HDSky / HHClub 等多站点格式，安全过滤海报链接）。<br>
-                  2. 扩展 <code>JellyfinClient</code> 支持读取完整条目 DTO、合并写入元数据（含 <code>LockData</code> 与手动识别解锁）、代理下载海报并上传主海报。<br>
+                  2. 扩展 <code>JellyfinClient</code> 支持读取完整条目 DTO、合并写入元数据（含 <code>LockData</code> 与手动识别解锁）、直连下载海报并上传主海报。<br>
                   3. 在 <code>MediaRecognitionService</code> 接入基于 <code>topSegment === mixed_dir / root_dir</code> 的「无候选/无法确认候选」兜底链路（全类型生效，跳过跨年电影合集，无描述保持 <code>retry</code>）与 <code>POST .../retry-poster</code> 接口。
                 </td>
                 <td>补齐 <code>mixed_dir</code> / <code>root_dir</code> 精确关联、电影合集跳过、DeepSeek 解析、代理/SSRF 防护、Jellyfin 元数据+海报写入、海报失败仍标 <code>recognized</code> 及海报重试的后端单测，全量后端测试与构建通过，确认后进入步骤 3。</td>

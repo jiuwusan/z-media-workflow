@@ -1233,7 +1233,7 @@ test('recognized poster endpoint proxies Jellyfin primary image, enforces librar
   assert.equal(brokenRes.statusCode, 503);
 });
 
-test('extractDescriptionPayload, SSRF guard, and downloadRemotePoster handle PT HTML, proxy, and MIME validation', async t => {
+test('extractDescriptionPayload, SSRF guard, and downloadRemotePoster handle PT HTML and MIME validation', async t => {
   const html = `<fieldset><legend>引用</legend>声明：免责声明</fieldset><br />
     <img alt="image" src="https://img.hdsky.me/images/2026/12/25/TpYDrd.jpg" /><br />
     * 片 &nbsp; 名 &nbsp; 大盛来了个女法医<br />
@@ -1260,7 +1260,7 @@ test('extractDescriptionPayload, SSRF guard, and downloadRemotePoster handle PT 
   }
   await assert.rejects(() => downloadRemotePoster('http://127.0.0.1/a.jpg'), /内网地址/);
 
-  // 正常下载与格式拦截 + HTTP 代理转发。
+  // 正常直连下载与格式拦截。
   const samplePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const origin = createServer((req, res) => {
     if (req.url === '/poster.png') {
@@ -1282,21 +1282,6 @@ test('extractDescriptionPayload, SSRF guard, and downloadRemotePoster handle PT 
   assert.deepEqual(direct.buffer, samplePng);
   await assert.rejects(() => downloadRemotePoster(`http://127.0.0.1:${originPort}/bad.html`, { allowPrivate: true }), /格式不受支持/);
   await assert.rejects(() => downloadRemotePoster(`http://127.0.0.1:${originPort}/missing`, { allowPrivate: true }), /HTTP 404/);
-
-  const proxyRequests = [];
-  const proxyServer = createServer((req, res) => {
-    proxyRequests.push({ url: req.url, auth: req.headers['proxy-authorization'] });
-    res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
-  });
-  await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => proxyServer.close(resolve)));
-  const proxied = await downloadRemotePoster('http://img.example.com/poster.jpg', {
-    proxy: { host: '127.0.0.1', port: proxyServer.address().port, username: 'u', password: 'p' },
-  });
-  assert.equal(proxied.contentType, 'image/jpeg');
-  assert.equal(proxyRequests.length, 1);
-  assert.equal(proxyRequests[0].url, 'http://img.example.com/poster.jpg');
-  assert.equal(proxyRequests[0].auth, 'Basic ' + Buffer.from('u:p').toString('base64'));
 });
 
 test('parseRssDescription validates DeepSeek JSON and drops hallucinated poster URLs', async () => {
@@ -1395,17 +1380,18 @@ test('JellyfinClient merges item metadata with LockData, unlocks on demand, and 
   assert.equal(uploadReq.body, jpg.toString('base64'));
 });
 
-test('RSS description fallback applies only to series on empty/unmatched candidates, tolerates poster failure, skips movies, and supports retryPoster and manual unlock', async t => {
-  // 通过本地代理转发，既走真实公网 URL 校验又能在隔离测试中访问本地 mock 图床。
-  const proxyServer = createServer((req, res) => {
-    if (req.url.endsWith('/ok.jpg')) {
+test('RSS description fallback handles series and single movies, skips movie collections, downloads posters directly without subscription proxy, and supports retryPoster and manual unlock', async t => {
+  // 本地 mock 图床服务，验证海报下载直连请求且不读取 Jellyfin 订阅代理配置。
+  const imageServer = createServer((req, res) => {
+    if (req.url === '/ok.jpg') {
       res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
       return;
     }
     res.writeHead(502).end();
   });
-  await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => proxyServer.close(resolve)));
+  await new Promise(resolve => imageServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => imageServer.close(resolve)));
+  const imageOrigin = `http://127.0.0.1:${imageServer.address().port}`;
 
   const seriesLib = { id: seriesLibraryId, name: '短剧', mediaType: 'series', locations: ['/tv'] };
   const movieLib = { id: movieLibraryId, name: '电影', mediaType: 'movie', locations: ['/movies'] };
@@ -1413,22 +1399,22 @@ test('RSS description fallback applies only to series on empty/unmatched candida
     {
       id: 'rss-short-1', type: 'series', nameZh: '大盛来了个女法医', name: null, releaseYear: '2026',
       mixedDir: '大盛来了个女法医.S01.2026.Mixed', rootDir: null,
-      description: '<img src="http://img.example.com/ok.jpg" /><br />* 片名 大盛来了个女法医',
+      description: `<img src="${imageOrigin}/ok.jpg" /><br />* 片名 大盛来了个女法医`,
     },
     {
       id: 'rss-short-2', type: 'series', nameZh: '帝心难藏', name: null, releaseYear: '2026',
       mixedDir: null, rootDir: '帝心难藏.Di.Xin.Nan.Cang.S01.2026',
-      description: '<img src="http://img.example.com/fail.jpg" /><br />* 片名 帝心难藏',
+      description: `<img src="${imageOrigin}/fail.jpg" /><br />* 片名 帝心难藏`,
     },
     {
       id: 'rss-movie-1', type: 'movie', nameZh: '青蛇轮回', name: null, releaseYear: '2026',
       mixedDir: null, rootDir: 'Qing.She.Lun.Hui.2026.1080p-HHWEB',
-      description: '<img src="http://img.example.com/ok.jpg" /><br />◎片名 青蛇轮回',
+      description: `<img src="${imageOrigin}/ok.jpg" /><br />◎片名 青蛇轮回`,
     },
     {
       id: 'rss-movie-pack', type: 'movie', nameZh: '电锯惊魂', name: 'SAW', releaseYear: '2004,2017',
       mixedDir: null, rootDir: 'SAW.1-8.2004-2017.BluRay',
-      description: '<img src="http://img.example.com/ok.jpg" /><br />◎片名 电锯惊魂全集',
+      description: `<img src="${imageOrigin}/ok.jpg" /><br />◎片名 电锯惊魂全集`,
     },
   ];
   const recognitionRows = new Map();
@@ -1475,10 +1461,14 @@ test('RSS description fallback applies only to series on empty/unmatched candida
       return 1;
     },
   };
+  const configReadKeys = [];
   const mockConfigs = {
-    get: async () => ({
-      proxy: { host: '127.0.0.1', port: proxyServer.address().port, username: '', password: '' },
-    }),
+    get: async key => {
+      configReadKeys.push(key);
+      return {
+        proxy: { host: '127.0.0.1', port: 1, username: 'unused', password: 'unused' },
+      };
+    },
   };
   const aiParseCalls = [];
   const candidateQueries = [];
@@ -1490,10 +1480,10 @@ test('RSS description fallback applies only to series on empty/unmatched candida
     match: async () => ({ candidate: null, message: '未找到匹配候选' }),
     matchSingleCandidate: () => null,
     parseRssDescription: async ({ description }) => description.includes('女法医')
-      ? { name: '大盛来了个女法医', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-25', genres: ['悬疑'], overview: '短剧简介', people: [], posterUrl: 'http://img.example.com/ok.jpg' }
+      ? { name: '大盛来了个女法医', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-25', genres: ['悬疑'], overview: '短剧简介', people: [], posterUrl: `${imageOrigin}/ok.jpg` }
       : description.includes('青蛇轮回')
-        ? { name: '青蛇轮回', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-26', genres: ['爱情', '奇幻'], overview: '青蛇青冥简介', people: [], posterUrl: 'http://img.example.com/ok.jpg' }
-        : { name: '帝心难藏', originalTitle: null, productionYear: 2026, premiereDate: null, genres: ['古装'], overview: '全集短剧简介', people: [], posterUrl: 'http://img.example.com/fail.jpg' },
+        ? { name: '青蛇轮回', originalTitle: null, productionYear: 2026, premiereDate: '2026-12-26', genres: ['爱情', '奇幻'], overview: '青蛇青冥简介', people: [], posterUrl: `${imageOrigin}/ok.jpg` }
+        : { name: '帝心难藏', originalTitle: null, productionYear: 2026, premiereDate: null, genres: ['古装'], overview: '全集短剧简介', people: [], posterUrl: `${imageOrigin}/fail.jpg` },
   };
   const mockClient = {
     candidates: async (_lib, _id, name, year) => {
@@ -1517,6 +1507,7 @@ test('RSS description fallback applies only to series on empty/unmatched candida
     mockMatcher,
   );
   service.saveTask = async () => {};
+  service.fetchPoster = url => downloadRemotePoster(url, { allowPrivate: true });
 
   // 1. 分集短剧无候选 -> 通过 mixed_dir 命中 rss_media，元数据+海报全部写入成功。
   const shortId = id(301);
@@ -1583,12 +1574,13 @@ test('RSS description fallback applies only to series on empty/unmatched candida
   assert.equal(recognitionRows.get(seasonShortId).status, 'recognized');
   assert.equal(recognitionRows.get(seasonShortId).extra.metadata.posterStatus, 'failed');
 
-  recognitionRows.get(seasonShortId).extra.metadata.posterUrl = 'http://img.example.com/ok.jpg';
+  recognitionRows.get(seasonShortId).extra.metadata.posterUrl = `${imageOrigin}/ok.jpg`;
   const retried = await service.retryPoster(seriesLibraryId, seasonShortId);
   assert.equal(retried.extra.metadata.posterStatus, 'uploaded');
   assert.equal(retried.extra.metadata.posterError, null);
   assert.equal(retried.message, '已通过 RSS 简介写入元数据与海报');
   assert.equal(posterUploads.length, 3);
+  assert.deepEqual(configReadKeys, []);
 
   // 5. 对 rss_desc 已识别条目手动改选 TMDB 候选时先解锁 LockData 并仅移除 extra.metadata，保留 extra 其他子键。
   recognitionRows.set(shortId, {
