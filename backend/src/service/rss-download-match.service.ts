@@ -20,6 +20,8 @@ import { RssQueueDeliveryService } from './rss-queue-delivery.service';
 import { RssService } from './rss.service';
 
 const cursorVersion = 2;
+// 同一订阅源内连续识别异常达到阈值时提前中止本轮，防止上游宕机拖慢扫描，同时避免单篇异常阻塞整源。
+const maxConsecutiveAnalysisErrors = 3;
 
 type Cursor = {
   version: number;
@@ -236,7 +238,7 @@ export class RssDownloadMatchService {
     }
   }
 
-  /** 读取订阅的待判定文章；同一源遇到识别故障时保留尚未处理的位置。 */
+  /** 读取订阅的待判定文章；单篇异常跳过不阻塞后续文章，连续多篇识别故障时触发本轮熔断。 */
   private async readFeed(
     feed: RssItem, options: TechnicalOption[],
     settings: RssDownloadSettings, categories: string[], stopped: () => boolean,
@@ -246,12 +248,18 @@ export class RssDownloadMatchService {
       .sort((a, b) => (Date.parse(a.article.date ?? '') || 0) - (Date.parse(b.article.date ?? '') || 0) || a.article.id.localeCompare(b.article.id));
     const completed = readCursor(await this.redis.get(key), settings.revision);
     const decisions: RssDownloadDecision[] = [];
+    let consecutiveErrors = 0;
     for (const { article, version } of articles) {
       if (stopped()) break;
       if (completed.has(version)) continue;
       const decision = await this.inspect(feed, article, options, settings, categories, false);
       decisions.push(decision);
-      if (decision.status === 'analysis_error') break;
+      if (decision.status === 'analysis_error') {
+        consecutiveErrors++;
+        if (consecutiveErrors >= maxConsecutiveAnalysisErrors) break;
+      } else {
+        consecutiveErrors = 0;
+      }
     }
     return { key, articles, completed, decisions };
   }

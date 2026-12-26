@@ -162,7 +162,9 @@ test('DeepSeek receives only the title and validates structured output', async t
   }
   const missingNames = { ...recognized, name: null, nameZh: null };
   content = JSON.stringify(missingNames);
-  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  const downgradedMissingNames = await service.analyze(melody);
+  assert.equal(downgradedMissingNames.parseStatus, 'needs_review');
+  assert.match(downgradedMissingNames.parseError, /作品名称不明确/);
   const review = { ...missingNames, parseStatus: 'needs_review', parseError: '作品名称不明确' };
   content = JSON.stringify(review);
   assert.deepEqual(await service.analyze(melody), review);
@@ -176,17 +178,21 @@ test('DeepSeek receives only the title and validates structured output', async t
   assert.equal(multi.seasonNumber, '01,02');
   assert.equal(multi.isSeasonPackCandidate, true);
   assert.equal(multi.episodes, '');
+  // 业务完整性不足（多季非全集、无集号且非全集、缺年份、剧集跨年区间）降级为 needs_review 而非抛出服务故障。
   content = JSON.stringify({ ...recognized, seasonNumber: '01,02', isSeasonPackCandidate: false });
-  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  assert.equal((await service.analyze(melody)).parseStatus, 'needs_review');
+  content = JSON.stringify({ ...recognized, episodes: '', isSeasonPackCandidate: false });
+  const missingEpisodes = await service.analyze('[TV Shows/综艺]LOL Last One Laughing Spain S03 1080p WEB-DL DDP 5.1 H.264-EDITH[最后笑出声的人 西班牙版 [第三季] | 2026]');
+  assert.equal(missingEpisodes.parseStatus, 'needs_review');
+  assert.match(missingEpisodes.parseError, /缺少分集号且未明确为全集/);
   content = JSON.stringify({ ...recognized, seasonNumber: 'invalid' });
   await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
-  // 剧集与电影均强制要求明确年份，且剧集不允许年份区间。
   content = JSON.stringify({ ...recognized, releaseYear: null });
-  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  assert.equal((await service.analyze(melody)).parseStatus, 'needs_review');
   content = JSON.stringify({ ...recognized, releaseYear: '2024,2026' });
-  await assert.rejects(() => service.analyze(melody), /响应不符合预期/);
+  assert.equal((await service.analyze(melody)).parseStatus, 'needs_review');
 
-  // 校验电影结构化输出（兼容单部电影、带跨年起止年份的电影合集）以及冲突/缺年份/同年合集拒绝。
+  // 校验电影结构化输出（兼容单部电影、带跨年起止年份的电影合集）以及非法格式拒绝与业务冲突降级。
   const movieSample = {
     mediaType: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', releaseYear: '2026',
     seasonNumber: null, episodes: '', resolution: '2160p', videoCodec: 'H265', audioCodec: 'AAC',
@@ -204,25 +210,24 @@ test('DeepSeek receives only the title and validates structured output', async t
     await service.analyze('SAW.1-8.2004-2017.BluRay.1080p.DTS-HD.MA.7.1.x265.10bit-BeiTai'),
     collectionSample,
   );
-  // 同年多部合集、倒序区间或缺少明确年份时拒绝 parsed。
+  // 同年多部合集、倒序区间属于格式非法，仍抛异常；缺少明确年份或字段业务冲突降级为 needs_review。
   content = JSON.stringify({ ...collectionSample, releaseYear: '2024,2024' });
   await assert.rejects(() => service.analyze('Some.1-2.2024-2024.1080p'), /响应不符合预期/);
   content = JSON.stringify({ ...collectionSample, releaseYear: '2017,2004' });
   await assert.rejects(() => service.analyze('SAW.1-8.2017-2004.1080p'), /响应不符合预期/);
   content = JSON.stringify({ ...movieSample, releaseYear: null });
-  await assert.rejects(() => service.analyze('[电影]Without Remorse 2160p'), /响应不符合预期/);
+  assert.equal((await service.analyze('[电影]Without Remorse 2160p')).parseStatus, 'needs_review');
   const noYearReview = { ...movieSample, releaseYear: null, parseStatus: 'needs_review', parseError: '标题缺少明确的发行年份' };
   content = JSON.stringify(noYearReview);
   assert.deepEqual(await service.analyze('[电影]指环王三部曲 1080p BluRay x265-Group'), noYearReview);
-  // 电影不得带季号、集号或整季标记。
   content = JSON.stringify({ ...movieSample, seasonNumber: '01' });
-  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+  assert.equal((await service.analyze('[电影]Without Remorse 2026')).parseStatus, 'needs_review');
   content = JSON.stringify({ ...movieSample, episodes: '01' });
-  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+  assert.equal((await service.analyze('[电影]Without Remorse 2026')).parseStatus, 'needs_review');
   content = JSON.stringify({ ...movieSample, isSeasonPackCandidate: true });
-  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+  assert.equal((await service.analyze('[电影]Without Remorse 2026')).parseStatus, 'needs_review');
   content = JSON.stringify({ ...movieSample, mediaType: null });
-  await assert.rejects(() => service.analyze('[电影]Without Remorse 2026'), /响应不符合预期/);
+  assert.equal((await service.analyze('[电影]Without Remorse 2026')).parseStatus, 'needs_review');
 });
 
 test('local recognition supports known movies and cross-year movie collections across site prefixes and rejects conflicts', async () => {

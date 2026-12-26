@@ -54,24 +54,41 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
   const multiSeason = Boolean(normalizedSeasons?.includes(','));
   const movieCollection = isMovieCollectionYear(normalizedReleaseYear);
   const hasName = Boolean(name || nameZh);
-  if (mediaType === 'series' && movieCollection) {
-    throw new Error(invalidResponse);
-  }
-  if (parseStatus === 'parsed') {
-    // 剧集、单部电影与电影合集均强制要求提取到明确年份，缺少年份时不得入库。
-    if (!hasName || !normalizedReleaseYear || parseError !== null) throw new Error(invalidResponse);
-    if (mediaType === 'movie') {
+  let finalStatus: RssTitleAnalysis['parseStatus'] = parseStatus;
+  let finalError: string | null = parseError?.trim() ?? null;
+
+  if (finalStatus === 'parsed') {
+    // 响应字段类型合法但未满足自动入库的业务完整性条件时，降级为 needs_review 而非抛上游服务故障，避免阻塞整源扫描。
+    let downgradeReason: string | null = null;
+    if (mediaType === 'series' && movieCollection) {
+      downgradeReason = '剧集不支持跨年年份区间';
+    } else if (!hasName) {
+      downgradeReason = '作品名称不明确';
+    } else if (!normalizedReleaseYear) {
+      downgradeReason = '标题缺少明确的发行年份';
+    } else if (mediaType === 'movie') {
       if (normalizedSeasons !== null || normalized !== '' || isSeasonPackCandidate) {
-        throw new Error(invalidResponse);
+        downgradeReason = '电影信息包含季号或集号冲突';
       }
     } else if (mediaType === 'series') {
-      if (normalizedSeasons === null || (!normalized && !isSeasonPackCandidate) || (multiSeason && !isSeasonPackCandidate)) {
-        throw new Error(invalidResponse);
+      if (normalizedSeasons === null) {
+        downgradeReason = '剧集缺少明确的季号';
+      } else if (multiSeason && !isSeasonPackCandidate) {
+        downgradeReason = '多季剧集未明确为全集';
+      } else if (!normalized && !isSeasonPackCandidate) {
+        downgradeReason = '剧集缺少分集号且未明确为全集';
       }
     } else {
+      downgradeReason = '无法确定媒体类型';
+    }
+
+    if (downgradeReason) {
+      finalStatus = 'needs_review';
+      finalError = finalError || downgradeReason;
+    } else if (finalError !== null) {
       throw new Error(invalidResponse);
     }
-  } else if (!parseError) {
+  } else if (!finalError) {
     throw new Error(invalidResponse);
   }
   const spec = (category: TechnicalCategory, value: string | null) => value === null ? null : canonicalSpec(category, value);
@@ -82,7 +99,7 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
     resolution: spec('resolution', resolution), videoCodec: spec('videoCodec', videoCodec),
     audioCodec: spec('audioCodec', audioCodec), releaseGroup: releaseGroup?.trim() ?? null,
     dynamicRanges: [...new Set(dynamicRanges.map(value => canonicalSpec('dynamicRange', value)))],
-    isSeasonPackCandidate, parseStatus, parseError: parseError?.trim() ?? null,
+    isSeasonPackCandidate, parseStatus: finalStatus, parseError: finalError,
   };
 }
 

@@ -580,3 +580,60 @@ test('cleanRssDescription strips MediaInfo/screenshot tails and planRssDownloads
   const thirdPlan = planRssDownloads([thirdCandidate], secondPlan.updatedMedia, [...firstPlan.pending, ...secondPlan.pending]);
   assert.equal(thirdPlan.updatedMedia.length, 0);
 });
+
+test('single analysis_error does not head-of-line block later articles while 3 consecutive errors circuit-break the feed', async () => {
+  const h = matchHarness();
+  h.items.splice(0, h.items.length, {
+    uid: 'a',
+    name: 'Feed a',
+    articles: [
+      { ...entry('C', 'a').article, date: '2026-12-26T05:00:00Z' },
+      { ...entry('A', 'a').article, date: '2026-12-26T05:10:00Z' },
+    ],
+  });
+  h.failures.analysis = true;
+  // 第 1 篇 C 失败后不应阻断排在后面的正常剧集 A，A 正常入队并写入游标，C 计入 failed 下轮重试。
+  const firstRound = await h.service.scan(() => false);
+  assert.equal(firstRound.failed, 1);
+  assert.equal(firstRound.queued, 1);
+  assert.equal(h.rows.length, 1);
+  assert.equal(h.rows[0].title, 'A');
+
+  // 连续 3 篇均抛出识别异常时触发本轮熔断，不再调用第 4 篇。
+  const calls = [];
+  const circuitService = new RssDownloadMatchService(
+    { snapshot: async () => ({ settings: h.settings, options: h.dictionary }) },
+    {
+      readDownloadSnapshot: async () => ({
+        clientKey: 'qbt-home',
+        items: [{
+          uid: 'a',
+          name: 'Feed a',
+          articles: ['BAD1', 'BAD2', 'BAD3', 'GOOD4'].map((id, idx) => ({
+            ...entry(id, 'a').article,
+            date: `2026-12-26T06:0${idx}:00Z`,
+          })),
+        }],
+        categories,
+      }),
+    },
+    {
+      inspect: async title => {
+        calls.push(title);
+        if (title.startsWith('BAD')) throw new Error('upstream down');
+        return analysis;
+      },
+    },
+    {
+      getRepository: async () => ({ find: async () => [], findBy: async () => [], insert: async () => {} }),
+      transaction: async work => work({ getRepository: () => ({ findOne: async () => ({ value: h.settings }), find: async () => [], findBy: async () => [], insert: async () => {} }) }),
+    },
+    { get: async () => null, set: async () => {} },
+    { getMany: async () => new Map() },
+    { deliver: async () => new Set() },
+  );
+  const broken = await circuitService.scan(() => false);
+  assert.deepEqual(calls, ['BAD1', 'BAD2', 'BAD3']);
+  assert.equal(broken.failed, 3);
+  assert.equal(broken.queued, 0);
+});
