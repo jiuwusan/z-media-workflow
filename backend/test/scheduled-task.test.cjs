@@ -23,10 +23,10 @@ const {
   previewCronDates,
 } = require('../src/util/cron');
 
-test('standard 5-field cron parser validates syntax, OR day semantics, leap years, and previews', () => {
+test('standard 5-field cron parser validates syntax, OR day semantics, leap years, MON-FRI/L extensions, and previews', () => {
   assert.equal(normalizeCronExpression('  */15   *  *   *  * '), '*/15 * * * *');
-  assert.deepEqual(parseCronExpression('0 3 * * 7').daysOfWeek, [0]);
-  assert.deepEqual(parseCronExpression('0 3 * * 0-7').daysOfWeek, [0, 1, 2, 3, 4, 5, 6]);
+  assert.equal(normalizeCronExpression('0 3 * * 7'), '0 3 * * 7');
+  assert.equal(normalizeCronExpression('0 3 * * 0-7'), '0 3 * * 0-7');
 
   // 常规每 15 分钟对齐到整分，严格晚于 from。
   const base = new Date(2026, 11, 26, 10, 15, 0, 0); // 2026-12-26 10:15:00
@@ -56,6 +56,14 @@ test('standard 5-field cron parser validates syntax, OR day semantics, leap year
   assert.equal(leap.getHours(), 8);
   assert.equal(leap.getMinutes(), 30);
 
+  // 支持 croner 提供的英文星期缩写（MON-FRI）与月末（L）。
+  const weekday = nextCronDate('0 9 * * MON-FRI', new Date(2026, 11, 26, 0, 0, 0, 0));
+  assert.equal(weekday.getDate(), 28);
+  assert.equal(weekday.getDay(), 1);
+  const lastDay = nextCronDate('0 3 L * *', new Date(2026, 11, 26, 0, 0, 0, 0));
+  assert.equal(lastDay.getMonth(), 11);
+  assert.equal(lastDay.getDate(), 31);
+
   // 连续预览 5 次整点。
   const preview = previewCronDates('0 * * * *', 5, new Date(2026, 11, 26, 10, 5, 0, 0));
   assert.deepEqual(preview.map(date => date.getHours()), [11, 12, 13, 14, 15]);
@@ -63,11 +71,11 @@ test('standard 5-field cron parser validates syntax, OR day semantics, leap year
   // 校验各类非法表达式与永不触发日期。
   assert.throws(() => parseCronExpression('* * * *'), /标准 5 位/);
   assert.throws(() => parseCronExpression('0 * * * * *'), /标准 5 位/);
-  assert.throws(() => parseCronExpression('60 * * * *'), /0 至 59/);
-  assert.throws(() => parseCronExpression('0 24 * * *'), /0 至 23/);
-  assert.throws(() => parseCronExpression('*/0 * * * *'), /步进值必须大于 0/);
-  assert.throws(() => parseCronExpression('5-2 * * * *'), /不能大于结束值/);
-  assert.throws(() => parseCronExpression('0 0 31 2 *'), /未来 4 年内没有可触发/);
+  assert.throws(() => parseCronExpression('60 * * * *'), /Cron 表达式无效/);
+  assert.throws(() => parseCronExpression('0 24 * * *'), /Cron 表达式无效/);
+  assert.throws(() => parseCronExpression('*/0 * * * *'), /Cron 表达式无效/);
+  assert.throws(() => parseCronExpression('5-2 * * * *'), /Cron 表达式无效/);
+  assert.throws(() => parseCronExpression('0 0 31 2 *'), /没有可触发的未来时间/);
 
   // 历史配置平滑转换。
   assert.equal(intervalMinutesToCron(1, '*/15 * * * *'), '* * * * *');

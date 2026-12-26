@@ -107,7 +107,7 @@
       <p>引入统一的后端定时任务调度与可观测性模块，并在主菜单「系统管理」下新增「定时任务」页面，集中查看、启停、配置、手动触发和审计周期性业务定时作业。</p>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v1.3</code></span>
+        <span><strong>当前版本：</strong><code>v1.4</code></span>
         <span><strong>文档状态：</strong>已实现</span>
         <span><strong>最后更新：</strong><time datetime="2026-12-26">2026-12-26</time></span>
         <span><strong>关联文档：</strong><a href="RSS 下载.html">RSS 下载</a> · <a href="完结剧集到期自动清理与屏蔽.html">到期自动清理</a> · <a href="媒体识别.html">媒体识别</a></span>
@@ -142,6 +142,12 @@
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.4</code></th>
+                <td>2026-12-26</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>Cron 解析与预览引擎切换为零传递依赖成熟库 <code>croner</code>（仍严格限定标准 5 位分钟级语法及日/周 OR 语义），同时额外支持 <code>MON-FRI</code> 英文缩写与 <code>L</code> 月末等标准扩展；对外接口与数据库结构不变。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.3</code></th>
                 <td>2026-12-26</td>
