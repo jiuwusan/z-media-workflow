@@ -108,15 +108,39 @@
 <body>
   <article class="document">
     <header class="cover">
-      <p class="meta">Z Media Workflow · 需求文档待确认 · 2026-12-10</p>
+      <p class="meta">所属项目：Z Media Workflow · 当前版本：<code>v1.1</code> · 文档状态：已实现 · 最后更新：2026-12-27</p>
       <h1>RSS 下载</h1>
       <p>从 RSS 文章标题提取媒体信息，按一套全局下载偏好筛选种子和文件。规则命中后先保存记录和命中理由，再由后台队列向 qBittorrent 添加。完整一季下载完成后替换本模块管理的对应分集。</p>
     </header>
     <nav class="index" aria-label="文档目录">
-      <a href="#scope">范围与流程</a><a href="#parse">AI 识别策略</a><a href="#title-prompt">标题解析提示词</a><a href="#data-model">数据模型</a><a href="#preferences">筛选与下载</a><a href="#download-sequence">种子添加交互图</a>
+      <a href="#changelog">版本记录</a><a href="#scope">范围与流程</a><a href="#parse">AI 识别策略</a><a href="#title-prompt">标题解析提示词</a><a href="#data-model">数据模型</a><a href="#preferences">筛选与下载</a><a href="#download-sequence">种子添加交互图</a>
       <a href="#redis-queue">Redis 队列</a><a href="#torrent-sync">状态同步</a><a href="#notification-settings">通知配置</a><a href="#replace">整季替换</a><a href="#design">页面设计</a><a href="#acceptance">验收标准</a><a href="#steps">开发步骤</a><a href="#media-split-steps">数据库基线</a><a href="#redis-queue-steps">队列验收</a><a href="#notification-steps">通知配置开发步骤</a><a href="#active-downloads-steps">下载中列表开发步骤</a>
     </nav>
     <main>
+      <section id="changelog">
+        <h2>版本变更记录</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col" style="width:10%">版本</th><th scope="col" style="width:14%">变更日期</th><th scope="col" style="width:12%">状态</th><th scope="col">变更摘要与影响范围</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>v1.1</code></th>
+                <td>2026-12-27</td>
+                <td>已实现</td>
+                <td>简化整季替换流程并闭环 <code>rss_media.mixed_dir</code> 清理：收到全季下载完成通知后直接清理同 <code>mediaId</code> 旧分集种子与记录（仅保留防误删新全集的路径/哈希底线），并持续按非空 <code>mixed_dir</code> 联动删除 Jellyfin 残留分集空壳目录，确认无残留后自动将 <code>rss_media.mixed_dir</code> 置空，支持失败重试与历史存量自动补清。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.0</code></th>
+                <td>2026-12-10</td>
+                <td>历史</td>
+                <td>基线版本：RSS 订阅筛选、AI 解析与媒体参数字典、Redis 下载队列、qBittorrent 回调通知、下载中页签、文件清单内联展示及整季替换基础能力。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
       <section id="scope">
         <h2>范围与流程</h2>
         <p>管理员从主菜单的「RSS 下载」进入，入口位于「RSS 管理」下方。预览和后台扫描都使用 qBittorrent 当前的全部根目录订阅，共用一套下载偏好。新建根目录订阅从下一次预览或扫描起自动纳入。自动下载默认关闭，关闭时仍可使用只读预览。</p>
@@ -635,15 +659,14 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
       </section>
 
       <section id="replace">
-        <h2>整季替换与分集清理</h2>
+        <h2>整季替换与分集清理（v1.1 修订）</h2>
         <p><strong>全集指同一部剧的完整一季。</strong> 例如第 2 季覆盖第 1 至 12 集即可单独处理。第 1 季及后续季的任务和文件各自保留。</p>
         <ol>
-          <li><strong>确认整季完成。</strong> 标题中的「全集」「全 12 集」「全季」等表述用于识别整季候选，明确跨季的标题待确认。替换以 qBittorrent 的整季任务状态和已选文件的下载进度为准，无需逐集比对整季和分集的文件。</li>
-          <li><strong>下载全集。</strong> 整季候选通过同一套下载偏好后以 <code>type = season</code> 入队，使用「全集分类」。这时媒体的 <code>isEnded</code> 为 <code>true</code>，后续同季分集和全集候选跳过匹配。已存在的分集暂时保留。</li>
-          <li><strong>清理分集与联动移除 Jellyfin 旧条目。</strong> 整季经回查更新为 <code>completed</code> 后，按同一 <code>mediaId</code> 查找旧分集记录，核对任务归属且内容路径不与新全集目录重叠后，直接清理旧分集种子、文件和下载记录（含仍处于下载中、断种或位于未完成目录的旧分集）。当该剧季关联的全部旧分集下载记录均已清理完毕后，自动连接 Jellyfin 定位对应的旧分集目录条目（严格位于剧集媒体库下、精确匹配 <code>rss_media.mixed_dir</code> 或已删旧分集内容路径、且绝不与新全集或任何现存任务路径重叠），调用 <code>DELETE /Items/{seriesId}</code> 彻底移除残留的 <code>.nfo</code>/海报及 0 集空壳剧集，并同步将 <code>media_recognition_records</code> 中对应条目状态更新为 <code>removed</code>。Jellyfin 未配置或暂时不可用时不回滚已完成的 qBittorrent 清理，失败时降级刷新对应剧集库。</li>
-          <li><strong>处理异常。</strong> 整季任务失败或完成状态未通过核对时，旧分集继续保留，<code>isEnded</code> 仍为 <code>true</code>，直到最后一条全集下载记录被删除。发行年份不明、内容路径与新全集重叠、任务归属不明时保留旧任务。清理失败显示原因，后台会再次核对，也可在记录页手动复查。</li>
+          <li><strong>下载全集。</strong> 整季候选通过同一套下载偏好后以 <code>type = season</code> 入队，使用「全集分类」。这时媒体的 <code>isEnded</code> 为 <code>true</code>，后续同季分集和全集候选跳过匹配。已存在的分集在全集下载完成前暂时保留。</li>
+          <li><strong>收到全季完成通知后直接清理旧分集种子与记录。</strong> 全季记录更新为 <code>completed</code> 后立即触发替换（并由后台轮询兜底重试）：按同一 <code>mediaId</code> 查出全部旧分集记录，不再做逐文件优先级或二次快照核对，仅保留防误删新全集的最小底线（非同哈希、非多记录共享哈希、旧分集路径不与新全集 <code>contentPath</code> 重叠），直接调用 qBittorrent 删除旧分集种子及文件（种子已不存在时跳过），并删除对应 <code>rss_downloads</code> 记录与缓存。</li>
+          <li><strong>闭环清理 Jellyfin <code>mixed_dir</code> 残留并置空标记。</strong> 当该 <code>mediaId</code> 已无剩余分集下载记录，且本轮清理过分集或 <code>rss_media.mixed_dir</code> 仍非空时，连接 Jellyfin 剧集库按相对路径精确匹配 <code>rss_media.mixed_dir</code>（及已删旧分集内容路径），确认不与新全集目录、<code>root_dir</code> 或现存 qBittorrent 种子路径重叠后，调用 <code>DELETE /Items/{seriesId}</code> 彻底移除旧分集目录及 0 集空壳，并同步将 <code>media_recognition_records</code> 中对应条目更新为 <code>removed</code>。确认 Jellyfin 全部匹配条目已删除或已不存在且无种子占用后，原子将 <code>rss_media.mixed_dir</code> 置为 <code>null</code>；置空后后续轮询直接跳过，不再产生额外查询。</li>
+          <li><strong>失败自动重试与存量补清。</strong> 若删除旧种子、删除数据库记录或调用 Jellyfin 删除时发生瞬时故障，保留对应分集记录或 <code>rss_media.mixed_dir</code>，由后台轮询自动重试；上线前遗留的历史 <code>mixed_dir</code> 空壳也会在首轮核对中自动补清并置空。</li>
         </ol>
-        <p>清理旧任务时按记录来源核对任务归属，并确认其内容路径不与新全集重叠（不再要求旧分集完成或校验保存目录隔离）。确认 qBittorrent 已受理删除种子及文件的请求，且回查不到旧种子后，删除对应的旧分集数据库记录和 Redis 清理状态。qBittorrent 删除结果无法确认时保留记录并显示原因。数据库删除失败时，后台后续重试。整季记录保留已确认的 <code>episodes</code>。</p>
       </section>
 
       <section id="design">

@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
-import { In, IsNull, Not } from 'typeorm';
+import { In } from 'typeorm';
 import type { Repository } from 'typeorm';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
 import type { RecognitionLibrary } from '../model/media-recognition.model';
@@ -7,11 +7,12 @@ import type { RssDownloadSettings } from '../model/rss-download-preferences.mode
 import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
 import type { QBittorrentQueueTorrent, RssReplacementState } from '../model/rss-download-queue.model';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
+import { RssMedia } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { jellyfinSearchTerms, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { relatedMediaPath } from '../util/media-completion-path';
-import { reviewSeasonCompletion, storageOverlaps } from '../util/rss-download-replacement';
-import { ownsRssTorrent, startedRssStatuses } from '../util/rss-queue-records';
+import { storageOverlaps } from '../util/rss-download-replacement';
+import { startedRssStatuses } from '../util/rss-queue-records';
 import { DatabaseService } from './database.service';
 import { JellyfinService } from './jellyfin.service';
 import type { JellyfinClient, JellyfinSeriesSummary } from './jellyfin.service';
@@ -23,13 +24,13 @@ import { SystemConfigService } from './system-config.service';
 import { WorkflowNotificationService } from './workflow-notification.service';
 
 const pollDelay = 60000;
-const replacementUnavailableReason = '整季核对暂不可用，将在下一轮重试';
-const complete = /^(?:uploading|stalledUP|queuedUP|forcedUP|stoppedUP|pausedUP)$/u;
+const replacementUnavailableReason = '整季替换清理暂不可用，将在下一轮重试';
 type EpisodeStatus = Extract<RssReplacementState, { kind: 'episode' }>['status'];
 
-/** 将待核对的整季与旧分集路径按哈希排序，便于识别核对期间的任务迁移。 */
-function storageSnapshot(tasks: QBittorrentQueueTorrent[]) {
-  return JSON.stringify(tasks.map(task => [task.hash, task.savePath, task.contentPath, task.downloadPath]).sort());
+/** 规范化相对目录名，去掉多余首尾斜杠并统一为正斜杠。 */
+function normalizeRelativeDir(value: string | null | undefined): string | null {
+  const normalized = value?.trim().replaceAll('\\', '/').replace(/^\/+|\/+$/gu, '') ?? '';
+  return normalized || null;
 }
 
 @Injectable()
@@ -49,63 +50,69 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     private readonly jellyfin?: JellyfinService,
   ) {}
 
-  /** 启动整季核对轮询。 */
+  /** 启动整季替换兜底轮询，补清失败或历史残留的旧分集与 Jellyfin mixed_dir。 */
   onApplicationBootstrap(): void { this.schedule(); }
 
-  /** 停止轮询，已写入的清理进度用于重启恢复。 */
+  /** 停止轮询。 */
   onApplicationShutdown(): void { this.stopped = true; clearTimeout(this.timer); }
 
-  /** 在队列锁内核对整季和旧任务；自动下载关闭时不执行清理。 */
+  /** 在队列锁内清理已完成全季对应的旧分集种子、下载记录及 Jellyfin mixed_dir；自动下载关闭时不执行清理。 */
   async runOnce(seasonId?: string, oldId?: string): Promise<boolean> {
     if (this.stopped || !(await this.configs.get<RssDownloadSettings>(rssDownloadConfigName))?.enabled) return false;
     return await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
       if (this.stopped || !(await this.preferences.snapshot()).settings.enabled) return false;
       const repository = await this.database.getRepository(RssMediaRecord);
       const seasons = await repository.find({
-        where: { ...(seasonId ? { id: seasonId } : {}), type: 'season', torrentHash: Not(IsNull()), status: 'completed' },
+        where: { ...(seasonId ? { id: seasonId } : {}), type: 'season', status: 'completed' },
         relations: { media: true },
       });
       if (!seasons.length) return true;
       let qb: QBittorrentDownloadClient | undefined;
+      let torrents: QBittorrentQueueTorrent[] | undefined;
       for (const season of seasons) {
         if (this.stopped) break;
+        if (!season.mediaId) continue;
         let states: Map<string, RssReplacementState> | undefined;
         try {
-          if (!season.mediaId || !season.torrentHash) continue;
-          states = await this.replacements.getMany([season.id]);
+          const rawMixedDir = season.media?.mixedDir ?? null;
+          const normalizedMixedDir = normalizeRelativeDir(rawMixedDir);
+          const episodes = await repository.findBy({
+            ...(oldId ? { id: oldId } : {}),
+            mediaId: season.mediaId,
+            type: 'episode',
+            status: In(startedRssStatuses),
+          });
+          // 稳态快速跳过：无旧分集记录且 mixed_dir 已清空时，不再请求 qBittorrent 或 Jellyfin。
+          if (!episodes.length && !normalizedMixedDir) continue;
+
+          states = await this.replacements.getMany([season.id, ...episodes.map(row => row.id)]);
           qb ??= await this.qbittorrent.connect();
-          const [task] = await qb.torrents({ hashes: season.torrentHash });
-          if (!task || !ownsRssTorrent(season, task) || await repository.countBy({ torrentHash: task.hash }) !== 1) {
-            await this.save(states, season, { kind: 'season', status: 'review', reason: '无法确认整季任务归属' });
-            continue;
-          }
-          if (task.progress !== 1 || !complete.test(task.state)) {
-            await this.save(states, season, { kind: 'season', status: 'waiting', reason: '等待整季任务下载完成' });
-            continue;
-          }
-          const completion = reviewSeasonCompletion(season.torrentFiles, await qb.files(task.hash), season.source === 'manual');
-          await this.save(states, season, { kind: 'season', ...completion });
-          if (completion.status !== 'verified') continue;
-          const episodes = await repository.findBy({ ...(oldId ? { id: oldId } : {}), mediaId: season.mediaId,
-            type: 'episode', status: In(startedRssStatuses) });
-          if (episodes.length) {
-            for (const [id, state] of await this.replacements.getMany(episodes.map(row => row.id))) states.set(id, state);
-          }
+          torrents ??= await qb.torrents();
+          const whole = season.torrentHash ? torrents.find(task => task.hash === season.torrentHash) : undefined;
+          const seasonContentPath = whole?.contentPath;
+          const seasonRootDir = normalizeRelativeDir(season.media?.rootDir);
+
+          await this.save(states, season, { kind: 'season', status: 'verified', reason: '整季已完成，执行旧分集清理' });
+
           let cleanedAny = false;
           const cleanedPaths = new Set<string>();
           for (const old of episodes) {
             if (this.stopped) break;
-            const state = states.get(old.id);
-            if (state?.status === 'removed' && (!state.submitted || state.seasonId !== season.id)) continue;
-            const cleanedPath = await this.cleanEpisode(repository, states, qb, season, old);
+            const cleanedPath = await this.cleanEpisode(repository, states, qb, torrents, season, seasonContentPath, old);
             if (cleanedPath !== null) {
               cleanedAny = true;
               if (cleanedPath) cleanedPaths.add(cleanedPath);
             }
           }
-          // 该剧季全部旧分集记录均已清理完毕后，再联动移除 Jellyfin 旧分集目录条目，避免残留 0 集空壳。
-          if (cleanedAny && !this.stopped && await repository.countBy({ mediaId: season.mediaId, type: 'episode' }) === 0) {
-            await this.cleanEpisodeJellyfinMedia(qb, season, task.contentPath, cleanedPaths);
+
+          // 当该剧季已无剩余旧分集记录，且本轮刚清理过分集或仍有未清空的 mixed_dir 时，联动清理 Jellyfin 旧分集目录并在确认无残留后置空 mixed_dir。
+          if (!this.stopped && (cleanedAny || normalizedMixedDir) && await repository.countBy({ mediaId: season.mediaId, type: 'episode' }) === 0) {
+            const jellyfinCleaned = await this.cleanEpisodeJellyfinMedia(qb, season, seasonContentPath, seasonRootDir, cleanedPaths);
+            if (jellyfinCleaned && rawMixedDir !== null) {
+              const mediaRepo = await this.database.getRepository(RssMedia);
+              await mediaRepo.update({ id: season.mediaId, mixedDir: rawMixedDir }, { mixedDir: null });
+              if (season.media) season.media.mixedDir = null;
+            }
           }
         } catch {
           this.logger.warn(replacementUnavailableReason);
@@ -118,7 +125,7 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     }) ?? false;
   }
 
-  /** 立即复查指定整季或旧分集，沿用后台的完整核对与删除条件。 */
+  /** 立即复查指定整季或旧分集，重新触发旧分集与 Jellyfin mixed_dir 清理。 */
   async recheck(id: string) {
     const repository = await this.database.getRepository(RssMediaRecord);
     const record = await repository.findOneBy({ id });
@@ -135,99 +142,65 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     return { id, replacement: await this.replacements.get(id) ?? null };
   }
 
-  /** 每次删除前重新核对当前实例的任务、文件和保存路径；成功移除记录时返回原内容路径（已提前移除时返回空串），否则返回 null。 */
+  /** 仅保留防误删新全集的最小底线（非同哈希、非共享哈希、路径不重叠），直接删除旧分集种子及下载记录。 */
   private async cleanEpisode(
-    repository: Repository<RssMediaRecord>, states: Map<string, RssReplacementState>, qb: QBittorrentDownloadClient,
-    season: RssMediaRecord, old: RssMediaRecord,
+    repository: Repository<RssMediaRecord>,
+    states: Map<string, RssReplacementState>,
+    qb: QBittorrentDownloadClient,
+    torrents: QBittorrentQueueTorrent[],
+    season: RssMediaRecord,
+    seasonContentPath: string | undefined,
+    old: RssMediaRecord,
   ): Promise<string | null> {
     const mark = (status: EpisodeStatus, reason: string, submitted?: boolean) =>
       this.save(states, old, { kind: 'episode', seasonId: season.id, status, reason, submitted }, season);
-    const previousState = states.get(old.id);
-    const previous = previousState?.kind === 'episode' ? previousState : null;
     try {
-      if (season.media?.releaseYear == null) { await mark('retained', '发行年份不明确，保留旧任务'); return null; }
-      if (!old.torrentHash || await repository.countBy({ torrentHash: old.torrentHash }) !== 1) {
-        await mark('retained', '旧任务哈希为空或与多个下载记录关联');
+      if (old.torrentHash && season.torrentHash && old.torrentHash === season.torrentHash) {
+        await mark('retained', '与新全集为同一种子，保留旧任务');
         return null;
       }
-      const library = await qb.torrents();
-      const target = library.find(task => task.hash === old.torrentHash);
-      const whole = library.find(task => task.hash === season.torrentHash);
-      if (!target) {
-        if (previous?.seasonId === season.id && ['deleting', 'removed', 'failed'].includes(previous.status)) {
-          if (!previous.submitted) { await mark('removed', '任务已移除，文件删除结果未能确认'); return null; }
-          await mark('removed', 'qBittorrent 已受理删除且任务已移除', true);
-          await this.deleteEpisodeRecord(repository, old, old.torrentHash);
-          return '';
+      if (old.torrentHash && await repository.countBy({ torrentHash: old.torrentHash }) !== 1) {
+        await mark('retained', '旧任务哈希与多个下载记录关联，保留旧任务');
+        return null;
+      }
+
+      let cleanedPath = '';
+      if (old.torrentHash) {
+        const targetIndex = torrents.findIndex(task => task.hash === old.torrentHash);
+        const target = targetIndex >= 0 ? torrents[targetIndex] : undefined;
+        if (target) {
+          // 严禁误删与新全集路径重叠的种子及文件。
+          if (target.contentPath && seasonContentPath && storageOverlaps(target.contentPath, seasonContentPath)) {
+            await mark('retained', '与新全集文件路径重叠，保留旧任务');
+            return null;
+          }
+          await mark('deleting', '正在删除旧分集种子与文件');
+          await qb.deleteTorrentWithFiles(target.hash);
+          cleanedPath = target.contentPath ?? '';
+          torrents.splice(targetIndex, 1);
         }
-        await mark('retained', 'qBittorrent 已找不到旧任务，无法核对文件');
-        return null;
       }
-      if (!whole || target.hash === whole.hash || !ownsRssTorrent(season, whole) || !ownsRssTorrent(old, target)) {
-        await mark('retained', '无法确认整季或旧任务归属');
-        return null;
-      }
-      if (whole.progress !== 1 || !complete.test(whole.state)) { await mark('waiting', '整季当前尚未完成'); return null; }
-      const seasonFiles = await qb.files(whole.hash);
-      if (reviewSeasonCompletion(season.torrentFiles, seasonFiles, season.source === 'manual').status !== 'verified') {
-        await mark('waiting', '整季文件选择或完成状态已变化');
-        return null;
-      }
-      // 整季已完成时允许直接清理尚未下完或位于未完成目录的旧分集，仅校验不与新全集内容目录重叠以防误删新全集。
-      if (target.contentPath && whole.contentPath && storageOverlaps(target.contentPath, whole.contentPath)) {
-        await mark('retained', '与新全集文件路径重叠，保留旧任务');
-        return null;
-      }
-      if (this.stopped || !(await this.preferences.snapshot()).settings.enabled) return null;
-      const fresh = await qb.torrents();
-      const pair = (tasks: QBittorrentQueueTorrent[]) => tasks.filter(task => task.hash === target.hash || task.hash === whole.hash);
-      const seasonStillComplete = fresh.some(task =>
-        task.hash === whole.hash && task.progress === 1 && complete.test(task.state) && ownsRssTorrent(season, task));
-      const oldStillOwned = fresh.some(task => task.hash === target.hash && ownsRssTorrent(old, task));
-      if (storageSnapshot(pair(fresh)) !== storageSnapshot([target, whole]) || !oldStillOwned || !seasonStillComplete) {
-        await mark('waiting', '核对期间任务或路径发生变化，等待重新检查');
-        return null;
-      }
-      if (previous?.seasonId === season.id && previous.status === 'deleting' && previous.submitted
-          && Date.now() - Date.parse(previous.updatedAt) >= pollDelay) {
-        await this.reportCleanup(season, old, 'qBittorrent 已受理删除，复查仍未确认旧任务移除');
-      }
-      await mark('deleting', '已核对旧任务，正在等待 qBittorrent 确认删除');
-      await qb.deleteTorrentWithFiles(target.hash);
-      await mark('deleting', 'qBittorrent 已受理删除请求，等待结果', true);
-      if (!(await qb.torrents({ hashes: target.hash })).length) {
-        await mark('removed', 'qBittorrent 已受理删除且任务已移除', true);
-        await this.deleteEpisodeRecord(repository, old, target.hash);
-        return target.contentPath ?? '';
-      }
-      return null;
+
+      await this.deleteEpisodeRecord(repository, old);
+      return cleanedPath;
     } catch {
-      const state = states.get(old.id);
-      const current = state?.kind === 'episode' ? state : null;
-      if (current?.status === 'removed' && current.submitted) {
-        this.logger.warn('旧分集记录清理暂不可用，将在下一轮重试');
-        await this.reportCleanup(season, old, 'qBittorrent 已移除旧任务，但下载记录清理未完成');
-      } else if (current?.status === 'deleting' || current?.status === 'failed') {
-        const reason = '无法确认清理结果，下一轮将重新核对任务';
-        await mark('failed', reason, current.submitted);
-        if (previous?.seasonId === season.id && previous.status === 'failed') await this.reportCleanup(season, old, reason);
-      } else {
-        await mark('waiting', '清理检查暂不可用，保留旧任务');
-      }
+      const reason = '旧分集清理失败，将在下一轮重试';
+      await mark('failed', reason);
       return null;
     }
   }
 
-  /** 清理旧分集在 Jellyfin 中残留的剧集目录条目（仅限严格位于分集目录且不与新全集或现存任务重叠的路径）。 */
+  /** 清理旧分集在 Jellyfin 中残留的 mixed_dir 条目；确认无残留且未被其他任务占用时返回 true 以便置空 rss_media.mixed_dir。 */
   private async cleanEpisodeJellyfinMedia(
     qb: QBittorrentDownloadClient,
     season: RssMediaRecord,
     seasonContentPath: string | undefined,
+    seasonRootDir: string | null,
     cleanedPaths: Set<string>,
-  ): Promise<void> {
-    if (!this.jellyfin || !seasonContentPath) return;
-    const mixedDir = season.media?.mixedDir?.trim().replaceAll('\\', '/').replace(/^\/+|\/+$/gu, '') || null;
-    if (!mixedDir && !cleanedPaths.size) return;
+  ): Promise<boolean> {
+    const mixedDir = normalizeRelativeDir(season.media?.mixedDir);
+    if (!mixedDir && !cleanedPaths.size) return true;
+    if (!this.jellyfin) return false;
 
     let client: JellyfinClient;
     try {
@@ -235,7 +208,7 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     } catch (error) {
       const text = error instanceof Error ? error.message : '';
       if (!text.includes('请先配置 Jellyfin')) this.logger.warn('整季替换清理 Jellyfin 旧分集目录时无法连接 Jellyfin');
-      return;
+      return false;
     }
 
     let libraries: RecognitionLibrary[];
@@ -243,10 +216,11 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     try {
       [libraries, remainingTorrents] = await Promise.all([client.libraries(), qb.torrents()]);
     } catch {
-      this.logger.warn('整季替换读取 Jellyfin 媒体库或 qBittorrent 任务失败，跳过旧分集空壳清理');
-      return;
+      this.logger.warn('整季替换读取 Jellyfin 媒体库或 qBittorrent 任务失败，等待下一轮重试');
+      return false;
     }
 
+    let blockedByOverlap = false;
     const selectMatches = (items: JellyfinSeriesSummary[]) => {
       const matches: Array<{ id: string; path: string; library: RecognitionLibrary }> = [];
       const seen = new Set<string>();
@@ -254,13 +228,17 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
         if (!item.path || seen.has(item.id)) continue;
         const located = relativeSeriesLibraryPath(libraries, item.path);
         if (!located) continue;
-        // 严禁误删当前全集目录或仍被其他 qBittorrent 任务占用的目录。
-        if (storageOverlaps(item.path, seasonContentPath)) continue;
-        if (remainingTorrents.some(torrent => torrent.contentPath && storageOverlaps(item.path!, torrent.contentPath))) continue;
         const relative = located.relativePath.replace(/^\/+|\/+$/gu, '');
         const matchedMixed = Boolean(mixedDir && relative === mixedDir);
         const matchedCleaned = [...cleanedPaths].some(cleanedPath => relatedMediaPath(cleanedPath, item.path!));
         if (!matchedMixed && !matchedCleaned) continue;
+        // 严禁误删新全集目录或仍被现存 qBittorrent 种子占用的目录；被占用时不置空 mixed_dir 以便后续补清。
+        if (seasonRootDir && relative === seasonRootDir) { blockedByOverlap = true; continue; }
+        if (seasonContentPath && storageOverlaps(item.path, seasonContentPath)) { blockedByOverlap = true; continue; }
+        if (remainingTorrents.some(torrent => torrent.contentPath && storageOverlaps(item.path!, torrent.contentPath))) {
+          blockedByOverlap = true;
+          continue;
+        }
         seen.add(item.id);
         matches.push({ id: item.id, path: item.path, library: located.library });
       }
@@ -271,15 +249,15 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     for (const term of jellyfinSearchTerms(season.media?.name ?? null, season.media?.nameZh ?? null)) {
       try {
         matches = selectMatches(await client.searchSeries(term));
-        if (matches.length) break;
+        if (matches.length || blockedByOverlap) break;
       } catch {
-        this.logger.warn('整季替换搜索 Jellyfin 旧分集条目失败');
-        return;
+        this.logger.warn('整季替换搜索 Jellyfin 旧分集条目失败，等待下一轮重试');
+        return false;
       }
     }
 
     // 搜索因译名或简繁差异未命中时，兜底读取全部剧集库按旧分集目录路径精确核对。
-    if (!matches.length) {
+    if (!matches.length && !blockedByOverlap) {
       const allSeries: JellyfinSeriesSummary[] = [];
       const seenIds = new Set<string>();
       try {
@@ -291,25 +269,28 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
           }
         }
       } catch {
-        this.logger.warn('整季替换读取 Jellyfin 剧集列表失败');
-        return;
+        this.logger.warn('整季替换读取 Jellyfin 剧集列表失败，等待下一轮重试');
+        return false;
       }
       matches = selectMatches(allSeries);
     }
 
+    let allDeleted = !blockedByOverlap;
     const refreshLibraries = new Set<string>();
     for (const match of matches) {
       try {
         await client.deleteItem(match.id);
         await this.markRecognitionRemoved(match.id);
       } catch {
-        this.logger.warn('整季替换删除 Jellyfin 旧分集条目失败');
+        allDeleted = false;
+        this.logger.warn('整季替换删除 Jellyfin 旧分集条目失败，将在下一轮重试');
         refreshLibraries.add(match.library.id);
       }
     }
     for (const libraryId of refreshLibraries) {
       await client.refreshLibrary(libraryId).catch(() => undefined);
     }
+    return allDeleted;
   }
 
   /** 将已随整季替换移除的旧分集识别记录同步标记为 removed，失败不影响主流程。 */
@@ -322,13 +303,13 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     }
   }
 
-  /** 远端删除确认后再删除数据库记录，失败时保留 Redis 状态以便重试。 */
-  private async deleteEpisodeRecord(repository: Repository<RssMediaRecord>, old: RssMediaRecord, torrentHash: string): Promise<void> {
-    await repository.delete({ id: old.id, type: 'episode', status: In(startedRssStatuses), torrentHash });
+  /** 删除旧分集数据库记录并清理对应 Redis 替换缓存。 */
+  private async deleteEpisodeRecord(repository: Repository<RssMediaRecord>, old: RssMediaRecord): Promise<void> {
+    await repository.delete({ id: old.id, type: 'episode' });
     await this.replacements.delete(old.id);
   }
 
-  /** 保存实际发生变化的核对状态。 */
+  /** 保存实际发生变化的替换状态，并在命中异常条件时发送通知。 */
   private async save(
     states: Map<string, RssReplacementState>, record: RssMediaRecord,
     state: Omit<Extract<RssReplacementState, { kind: 'season' }>, 'updatedAt'> | Omit<Extract<RssReplacementState, { kind: 'episode' }>, 'updatedAt'>,
@@ -355,7 +336,7 @@ export class RssDownloadReplacementService implements OnApplicationBootstrap, On
     await this.alerts?.report({ kind: 'replacement', id: record.id, group: season.id, subject: title + episode, reason });
   }
 
-  /** 一轮结束后再调度，避免同进程内重叠核对。 */
+  /** 一轮结束后再调度，避免同进程内重叠执行。 */
   private schedule(): void {
     if (this.stopped) return;
     this.timer = setTimeout(async () => {
