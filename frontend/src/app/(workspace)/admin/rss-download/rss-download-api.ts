@@ -107,6 +107,12 @@ export type UnblockMediaResult = {
   isEnded: boolean; endedAt: string | null;
 };
 
+export type DeleteMediaResult = {
+  id: string; deleted: boolean;
+  deletedRecords: number; deletedTorrents: number; remainingRecords: number;
+  cleanupNote: string | null;
+};
+
 export type DownloadRecord = {
   id: string; displayName: string | null; seasonNumber: string | null; episodes: string; title: string | null; rssName: string | null;
   type: RssDownloadRecordType; phase: string | null;

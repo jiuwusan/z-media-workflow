@@ -111,6 +111,13 @@ export class RssDownloadController {
     return this.queue.unblockMedia(mediaId);
   }
 
+  /** 联动清理 qBittorrent 任务、本地文件与 Jellyfin 对应媒体后，彻底删除指定媒体记录。 */
+  @Delete('media/:mediaId')
+  @Header('Cache-Control', 'no-store')
+  deleteMedia(@Param('mediaId', ParseUUIDPipe) mediaId: string) {
+    return this.retention.deleteMedia(mediaId);
+  }
+
   /** 只读返回本系统托管的活跃下载任务与 qBittorrent 实时进度摘要。 */
   @Get('active')
   @Header('Cache-Control', 'no-store')

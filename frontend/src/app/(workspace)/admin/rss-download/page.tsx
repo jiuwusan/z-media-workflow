@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { scheduledTasksRequest } from '../scheduled-tasks/scheduled-tasks-api';
 import type { ScheduledTaskItem, ScheduledTaskOverview } from '../scheduled-tasks/scheduled-tasks-api';
 import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatDownloadPercent, formatReleaseYear, formatSeasons, isMovieCollectionYear, matchesReleaseYearKeyword, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
-import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
+import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DeleteMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
 import { RssActiveDownloads } from './rss-active-downloads';
 import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
 import type { ParameterEdits } from './rss-media-parameters';
@@ -429,6 +429,40 @@ export default function RssDownloadPage() {
     }
   }
 
+  /** 联动清理 qBittorrent 任务、本地文件与 Jellyfin 媒体后彻底删除媒体记录。 */
+  async function deleteMedia(media: DownloadMedia) {
+    setMediaBusyId(media.id);
+    setMediaError('');
+    setMediaNotice(undefined);
+    try {
+      const result = await downloadRequest<DeleteMediaResult>('/media/' + media.id, 'DELETE');
+      if (result) {
+        if (result.deleted) {
+          setMediaItems(current => current.filter(item => item.id !== media.id));
+          if (selectedMedia.current?.id === media.id) closeRecords();
+          const summary = result.deletedRecords > 0 || result.deletedTorrents > 0
+            ? '已删除（清理 ' + result.deletedRecords + ' 条记录、' + result.deletedTorrents + ' 个下载任务）'
+            : '已删除该媒体记录';
+          setMediaNotice(result.cleanupNote
+            ? { type: 'warning', text: summary + '，提示：' + result.cleanupNote }
+            : { type: 'success', text: summary });
+        } else {
+          void loadMedia();
+          if (selectedMedia.current?.id === media.id) void loadRecords(media);
+          setMediaNotice({
+            type: 'warning',
+            text: '删除未完成：' + (result.cleanupNote ?? '仍有残留任务待清理，请稍后重试'),
+          });
+        }
+        void loadActive({ silent: true });
+      }
+    } catch (error) {
+      setMediaError(failureMessage(error));
+    } finally {
+      setMediaBusyId('');
+    }
+  }
+
   /** 关闭剧季详情和文件清单，停止接收当前详情请求的结果。 */
   function closeRecords() {
     recordRequest.current++;
@@ -635,6 +669,7 @@ export default function RssDownloadPage() {
               onToggleRetention={(media, keepForever) => void toggleRetention(media, keepForever)}
               onBlock={media => void blockMedia(media)}
               onUnblock={media => void unblockMedia(media)}
+              onDelete={media => void deleteMedia(media)}
             />
           </section> },
         { key: 'parameters', label: '媒体参数', children:
@@ -866,8 +901,8 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays }: {
   );
 }
 
-/** 展示媒体和剧季，提供保留状态、永久保留切换与一键屏蔽管理。 */
-function MediaList({ items, loading, busyId, page, pageSize, onPageChange, emptyText, retentionEnabled, retentionDays, showRecords, onToggleRetention, onBlock, onUnblock }: {
+/** 展示媒体和剧季，提供保留状态、永久保留切换、一键屏蔽与彻底删除管理。 */
+function MediaList({ items, loading, busyId, page, pageSize, onPageChange, emptyText, retentionEnabled, retentionDays, showRecords, onToggleRetention, onBlock, onUnblock, onDelete }: {
   items: DownloadMedia[]; loading: boolean; busyId: string;
   page: number; pageSize: number; onPageChange: (page: number) => void; emptyText: string;
   retentionEnabled: boolean; retentionDays: number;
@@ -875,10 +910,11 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
   onToggleRetention: (media: DownloadMedia, keepForever: boolean) => void;
   onBlock: (media: DownloadMedia) => void;
   onUnblock: (media: DownloadMedia) => void;
+  onDelete: (media: DownloadMedia) => void;
 }) {
   return (
     <Table<DownloadMedia> rowKey="id" size="small" tableLayout="fixed" loading={loading} dataSource={items}
-      pagination={{ current: page, pageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: onPageChange }} scroll={{ x: 820 }}
+      pagination={{ current: page, pageSize, hideOnSinglePage: true, showSizeChanger: false, onChange: onPageChange }} scroll={{ x: 864 }}
       locale={{ emptyText }}
       columns={[
         {
@@ -925,7 +961,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
           render: (_, media) => <MediaStatusTag media={media} retentionEnabled={retentionEnabled} retentionDays={retentionDays} />,
         },
         {
-          title: '操作', width: 224, align: 'right',
+          title: '操作', width: 268, align: 'right',
           render: (_, media) => {
             const busy = busyId === media.id;
             const isMovie = media.type === 'movie';
@@ -933,6 +969,15 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
             const title = (media.displayName ?? '未命名媒体') + (isMovie
               ? (yearLabel !== '-' ? ' ' + yearLabel : '')
               : ' ' + formatSeasons(media.seasonNumber));
+            const deleteConfirm = (
+              <Popconfirm title={'确认删除「' + title + '」？'}
+                description={media.status === 'blocked' || media.status === 'cleaned'
+                  ? '将清理可能残留的 qBittorrent 任务与 Jellyfin 媒体，并彻底删除该条媒体记录（不再保留历史或屏蔽记录）。'
+                  : '将删除关联的 qBittorrent 任务、本地文件、Jellyfin 对应媒体及本系统所有下载记录；不保留屏蔽规则，后续 RSS 若再次出现可能重新入库。'}
+                okText="确认删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => onDelete(media)}>
+                <Button type="link" size="small" danger loading={busy}>删除</Button>
+              </Popconfirm>
+            );
             if (media.status === 'blocked') {
               return (
                 <div className={styles.mediaActions}>
@@ -949,6 +994,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
                     okText="确认" cancelText="取消" onConfirm={() => onUnblock(media)}>
                     <Button type="link" size="small" loading={busy}>取消屏蔽</Button>
                   </Popconfirm>
+                  {deleteConfirm}
                 </div>
               );
             }
@@ -972,6 +1018,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
                   okText="确认屏蔽" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => onBlock(media)}>
                   <Button type="link" size="small" danger loading={busy}>屏蔽</Button>
                 </Popconfirm>
+                {deleteConfirm}
               </div>
             );
           },

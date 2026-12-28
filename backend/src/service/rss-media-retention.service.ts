@@ -302,6 +302,131 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
     return outcome;
   }
 
+  /** 彻底删除指定媒体记录：先核对并清理 qBittorrent 任务、本地文件与下载记录，再联动清理 Jellyfin 并移除 rss_media。 */
+  async deleteMedia(mediaId: string) {
+    const outcome = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+      const mediaRepo = await this.database.getRepository(RssMedia);
+      const recordRepo = await this.database.getRepository(RssMediaRecord);
+      const media = await mediaRepo.findOneBy({ id: mediaId });
+      if (!media) throw new NotFoundException('RSS 媒体记录不存在');
+
+      const records = await recordRepo.find({ where: { mediaId } });
+      if (records.some(row => row.status === 'submitting')) {
+        throw new ConflictException('该媒体有下载任务正在提交中，请稍后重试删除');
+      }
+
+      let deletedRecords = 0;
+      let deletedTorrents = 0;
+      const failures: string[] = [];
+      const pathsToRefresh: string[] = [];
+
+      const unhashed = records.filter(row => !row.torrentHash);
+      for (const row of unhashed) {
+        await this.discardRecordArtifacts(row.id);
+        await recordRepo.delete({ id: row.id });
+        deletedRecords++;
+      }
+
+      const hashed = records.filter((row): row is RssMediaRecord & { torrentHash: string } => Boolean(row.torrentHash));
+      if (hashed.length) {
+        let qb: QBittorrentDownloadClient | null = null;
+        let library: QBittorrentQueueTorrent[] | null = null;
+        try {
+          qb = await this.qbittorrent.connect();
+          library = await qb.torrents();
+        } catch {
+          failures.push('qBittorrent 暂不可用，仍有任务待清理，未删除媒体记录');
+        }
+
+        if (qb && library) {
+          let currentLibrary: QBittorrentQueueTorrent[] = library;
+          for (const row of hashed) {
+            const task = currentLibrary.find(item => item.hash === row.torrentHash);
+            if (!task) {
+              await this.discardRecordArtifacts(row.id);
+              await recordRepo.delete({ id: row.id });
+              deletedRecords++;
+              continue;
+            }
+            const verdict = await this.verifyTorrentForCleanup(recordRepo, row, task);
+            if (!verdict.ok) {
+              failures.push(verdict.reason);
+              continue;
+            }
+            this.collectRefreshPaths(pathsToRefresh, task);
+            try {
+              await qb.deleteTorrentWithFiles(task.hash);
+              const stillThere = await qb.torrents({ hashes: task.hash });
+              if (stillThere.length) {
+                failures.push('qBittorrent 未能确认任务已移除，请稍后重试删除');
+                continue;
+              }
+            } catch {
+              failures.push('删除 qBittorrent 任务或文件失败，请稍后重试删除');
+              continue;
+            }
+            await this.discardRecordArtifacts(row.id);
+            await recordRepo.delete({ id: row.id });
+            currentLibrary = currentLibrary.filter(item => item.hash !== task.hash);
+            deletedRecords++;
+            deletedTorrents++;
+          }
+        }
+      }
+
+      const endRecordType = media.type === 'movie' ? 'movie' : 'season';
+      if (failures.length > 0) {
+        const remaining = await recordRepo.find({ where: { mediaId }, order: { createdAt: 'ASC' } });
+        const oldestEnded = remaining.find(row => row.type === endRecordType) ?? null;
+        const cleanupNote = truncateNote(failures[0]);
+        await mediaRepo.update({ id: mediaId }, {
+          isEnded: Boolean(oldestEnded),
+          endedAt: oldestEnded?.createdAt ?? null,
+          cleanupNote,
+        });
+        return {
+          id: mediaId, deleted: false, deletedRecords, deletedTorrents,
+          remainingRecords: remaining.length, cleanupNote,
+        };
+      }
+
+      // 删除操作下 Jellyfin 未匹配到对应媒体视为已无残留，仅在连接/删除异常或存在歧义时返回提示。
+      const jellyfinNote = truncateNote(await this.cleanupJellyfinMedia(media, pathsToRefresh, true));
+
+      // 锁定配置行互斥并发 RSS 扫描与手动导入，复查确认无新增关联记录后再删除 rss_media，避免外键冲突。
+      const removed = await this.database.transaction(async manager => {
+        await manager.getRepository(SystemConfig).findOne({
+          where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
+        });
+        const txRecords = manager.getRepository(RssMediaRecord);
+        const remaining = await txRecords.find({ where: { mediaId }, order: { createdAt: 'ASC' } });
+        if (remaining.length > 0) {
+          const oldestEnded = remaining.find(row => row.type === endRecordType) ?? null;
+          const raceNote = '删除期间有新任务入库，请重试删除';
+          await manager.getRepository(RssMedia).update({ id: mediaId }, {
+            isEnded: Boolean(oldestEnded),
+            endedAt: oldestEnded?.createdAt ?? null,
+            cleanupNote: raceNote,
+          });
+          return { deleted: false, remainingRecords: remaining.length, cleanupNote: raceNote };
+        }
+        await manager.getRepository(RssMedia).delete({ id: mediaId });
+        return { deleted: true, remainingRecords: 0, cleanupNote: jellyfinNote };
+      });
+
+      return {
+        id: mediaId,
+        deleted: removed.deleted,
+        deletedRecords,
+        deletedTorrents,
+        remainingRecords: removed.remainingRecords,
+        cleanupNote: removed.cleanupNote,
+      };
+    });
+    if (!outcome) throw new ConflictException('下载队列正在处理，请稍后重试');
+    return outcome;
+  }
+
   /** 清理单部到期完结剧集：有对应 qBittorrent 任务则核对删除，随后统一执行 Jellyfin 搜索删除并标记 cleaned。 */
   private async cleanExpiredMedia(
     mediaRepo: Repository<RssMedia>,

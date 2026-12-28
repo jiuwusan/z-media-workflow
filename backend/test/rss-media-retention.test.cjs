@@ -53,6 +53,10 @@ function createHarness({
       if (target) Object.assign(target, patch);
       return { affected: target ? 1 : 0 };
     },
+    delete: async ({ id }) => {
+      const existed = media.delete(id);
+      return { affected: existed ? 1 : 0 };
+    },
   };
 
   const recordRepo = {
@@ -747,4 +751,116 @@ test('movie collection cleanup matches both start and end years in path and spar
   assert.equal(blocked.status, 'blocked');
   assert.equal(blocked.cleanupNote, null);
   assert.deepEqual(h.deletedJellyfinIds, [packItem1, packItem8]);
+});
+
+test('deleteMedia removes qBittorrent torrents, records, Jellyfin items, and rss_media while guarding submitting and qB failures', async () => {
+  const hashA = 'a'.repeat(40);
+  const jfId = '9'.repeat(32);
+
+  // 1. 正常活跃剧季：同时含无哈希记录与已入 qB 种子，联动清理 qB、Jellyfin、Redis 缓存与两张表。
+  const h = createHarness({
+    mediaList: [{
+      id: 'm-del-1', type: 'series', name: 'Delete Me', nameZh: '待删剧集',
+      releaseYear: '2026', seasonNumber: '01', isEnded: true, endedAt: endedRecent,
+      status: 'active', statusUpdatedAt: null, cleanupNote: null,
+    }],
+    recordsList: [
+      { id: 'r-del-1', mediaId: 'm-del-1', type: 'episode', source: 'rss', status: 'pending', rssName: 'FeedA', torrentHash: null, createdAt: endedRecent },
+      { id: 'r-del-2', mediaId: 'm-del-1', type: 'season', source: 'rss', status: 'completed', rssName: 'FeedA', torrentHash: hashA, createdAt: endedRecent },
+    ],
+    torrents: [
+      { hash: hashA, name: 'Delete.Me.S01.2026', savePath: '/media/tv', contentPath: '/media/tv/待删剧集.Delete.Me.S01.2026', tags: ['FeedA'] },
+    ],
+    jellyfinSeriesByTerm: new Map([['待删剧集', [
+      { id: jfId, name: '待删剧集', path: '/media/tv/待删剧集.Delete.Me.S01.2026' },
+    ]]]),
+  });
+  const res = await h.service.deleteMedia('m-del-1');
+  assert.deepEqual(res, {
+    id: 'm-del-1', deleted: true, deletedRecords: 2, deletedTorrents: 1, remainingRecords: 0, cleanupNote: null,
+  });
+  assert.equal(h.media.has('m-del-1'), false);
+  assert.equal(h.records.length, 0);
+  assert.deepEqual(h.deletedHashes, [hashA]);
+  assert.deepEqual(h.deletedJellyfinIds, [jfId]);
+  assert.deepEqual(h.discardedIds, ['r-del-1', 'r-del-2']);
+  assert.deepEqual(h.clearedReplacements, ['r-del-1', 'r-del-2']);
+  assert.deepEqual(h.recognitionUpdates.map(u => u.criteria.jellyfinItemId), [jfId]);
+
+  // 2. 已屏蔽且无下载记录、Jellyfin 已无残留的媒体：直接彻底删除 rss_media 且无告警提示。
+  const blockedHarness = createHarness({
+    mediaList: [{
+      id: 'm-del-blocked', type: 'series', name: 'Old Show', nameZh: '旧剧',
+      releaseYear: '1986', seasonNumber: '01', isEnded: false, endedAt: null,
+      status: 'blocked', statusUpdatedAt: endedRecent, cleanupNote: null,
+    }],
+    qbOffline: true,
+  });
+  const blockedRes = await blockedHarness.service.deleteMedia('m-del-blocked');
+  assert.deepEqual(blockedRes, {
+    id: 'm-del-blocked', deleted: true, deletedRecords: 0, deletedTorrents: 0, remainingRecords: 0, cleanupNote: null,
+  });
+  assert.equal(blockedHarness.media.has('m-del-blocked'), false);
+
+  // 3. 存在 submitting 任务时拒绝删除，保护媒体与下载记录。
+  const submittingHarness = createHarness({
+    mediaList: [{
+      id: 'm-del-sub', type: 'series', name: 'Busy', nameZh: '提交中',
+      releaseYear: '2026', seasonNumber: '01', isEnded: false, endedAt: null,
+      status: 'active', statusUpdatedAt: null, cleanupNote: null,
+    }],
+    recordsList: [
+      { id: 'r-sub', mediaId: 'm-del-sub', type: 'episode', source: 'rss', status: 'submitting', rssName: 'FeedA', torrentHash: null, createdAt: endedRecent },
+    ],
+  });
+  await assert.rejects(() => submittingHarness.service.deleteMedia('m-del-sub'), /正在提交中/);
+  assert.equal(submittingHarness.media.has('m-del-sub'), true);
+  assert.equal(submittingHarness.records.length, 1);
+
+  // 4. qBittorrent 不可用且存在带哈希记录时：不删除 rss_media 与带哈希记录，写入 cleanupNote 以便重试。
+  const offlineHarness = createHarness({
+    mediaList: [{
+      id: 'm-del-offline', type: 'series', name: 'Offline', nameZh: '离线测试',
+      releaseYear: '2026', seasonNumber: '01', isEnded: true, endedAt: endedRecent,
+      status: 'active', statusUpdatedAt: null, cleanupNote: null,
+    }],
+    recordsList: [
+      { id: 'r-off', mediaId: 'm-del-offline', type: 'season', source: 'rss', status: 'completed', rssName: 'FeedA', torrentHash: hashA, createdAt: endedRecent },
+    ],
+    qbOffline: true,
+  });
+  const offlineRes = await offlineHarness.service.deleteMedia('m-del-offline');
+  assert.equal(offlineRes.deleted, false);
+  assert.equal(offlineRes.remainingRecords, 1);
+  assert.match(offlineRes.cleanupNote, /qBittorrent 暂不可用/);
+  assert.equal(offlineHarness.media.has('m-del-offline'), true);
+  assert.equal(offlineHarness.media.get('m-del-offline').cleanupNote, offlineRes.cleanupNote);
+
+  // 5. qB 清理成功后 Jellyfin 删除失败：触发降级刷新，仍移除 rss_media 并返回提示。
+  const jfErrorHarness = createHarness({
+    mediaList: [{
+      id: 'm-del-jf', type: 'series', name: 'JfFail', nameZh: '清理提示',
+      releaseYear: '2026', seasonNumber: '01', isEnded: true, endedAt: endedRecent,
+      status: 'active', statusUpdatedAt: null, cleanupNote: null,
+    }],
+    recordsList: [
+      { id: 'r-jf', mediaId: 'm-del-jf', type: 'season', source: 'rss', status: 'completed', rssName: 'FeedA', torrentHash: hashA, createdAt: endedRecent },
+    ],
+    torrents: [
+      { hash: hashA, name: 'JfFail.S01.2026', savePath: '/media/tv', contentPath: '/media/tv/清理提示.JfFail.S01.2026', tags: ['FeedA'] },
+    ],
+    jellyfinSeriesByTerm: new Map([['清理提示', [
+      { id: jfId, name: '清理提示', path: '/media/tv/清理提示.JfFail.S01.2026' },
+    ]]]),
+    jellyfinState: 'delete_error',
+  });
+  const jfErrorRes = await jfErrorHarness.service.deleteMedia('m-del-jf');
+  assert.equal(jfErrorRes.deleted, true);
+  assert.equal(jfErrorRes.deletedTorrents, 1);
+  assert.match(jfErrorRes.cleanupNote, /已降级刷新媒体库/);
+  assert.equal(jfErrorHarness.media.has('m-del-jf'), false);
+  assert.deepEqual(jfErrorHarness.refreshedLibraries, ['lib-tv']);
+
+  // 6. 媒体不存在返回 404。
+  await assert.rejects(() => h.service.deleteMedia('non-existent'), /不存在/);
 });
