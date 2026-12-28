@@ -19,6 +19,15 @@ export type JellyfinMetadataUpdate = {
 export type JellyfinSeriesSummary = { id: string; name: string; path: string | null };
 export type JellyfinMovieSummary = { id: string; name: string; path: string | null };
 export type JellyfinSeasonSummary = { id: string; seasonNumber: number | null; path: string | null };
+export type JellyfinEpisodeSummary = {
+  id: string;
+  seriesId: string | null;
+  parentIndexNumber: number | null;
+  indexNumber: number | null;
+  indexNumberEnd: number | null;
+  path: string | null;
+  addedAt: string | null;
+};
 export type JellyfinLibrarySummary = { id: string; name: string; collectionType: string | null };
 export type JellyfinRemoteUser = {
   id: string;
@@ -242,6 +251,11 @@ export class JellyfinClient {
     await this.request('/Items/' + libraryId + '/Refresh?metadataRefreshMode=ValidationOnly&imageRefreshMode=None&replaceAllMetadata=false&replaceAllImages=false', {});
   }
 
+  /** 对单个剧集条目执行轻量目录验证刷新，用于补齐缺失季号后归季，不触发远程刮削覆盖。 */
+  async refreshSeriesValidation(seriesId: string): Promise<void> {
+    await this.refreshLibrary(encodeURIComponent(seriesId));
+  }
+
   /** 按关键词搜索剧集条目及其路径，供清理和屏蔽联动定位目标。 */
   async searchSeries(keyword: string): Promise<JellyfinSeriesSummary[]> {
     return this.searchMediaItems('Series', keyword);
@@ -296,6 +310,65 @@ export class JellyfinClient {
       if (items.length < limit) break;
     }
     return result;
+  }
+
+  /** 分页读取指定剧集库或单部剧集下的实体分集（自动排除缺失集虚拟占位）。 */
+  async episodePage(parentId: string, offset: number, limit: number, sortByDateCreatedDesc = false): Promise<JellyfinEpisodeSummary[]> {
+    const items = await this.items({
+      ParentId: parentId,
+      Recursive: 'true',
+      IncludeItemTypes: 'Episode',
+      IsMissing: 'false',
+      Fields: 'DateCreated,Path',
+      StartIndex: String(offset),
+      Limit: String(limit),
+      CollapseBoxSetItems: 'false',
+      ...(sortByDateCreatedDesc ? { SortBy: 'DateCreated,SortName', SortOrder: 'Descending,Ascending' } : {}),
+    });
+    const toInt = (value: unknown): number | null => (typeof value === 'number' && Number.isInteger(value) ? value : null);
+    return items.flatMap(item => {
+      const id = jellyfinId(item.Id);
+      if (!id) return [];
+      return [{
+        id,
+        seriesId: jellyfinId(item.SeriesId),
+        parentIndexNumber: toInt(item.ParentIndexNumber),
+        indexNumber: toInt(item.IndexNumber),
+        indexNumberEnd: toInt(item.IndexNumberEnd),
+        path: typeof item.Path === 'string' && item.Path.trim() ? item.Path : null,
+        addedAt: addedAt(item.DateCreated),
+      }];
+    });
+  }
+
+  /** 读取单部剧集下的全部实体分集，供手动纠正集号与刚确认识别后的定向检查使用。 */
+  async listSeriesEpisodes(seriesId: string): Promise<JellyfinEpisodeSummary[]> {
+    const result: JellyfinEpisodeSummary[] = [];
+    const seen = new Set<string>();
+    const limit = 200;
+    for (let offset = 0; offset < 10_000; offset += limit) {
+      const page = await this.episodePage(seriesId, offset, limit, false);
+      for (const item of page) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        result.push(item);
+      }
+      if (page.length < limit) break;
+    }
+    return result;
+  }
+
+  /** 增量写回分集缺失的季号与集号，保留其余元数据与原 LockData 状态。 */
+  async updateEpisodeNumbers(
+    itemId: string,
+    fields: { parentIndexNumber?: number; indexNumber?: number; indexNumberEnd?: number | null },
+  ): Promise<void> {
+    const current = await this.getItem(itemId);
+    const merged: Record<string, unknown> = { ...current };
+    if (fields.parentIndexNumber !== undefined) merged.ParentIndexNumber = fields.parentIndexNumber;
+    if (fields.indexNumber !== undefined) merged.IndexNumber = fields.indexNumber;
+    if (fields.indexNumberEnd !== undefined && fields.indexNumberEnd !== null) merged.IndexNumberEnd = fields.indexNumberEnd;
+    await this.request('/Items/' + encodeURIComponent(itemId), merged, 30_000, 'POST');
   }
 
   /** 读取指定剧集下的全部季条目，供合目录按季隔离删除时核对。 */

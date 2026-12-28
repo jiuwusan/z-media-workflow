@@ -13,6 +13,7 @@ import {
   minScheduledCheckIntervalMinutes,
 } from '../model/media-recognition.model';
 import type {
+  EpisodeNumberRepairResult,
   JellyfinMedia,
   MediaCompletionJob,
   MediaRecognitionExtra,
@@ -24,19 +25,23 @@ import type {
   RecognitionStatus,
 } from '../model/media-recognition.model';
 import { RssMedia } from '../model/rss-media.entity';
+import { parseEpisodeNumberFromPath } from '../util/episode-number';
 import { extractPathYears, relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { downloadRemotePoster } from '../util/rss-description';
 import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
-import type { JellyfinCandidate, JellyfinClient, JellyfinPosterImage } from './jellyfin.service';
+import type { JellyfinCandidate, JellyfinClient, JellyfinEpisodeSummary, JellyfinPosterImage } from './jellyfin.service';
 import { isLaterSeason, MediaRecognitionMatcherService } from './media-recognition-matcher.service';
 import { RedisService } from './redis.service';
 import { SystemConfigService } from './system-config.service';
 import { WorkflowNotificationService } from './workflow-notification.service';
 
 const pageSize = 50;
+const episodeRepairPageSize = 200;
+const maxEpisodeRepairPages = 100;
+const episodeCursorOverlapMs = 5 * 60 * 1_000;
 const confirmationTimeoutMs = 20 * 60 * 1_000;
 const retryCooldownMs = 24 * 60 * 60 * 1_000;
 const leaseMs = '60000';
@@ -401,6 +406,48 @@ export class MediaRecognitionService {
     }
   }
 
+  /** 手动纠正单部剧集下缺失季号/集号的实体分集，仅回填为 null 的字段且不锁库。 */
+  async repairSeriesEpisodes(libraryId: string, itemId: string): Promise<EpisodeNumberRepairResult> {
+    const [lock] = this.keys(libraryId);
+    const token = await this.claimManualLock(lock);
+    if (!token) throw new ConflictException('该媒体库正在处理识别，请稍后纠正集号');
+    try {
+      const repository = await this.database.getRepository(MediaRecognitionRecord);
+      const record = await repository.findOneBy({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+      if (!record) throw new NotFoundException('媒体识别记录不存在');
+      if (record.mediaType !== 'series') throw new BadRequestException('仅剧集支持纠正集号');
+      if (record.status === 'removed') throw new BadRequestException('已移除的剧集不支持纠正集号');
+      const client = await this.jellyfin.connect();
+      const paths = await client.mediaPaths([itemId]);
+      if (!paths.has(itemId)) throw new NotFoundException('Jellyfin 已移除此条目');
+
+      const episodes = await client.listSeriesEpisodes(itemId);
+      const processedIds = new Set<string>();
+      const seriesNeedRefresh = new Set<string>();
+      const renewLock = async () => {
+        await this.redis.evaluate(
+          "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end",
+          [lock], [token, leaseMs],
+        ).catch(() => undefined);
+      };
+      const outcome = await this.repairEpisodeBatch(client, episodes, processedIds, seriesNeedRefresh, itemId, renewLock);
+      for (const seriesId of seriesNeedRefresh) {
+        if (typeof client.refreshSeriesValidation === 'function') {
+          await client.refreshSeriesValidation(seriesId).catch(() => undefined);
+        }
+      }
+      return {
+        jellyfinItemId: itemId,
+        checked: episodes.length,
+        repaired: outcome.repaired,
+        skipped: outcome.skipped,
+        failed: outcome.failed,
+      };
+    } finally {
+      await this.releaseManualLock(lock, token);
+    }
+  }
+
   /** 已识别时回填当前作品，待重试时采用已有解析结果或上次查询条件。 */
   async manualFields(libraryId: string, itemId: string) {
     const { record } = await this.manualRecord(libraryId, itemId);
@@ -628,7 +675,10 @@ export class MediaRecognitionService {
       await this.register(library, task, focus);
       await this.scan(library, client, task);
       await this.recognizePending(library, client, task, focus.map(item => item.id));
-      await this.confirmPending(library, client, task, checkStartedAt);
+      const confirmedSeriesIds = await this.confirmPending(library, client, task, checkStartedAt);
+      if (library.mediaType === 'series') {
+        await this.repairMissingEpisodeNumbers(library, client, task, confirmedSeriesIds);
+      }
       output = { ...task, status: 'completed', finishedAt: new Date().toISOString() };
     } catch (error) {
       output = { ...task, status: 'failed', finishedAt: new Date().toISOString(),
@@ -638,10 +688,11 @@ export class MediaRecognitionService {
     return output;
   }
 
-  /** 按条目 ID 确认本轮开始前已提交的候选，独立于媒体库增量游标。 */
-  private async confirmPending(library: RecognitionLibrary, client: JellyfinClient, task: RecognitionCheck, checkStartedAt: Date) {
+  /** 按条目 ID 确认本轮开始前已提交的候选，独立于媒体库增量游标，并返回本轮新确认识别的条目 ID 列表。 */
+  private async confirmPending(library: RecognitionLibrary, client: JellyfinClient, task: RecognitionCheck, checkStartedAt: Date): Promise<string[]> {
     const repository = await this.database.getRepository(MediaRecognitionRecord);
     const scope = { jellyfinLibraryId: library.id, status: 'confirming' as const, lastAttemptAt: LessThan(checkStartedAt) };
+    const confirmedIds: string[] = [];
     let after: string | undefined;
     for (;;) {
       await this.saveTask(task);
@@ -650,7 +701,7 @@ export class MediaRecognitionService {
         select: { jellyfinItemId: true, lastAttemptAt: true, selectedCandidate: true, parsedName: true, sourceName: true },
         order: { jellyfinItemId: 'ASC' }, take: pageSize,
       });
-      if (!rows.length) return;
+      if (!rows.length) return confirmedIds;
       const providerIds = await client.mediaProviderIds(rows.map(row => row.jellyfinItemId)).catch(() => undefined);
       await this.saveTask(task);
       const now = new Date();
@@ -661,7 +712,10 @@ export class MediaRecognitionService {
         if (expected && matchesProviderIds(expected, providerIds?.get(row.jellyfinItemId))) {
           const saved = await repository.update(criteria, { status: 'recognized', recognizedAt: now, lastTaskId: task.id,
             message: 'Jellyfin 已应用所选候选' });
-          if (saved.affected === 1) task.recognized++;
+          if (saved.affected === 1) {
+            task.recognized++;
+            confirmedIds.push(row.jellyfinItemId);
+          }
         } else if (row.lastAttemptAt && now.getTime() - row.lastAttemptAt.getTime() >= confirmationTimeoutMs) {
           const message = providerIds?.has(row.jellyfinItemId) ? '确认超时，Jellyfin 条目未匹配本次候选' : '确认超时，暂无法读取 Jellyfin 条目';
           const saved = await repository.update(criteria, { status: 'retry', lastTaskId: task.id, message });
@@ -673,6 +727,127 @@ export class MediaRecognitionService {
       }
       after = rows.at(-1)?.jellyfinItemId;
     }
+  }
+
+  /** 在剧集库检查末尾自动纠正缺失季号/集号的实体分集：先定向复查本轮刚确认识别的剧集，再按 DateCreated 倒序时间游标增量扫描。 */
+  private async repairMissingEpisodeNumbers(
+    library: RecognitionLibrary,
+    client: JellyfinClient,
+    task: RecognitionCheck,
+    confirmedSeriesIds: string[],
+  ): Promise<void> {
+    if (typeof client?.episodePage !== 'function' || typeof client?.updateEpisodeNumbers !== 'function') return;
+    const processedIds = new Set<string>();
+    const seriesNeedRefresh = new Set<string>();
+    const renew = () => this.saveTask(task);
+
+    // 1. 本轮刚由 confirming 确认为 recognized 的剧集刚经历 ReplaceAllMetadata 全量刷新，先定向复查其全部分集。
+    if (typeof client.listSeriesEpisodes === 'function') {
+      for (const seriesId of new Set(confirmedSeriesIds)) {
+        await renew();
+        try {
+          const episodes = await client.listSeriesEpisodes(seriesId);
+          const outcome = await this.repairEpisodeBatch(client, episodes, processedIds, seriesNeedRefresh, seriesId, renew);
+          if (outcome.repaired > 0) task.repairedEpisodes = (task.repairedEpisodes ?? 0) + outcome.repaired;
+        } catch {
+          this.logger.warn(`剧集 ${seriesId} 确认识别后纠正集号失败，保留待手动处理`);
+        }
+      }
+    }
+
+    // 2. 按 DateCreated 倒序 + Redis 时间游标（含 5 分钟安全回看缓冲）增量扫描新入库实体分集；首次无游标时扫完一次全库清空存量。
+    const cursorKey = this.episodeCursorKey(library.id);
+    const cursor = typeof this.redis?.get === 'function' ? await this.redis.get(cursorKey) : null;
+    const cursorMs = cursor ? Date.parse(cursor) : Number.NaN;
+    const cutoffMs = Number.isFinite(cursorMs) ? cursorMs - episodeCursorOverlapMs : null;
+    let newestAddedAt: string | null = null;
+    let hadFailure = false;
+
+    try {
+      for (let pageIndex = 0; pageIndex < maxEpisodeRepairPages; pageIndex++) {
+        await renew();
+        const page = await client.episodePage(library.id, pageIndex * episodeRepairPageSize, episodeRepairPageSize, true);
+        if (!page.length) break;
+        if (pageIndex === 0) newestAddedAt = page.find(item => item.addedAt)?.addedAt ?? null;
+
+        let reachedCutoff = false;
+        const candidates: JellyfinEpisodeSummary[] = [];
+        for (const item of page) {
+          if (cutoffMs !== null && item.addedAt) {
+            const itemMs = Date.parse(item.addedAt);
+            if (Number.isFinite(itemMs) && itemMs < cutoffMs) {
+              reachedCutoff = true;
+              break;
+            }
+          }
+          candidates.push(item);
+        }
+
+        const outcome = await this.repairEpisodeBatch(client, candidates, processedIds, seriesNeedRefresh, null, renew);
+        if (outcome.repaired > 0) task.repairedEpisodes = (task.repairedEpisodes ?? 0) + outcome.repaired;
+        if (outcome.failed > 0) hadFailure = true;
+
+        if (reachedCutoff || page.length < episodeRepairPageSize) break;
+      }
+
+      if (!hadFailure && newestAddedAt && (!cursor || newestAddedAt > cursor) && typeof this.redis?.set === 'function') {
+        await this.redis.set(cursorKey, newestAddedAt);
+      }
+    } catch {
+      this.logger.warn(`媒体库 ${library.id} 分集集号增量扫描暂不可用，下次检查自动重试`);
+    }
+
+    // 3. 若有分集原本连季号都为空，补齐后对所属剧集触发一次 ValidationOnly 轻量刷新以归回对应季。
+    if (typeof client.refreshSeriesValidation === 'function') {
+      for (const seriesId of seriesNeedRefresh) {
+        await client.refreshSeriesValidation(seriesId).catch(() => undefined);
+      }
+    }
+  }
+
+  /** 对一批实体分集执行缺失季号/集号回填（仅补 null 字段，不覆写已有值、不加锁）。 */
+  private async repairEpisodeBatch(
+    client: JellyfinClient,
+    episodes: JellyfinEpisodeSummary[],
+    processedIds: Set<string>,
+    seriesNeedRefresh: Set<string>,
+    fallbackSeriesId: string | null,
+    onProgress?: () => Promise<void>,
+  ): Promise<{ repaired: number; skipped: number; failed: number }> {
+    let repaired = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const episode of episodes) {
+      if (processedIds.has(episode.id)) continue;
+      processedIds.add(episode.id);
+      const missingSeason = episode.parentIndexNumber === null;
+      const missingEpisode = episode.indexNumber === null;
+      if (!missingSeason && !missingEpisode) continue;
+      const parsed = parseEpisodeNumberFromPath(episode.path);
+      if (!parsed) {
+        skipped++;
+        continue;
+      }
+      const patch: { parentIndexNumber?: number; indexNumber?: number; indexNumberEnd?: number | null } = {};
+      if (missingSeason) patch.parentIndexNumber = parsed.season;
+      if (missingEpisode) {
+        patch.indexNumber = parsed.episode;
+        if (parsed.episodeEnd !== null) patch.indexNumberEnd = parsed.episodeEnd;
+      }
+      try {
+        if (onProgress) await onProgress();
+        await client.updateEpisodeNumbers(episode.id, patch);
+        repaired++;
+        if (missingSeason) {
+          const seriesId = episode.seriesId ?? fallbackSeriesId;
+          if (seriesId) seriesNeedRefresh.add(seriesId);
+        }
+      } catch {
+        failed++;
+        this.logger.warn(`分集 ${episode.id} 回填季号/集号失败，将在后续检查或手动纠正时重试`);
+      }
+    }
+    return { repaired, skipped, failed };
   }
 
   /** 按添加时间分页，在 MariaDB 提交每页后保存 Redis 续跑位置。 */
@@ -1004,5 +1179,10 @@ export class MediaRecognitionService {
   /** 返回单库的执行锁、最近任务和增量游标业务键。 */
   private keys(id: string) {
     return [mediaRecognitionLibraryLock(id), 'media-recognition:task:' + id, 'media-recognition:progress:' + id];
+  }
+
+  /** 返回剧集库分集集号增量纠正的时间游标业务键。 */
+  private episodeCursorKey(id: string) {
+    return 'media-recognition:episode-cursor:' + id;
   }
 }

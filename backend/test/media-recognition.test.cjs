@@ -19,6 +19,7 @@ const { DatabaseService } = require('../src/service/database.service');
 const { DeepSeekService } = require('../src/service/deepseek.service');
 const { candidatePosterUrl, JellyfinClient, JellyfinService } = require('../src/service/jellyfin.service');
 const { RssMedia } = require('../src/model/rss-media.entity');
+const { parseEpisodeNumberFromPath } = require('../src/util/episode-number');
 const { downloadRemotePoster, extractDescriptionPayload, isPublicHttpUrl } = require('../src/util/rss-description');
 const { MediaRecognitionCompletionService } = require('../src/service/media-recognition-completion.service');
 const { isLaterSeason, MediaRecognitionMatcherService } = require('../src/service/media-recognition-matcher.service');
@@ -1795,4 +1796,288 @@ test('MediaRecognitionScheduleService runs all libraries serially, skips errors,
   assert.ok(scheduler.timer);
   scheduler.onApplicationShutdown();
   assert.equal(scheduler.timer, undefined);
+});
+
+test('parseEpisodeNumberFromPath extracts strict SxxExx and multi-episode spans while rejecting codecs and non-standard names', () => {
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/MediasVol3/episodes/隐瞒之事.True.Love.in.Disguise.S01.2026.Mixed/隐瞒之事.True.Love.in.Disguise.S01E12.2026.1080p.WEB-DL.AAC.H264-HDSWEB.mkv'),
+    { season: 1, episode: 12, episodeEnd: null },
+  );
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/tv/Show/Show.s07e03.2020.mkv'),
+    { season: 7, episode: 3, episodeEnd: null },
+  );
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/tv/Show/Show.S01E01-E02.2026.mkv'),
+    { season: 1, episode: 1, episodeEnd: 2 },
+  );
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/tv/Show/Show.S01E01E03.2026.mkv'),
+    { season: 1, episode: 1, episodeEnd: 3 },
+  );
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/tv/Show/Show.S01E04-06.2026.mkv'),
+    { season: 1, episode: 4, episodeEnd: 6 },
+  );
+  // 编码/年份/超长跨度不被误判为多集结束集号。
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/tv/Show/Show.S01E05-2026.1080p.mkv'),
+    { season: 1, episode: 5, episodeEnd: null },
+  );
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/tv/Show/Show.S01E05-265.mkv'),
+    { season: 1, episode: 5, episodeEnd: null },
+  );
+  assert.deepEqual(
+    parseEpisodeNumberFromPath('/tv/Show/Show.S01E05-1080p.mkv'),
+    { season: 1, episode: 5, episodeEnd: null },
+  );
+  // 无标准季集标记或空路径返回 null。
+  assert.equal(parseEpisodeNumberFromPath('/tv/Show/Special.OVA.2026.mkv'), null);
+  assert.equal(parseEpisodeNumberFromPath('/tv/Show/EP05.2026.mkv'), null);
+  assert.equal(parseEpisodeNumberFromPath(null), null);
+});
+
+test('JellyfinClient episodePage, updateEpisodeNumbers, and refreshSeriesValidation preserve existing metadata without locking', async t => {
+  const requests = [];
+  const adminId = 'f'.repeat(32);
+  const seriesId = id(401);
+  const epId = id(402);
+  let storedEp = {
+    Id: epId,
+    Name: 'True.Love.in.Disguise.S01E09',
+    Overview: '保留简介',
+    ParentIndexNumber: 1,
+    IndexNumber: null,
+    LockData: false,
+    Path: '/tv/Show/True.Love.in.Disguise.S01E09.2026.mkv',
+  };
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString('utf8');
+    requests.push({ method: req.method, url: req.url, body });
+    if (req.method === 'GET' && req.url === '/Users') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
+        { Id: adminId, Name: 'admin', Policy: { IsAdministrator: true, IsDisabled: false } },
+      ]));
+      return;
+    }
+    if (req.method === 'GET' && req.url.startsWith('/Items?')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        Items: [{
+          Id: epId,
+          SeriesId: seriesId,
+          ParentIndexNumber: null,
+          IndexNumber: null,
+          Path: storedEp.Path,
+          DateCreated: '2026-12-28T02:30:39.1280028Z',
+        }],
+      }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === `/Users/${adminId}/Items/${epId}`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(storedEp));
+      return;
+    }
+    if (req.method === 'POST' && req.url === `/Items/${epId}`) {
+      storedEp = JSON.parse(body);
+      res.writeHead(204).end();
+      return;
+    }
+    if (req.method === 'POST' && req.url.startsWith(`/Items/${seriesId}/Refresh?`)) {
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const client = new JellyfinClient(`http://127.0.0.1:${server.address().port}`, 'api-key');
+  const page = await client.episodePage(seriesLibraryId, 0, 200, true);
+  assert.equal(page.length, 1);
+  assert.equal(page[0].id, epId);
+  assert.equal(page[0].seriesId, seriesId);
+  assert.equal(page[0].parentIndexNumber, null);
+  assert.equal(page[0].indexNumber, null);
+  const queryUrl = requests.find(r => r.url.startsWith('/Items?')).url;
+  assert.match(queryUrl, /IncludeItemTypes=Episode/);
+  assert.match(queryUrl, /IsMissing=false/);
+  assert.match(queryUrl, /SortBy=DateCreated%2CSortName/);
+
+  await client.updateEpisodeNumbers(epId, { parentIndexNumber: 1, indexNumber: 9 });
+  assert.equal(storedEp.ParentIndexNumber, 1);
+  assert.equal(storedEp.IndexNumber, 9);
+  assert.equal(storedEp.Overview, '保留简介');
+  assert.equal(storedEp.LockData, false);
+
+  await client.refreshSeriesValidation(seriesId);
+  const refreshReq = requests.find(r => r.url.startsWith(`/Items/${seriesId}/Refresh?`));
+  assert.ok(refreshReq);
+  assert.match(refreshReq.url, /metadataRefreshMode=ValidationOnly/);
+  assert.match(refreshReq.url, /replaceAllMetadata=false/);
+});
+
+test('repairMissingEpisodeNumbers combines confirmed-series check and DateCreated cursor with 5-minute buffer, retries on failure, and never overwrites non-null numbers', async () => {
+  const seriesLib = { id: seriesLibraryId, name: '剧集', mediaType: 'series', locations: ['/tv'] };
+  const confirmedSeriesId = id(501);
+  const shortSeriesId = id(502);
+  const olderSeriesId = id(503);
+
+  const redisStore = new Map();
+  const mockRedis = {
+    get: async key => redisStore.get(key) ?? null,
+    set: async (key, value) => { redisStore.set(key, value); return 'OK'; },
+    evaluate: async () => 1,
+  };
+
+  const updates = [];
+  const refreshedSeries = [];
+  let failEpisodeId = null;
+  let pagesByOffset = new Map([
+    [0, [
+      // 新入库分集：季号和集号均为空，应补齐并触发所属剧集 ValidationOnly 归季刷新。
+      { id: id(511), seriesId: shortSeriesId, parentIndexNumber: null, indexNumber: null, indexNumberEnd: null,
+        path: '/tv/短剧/Show.S01E16.2026.mkv', addedAt: '2026-12-28T02:30:39.0000000Z' },
+      // 与确认剧集重复的分集：应去重，不重复写回。
+      { id: id(510), seriesId: confirmedSeriesId, parentIndexNumber: 1, indexNumber: null, indexNumberEnd: null,
+        path: '/tv/隐瞒之事/True.Love.S01E09.2026.mkv', addedAt: '2026-12-28T02:20:00.0000000Z' },
+      // 已有非空季号与集号（即使和文件名数字不同），绝不覆写。
+      { id: id(512), seriesId: olderSeriesId, parentIndexNumber: 2, indexNumber: 99, indexNumberEnd: null,
+        path: '/tv/旧剧/Old.S01E05.2026.mkv', addedAt: '2026-12-28T02:10:00.0000000Z' },
+    ]],
+  ]);
+  const episodePageCalls = [];
+  const mockClient = {
+    listSeriesEpisodes: async seriesId => seriesId === confirmedSeriesId ? [
+      { id: id(510), seriesId: confirmedSeriesId, parentIndexNumber: 1, indexNumber: null, indexNumberEnd: null,
+        path: '/tv/隐瞒之事/True.Love.S01E09.2026.mkv', addedAt: '2026-12-20T04:59:52.0000000Z' },
+    ] : [],
+    episodePage: async (_libId, offset) => {
+      episodePageCalls.push(offset);
+      return pagesByOffset.get(offset) ?? [];
+    },
+    updateEpisodeNumbers: async (epId, patch) => {
+      if (epId === failEpisodeId) throw new Error('temporary jellyfin error');
+      updates.push({ epId, patch });
+    },
+    refreshSeriesValidation: async seriesId => { refreshedSeries.push(seriesId); },
+  };
+
+  const service = new MediaRecognitionService({ connect: async () => mockClient }, {}, mockRedis, {}, {});
+  service.saveTask = async () => {};
+
+  // 第 1 轮（无游标）：先定向修刚确认的剧集，再扫全库并落盘游标。
+  const task1 = { id: 't1', libraryId: seriesLibraryId, trigger: 'scheduled', status: 'checking', registered: 0, recognized: 1, retry: 0, removed: 0 };
+  await service.repairMissingEpisodeNumbers(seriesLib, mockClient, task1, [confirmedSeriesId]);
+  assert.equal(task1.repairedEpisodes, 2);
+  assert.deepEqual(updates, [
+    { epId: id(510), patch: { indexNumber: 9 } },
+    { epId: id(511), patch: { parentIndexNumber: 1, indexNumber: 16 } },
+  ]);
+  assert.deepEqual(refreshedSeries, [shortSeriesId]);
+  assert.equal(redisStore.get(`media-recognition:episode-cursor:${seriesLibraryId}`), '2026-12-28T02:30:39.0000000Z');
+
+  // 第 2 轮（已有游标）：5 分钟缓冲内的分集会被扫到，早于 cursor - 5min 的立即止步且不再翻下一页；若写回失败则不推进游标。
+  updates.length = 0;
+  refreshedSeries.length = 0;
+  episodePageCalls.length = 0;
+  pagesByOffset = new Map([
+    [0, [
+      // 新集（02:35:00）
+      { id: id(513), seriesId: shortSeriesId, parentIndexNumber: 1, indexNumber: null, indexNumberEnd: null,
+        path: '/tv/短剧/Show.S01E17.2026.mkv', addedAt: '2026-12-28T02:35:00.0000000Z' },
+      // 位于 5 分钟回看缓冲内（02:27:00 >= 02:25:39）
+      { id: id(514), seriesId: shortSeriesId, parentIndexNumber: 1, indexNumber: null, indexNumberEnd: null,
+        path: '/tv/短剧/Show.S01E15.2026.mkv', addedAt: '2026-12-28T02:27:00.0000000Z' },
+      // 早于 5 分钟回看缓冲（02:20:00 < 02:25:39）-> 应在此止步不处理
+      { id: id(515), seriesId: olderSeriesId, parentIndexNumber: 1, indexNumber: null, indexNumberEnd: null,
+        path: '/tv/旧剧/Old.S01E01.2026.mkv', addedAt: '2026-12-28T02:20:00.0000000Z' },
+    ]],
+  ]);
+  failEpisodeId = id(513);
+  const task2 = { id: 't2', libraryId: seriesLibraryId, trigger: 'scheduled', status: 'checking', registered: 0, recognized: 0, retry: 0, removed: 0 };
+  await service.repairMissingEpisodeNumbers(seriesLib, mockClient, task2, []);
+  assert.equal(task2.repairedEpisodes, 1);
+  assert.deepEqual(updates, [{ epId: id(514), patch: { indexNumber: 15 } }]);
+  // 因 id(513) 写回失败，游标不得推进。
+  assert.equal(redisStore.get(`media-recognition:episode-cursor:${seriesLibraryId}`), '2026-12-28T02:30:39.0000000Z');
+
+  // 第 3 轮重试成功：推进游标到最新 02:35:00，且仍忽略 02:20:00 的超期旧条目。
+  updates.length = 0;
+  failEpisodeId = null;
+  pagesByOffset.get(0)[1].indexNumber = 15;
+  const task3 = { id: 't3', libraryId: seriesLibraryId, trigger: 'scheduled', status: 'checking', registered: 0, recognized: 0, retry: 0, removed: 0 };
+  await service.repairMissingEpisodeNumbers(seriesLib, mockClient, task3, []);
+  assert.equal(task3.repairedEpisodes, 1);
+  assert.deepEqual(updates, [{ epId: id(513), patch: { indexNumber: 17 } }]);
+  assert.equal(redisStore.get(`media-recognition:episode-cursor:${seriesLibraryId}`), '2026-12-28T02:35:00.0000000Z');
+});
+
+test('repairSeriesEpisodes validates media type and status, respects library lock, and returns exact repair counts', async () => {
+  const seriesId = id(601);
+  const movieId = id(602);
+  const removedId = id(603);
+  const records = new Map([
+    [seriesId, { jellyfinLibraryId: seriesLibraryId, jellyfinItemId: seriesId, mediaType: 'series', status: 'recognized' }],
+    [movieId, { jellyfinLibraryId: movieLibraryId, jellyfinItemId: movieId, mediaType: 'movie', status: 'recognized' }],
+    [removedId, { jellyfinLibraryId: seriesLibraryId, jellyfinItemId: removedId, mediaType: 'series', status: 'removed' }],
+  ]);
+  const updated = [];
+  const refreshed = [];
+  let lockBusy = false;
+
+  const service = new MediaRecognitionService(
+    {
+      connect: async () => ({
+        mediaPaths: async ids => new Map(ids.map(itemId => [itemId, '/tv/隐瞒之事'])),
+        listSeriesEpisodes: async () => [
+          { id: id(610), seriesId, parentIndexNumber: 1, indexNumber: 1, indexNumberEnd: null, path: '/tv/隐瞒之事/S01E01.mkv', addedAt: null },
+          { id: id(611), seriesId, parentIndexNumber: 1, indexNumber: null, indexNumberEnd: null, path: '/tv/隐瞒之事/S01E09.mkv', addedAt: null },
+          { id: id(612), seriesId, parentIndexNumber: null, indexNumber: null, indexNumberEnd: null, path: '/tv/隐瞒之事/S01E13.mkv', addedAt: null },
+          { id: id(613), seriesId, parentIndexNumber: 1, indexNumber: null, indexNumberEnd: null, path: '/tv/隐瞒之事/Special.OVA.mkv', addedAt: null },
+        ],
+        updateEpisodeNumbers: async (epId, patch) => { updated.push({ epId, patch }); },
+        refreshSeriesValidation: async idVal => { refreshed.push(idVal); },
+      }),
+    },
+    { getRepository: async () => ({ findOneBy: async where => records.get(where.jellyfinItemId) ?? null }) },
+    {
+      evaluate: async script => {
+        if (script.includes('NX')) return lockBusy ? null : 'OK';
+        return 1;
+      },
+    },
+    {},
+    {},
+  );
+
+  // 电影与已移除条目被拒绝。
+  await assert.rejects(() => service.repairSeriesEpisodes(movieLibraryId, movieId), /仅剧集支持纠正集号/);
+  await assert.rejects(() => service.repairSeriesEpisodes(seriesLibraryId, removedId), /已移除的剧集不支持纠正集号/);
+
+  // 媒体库正忙时返回冲突。
+  lockBusy = true;
+  await assert.rejects(() => service.repairSeriesEpisodes(seriesLibraryId, seriesId), /正在处理识别/);
+  lockBusy = false;
+
+  // 正常执行单剧纠正：修 2 集（其中 1 集补季号触发归季刷新），跳过 1 集无标准编号文件。
+  const result = await service.repairSeriesEpisodes(seriesLibraryId, seriesId);
+  assert.deepEqual(result, { jellyfinItemId: seriesId, checked: 4, repaired: 2, skipped: 1, failed: 0 });
+  assert.deepEqual(updated, [
+    { epId: id(611), patch: { indexNumber: 9 } },
+    { epId: id(612), patch: { parentIndexNumber: 1, indexNumber: 13 } },
+  ]);
+  assert.deepEqual(refreshed, [seriesId]);
+
+  // Controller 路由参数校验与转发。
+  const controllerCalls = [];
+  const controller = new MediaRecognitionController(
+    { repairSeriesEpisodes: async (lib, item) => { controllerCalls.push([lib, item]); return result; } },
+    {},
+  );
+  const res = await controller.repairEpisodes(seriesLibraryId, seriesId, 'application/json');
+  assert.deepEqual(res, result);
+  assert.deepEqual(controllerCalls, [[seriesLibraryId, seriesId]]);
 });

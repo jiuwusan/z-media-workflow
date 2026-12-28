@@ -122,6 +122,18 @@ export class MediaRecognitionController {
     return this.recognition.retryPoster(readLibraryId(libraryId), readItemId(itemId));
   }
 
+  /** 手动纠正单部剧集下缺失季号/集号的实体分集（按文件名 SxxExx 安全回填）。 */
+  @Post('libraries/:libraryId/records/:itemId/repair-episodes')
+  @Header('Cache-Control', 'no-store')
+  repairEpisodes(
+    @Param('libraryId') libraryId: string,
+    @Param('itemId') itemId: string,
+    @Headers('content-type') contentType: string | undefined,
+  ) {
+    requireJson(contentType);
+    return this.recognition.repairSeriesEpisodes(readLibraryId(libraryId), readItemId(itemId));
+  }
+
   /** 读取待重试或已识别条目的手动查询默认值。 */
   @Get('libraries/:libraryId/records/:itemId/identify')
   @Header('Cache-Control', 'no-store')

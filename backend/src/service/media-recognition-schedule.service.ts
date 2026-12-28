@@ -130,6 +130,7 @@ export class MediaRecognitionScheduleService implements OnModuleInit, OnApplicat
       let registered = 0;
       let recognized = 0;
       let retry = 0;
+      let repairedEpisodes = 0;
 
       for (const library of libraries) {
         if (shouldStop()) break;
@@ -144,6 +145,7 @@ export class MediaRecognitionScheduleService implements OnModuleInit, OnApplicat
           registered += task.registered ?? 0;
           recognized += task.recognized ?? 0;
           retry += task.retry ?? 0;
+          repairedEpisodes += task.repairedEpisodes ?? 0;
           if (task.status === 'failed') failedLibs++;
         } catch {
           failedLibs++;
@@ -157,6 +159,7 @@ export class MediaRecognitionScheduleService implements OnModuleInit, OnApplicat
         `已识别 ${recognized}`,
         `待重试 ${retry}`,
       ];
+      if (repairedEpisodes > 0) parts.push(`纠正集号 ${repairedEpisodes}`);
       if (skippedBusy > 0) parts.push(`跳过忙碌库 ${skippedBusy}`);
       if (failedLibs > 0) parts.push(`异常库 ${failedLibs}`);
       return { status: 'succeeded' as const, summary: parts.join('，') };

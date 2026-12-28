@@ -90,9 +90,9 @@
       <p>从 qBittorrent 下载完成通知、手动主动检查或后台定时检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v1.6</code></span>
+        <span><strong>当前版本：</strong><code>v1.7</code></span>
         <span><strong>文档状态：</strong>已实现</span>
-        <span><strong>最后更新：</strong><time datetime="2026-12-26">2026-12-26</time></span>
+        <span><strong>最后更新：</strong><time datetime="2026-12-28">2026-12-28</time></span>
         <span><strong>关联子文档：</strong><a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a></span>
       </div>
     </header>
@@ -115,6 +115,12 @@
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.7</code></th>
+                <td>2026-12-28</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>剧集库新增「缺失季号/集号自动纠正与手动纠正」能力：在剧集库媒体检查（主动检查 / 下载完成检查 / 后台定时检查）的 <code>confirmPending</code> 之后，先定向复查本轮刚确认识别的剧集，再按 <code>DateCreated</code> 倒序 + Redis 时间游标（含 5 分钟安全回看缓冲）增量扫描实体分集，仅对 <code>IndexNumber == null</code> 或 <code>ParentIndexNumber == null</code> 且文件名含标准 <code>SxxExx</code> 的分集安全回填缺失字段（不覆写已有值、不加锁；季号为空时触发所属剧集 <code>ValidationOnly</code> 轻量归季刷新）；新增单剧手动接口 <code>POST /api/media-recognition/libraries/:libraryId/records/:itemId/repair-episodes</code> 及剧集库识别列表操作列「纠正集号」按钮；「最近检查」摘要与定时任务日志在有纠正时轻量展示纠正集数。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.6</code></th>
                 <td>2026-12-26</td>
@@ -531,6 +537,12 @@
           <li><strong>步骤 1：后端配置、接口与定时调度服务。</strong> 扩展 <code>media.recognition</code> 配置结构与默认值（<code>scheduledCheckEnabled: false</code>、<code>scheduledCheckIntervalMinutes: 60</code>），更新 <code>GET/PUT /api/media-recognition/settings</code> 读写与参数校验并兼容存量配置；扩展 <code>RecognitionCheck.trigger</code> 支持 <code>'scheduled'</code>，在 <code>MediaRecognitionService</code> 提供单库定时检查入口（复用增量检查、24 小时重试冷却与库级锁）；新增 <code>MediaRecognitionScheduleService</code> 负责应用启动排程、保存设置后立即重排、咨询锁互斥与全库串行巡检（单库占用安全跳过）；补充单元测试验证配置校验、定时器启停/重排、全库串行执行、单库锁冲突跳过与 24 小时冷却。<em>验收条件：后端构建与单测全部通过，无表结构变更。确认后进入步骤 2。</em></li>
           <li><strong>步骤 2：前端状态展示、设置弹窗与完整验收。</strong> 更新 <code>media-recognition-api.ts</code> 类型定义；在「媒体识别」页面设置弹窗增加「开启定时检查」开关与「定时检查间隔（分钟）」输入项（关闭时置灰禁用），页头右侧增加可点击的状态标签（点击打开设置弹窗），并在「最近检查」卡片展示「定时检查」来源；完成前后端构建、lint、单测以及外部浏览器界面与接口联调验收。<em>验收条件：前后端构建/lint/测试通过，按验收清单逐项通过。</em></li>
         </ol>
+        <h3>剧集缺失季号/集号自动纠正与手动纠正 <span class="badge badge-version">v1.7</span></h3>
+        <ol>
+          <li><strong>文件名严格解析与只补空值。</strong> 仅拉取 Jellyfin 实体分集（<code>IsMissing=false</code> 且 <code>Path</code> 非空，自动排除虚拟缺失集占位），过滤出 <code>IndexNumber == null || ParentIndexNumber == null</code> 的异常分集；从文件名严格提取标准 <code>SxxExx</code>（支持连号多集 <code>SxxExx-Exx</code> / <code>SxxExxExx</code> 及跨度 ≤ 10 的 <code>SxxExx-xx</code>），仅增量回填为 <code>null</code> 的字段，不覆写已有季号/集号、中文标题、简介、封面及 <code>LockData</code> 状态（不锁库）；若原本连季号都为空，写回后对所属 <code>Series</code> 发起 <code>ValidationOnly</code>（<code>ReplaceAllMetadata=false</code>）轻量刷新归季。</li>
+          <li><strong>自动检查时机（方案 A）。</strong> 仅限剧集库（<code>mediaType === 'series'</code>），挂载在 <code>confirmPending</code> 之后统一覆盖主动检查、下载完成检查与后台定时检查：先定向复查本轮刚由 <code>confirming</code> 确认为 <code>recognized</code> 的剧集（接住 <code>ReplaceAllMetadata=true</code> 异步刷新导致的集号清空），再按 <code>DateCreated</code> 倒序与独立 Redis 游标 <code>media-recognition:episode-cursor:{libraryId}</code> 增量扫描（首次无游标扫全库清空存量，此后以「游标 - 5 分钟」为截止线防刮削竞态，写回有失败时不推进游标以便重试；不做额外低频全库兜底）。</li>
+          <li><strong>手动单剧纠正入口与结果展示。</strong> 新增 <code>POST /api/media-recognition/libraries/:libraryId/records/:itemId/repair-episodes</code>（管理员鉴权 + CSRF 头 + 库级手动锁，仅剧集库非 <code>removed</code> 记录可用，返回 <code>{ jellyfinItemId, checked, repaired, skipped, failed }</code>）；剧集库识别列表操作列在「识别」与「查看详情」之间增加「纠正集号」链接按钮，点击期间显示加载态，完成后在列表顶部展示纠正集数或无需纠正提示；<code>RecognitionCheck</code> 新增可选字段 <code>repairedEpisodes</code>，仅在 <code>&gt; 0</code> 时于「最近检查」条与定时任务日志摘要展示「纠正集号 X」。</li>
+        </ol>
       </section>
 
       <section id="acceptance">
@@ -566,6 +578,7 @@
               <tr><th scope="row">定时检查配置与开关</th><td>默认关闭且默认间隔 60 分钟，兼容存量仅含 <code>refreshWaitSeconds</code> 的配置。管理员可在「设置」中切换开关并修改 5~1440 分钟间隔（越界或非整数返回 <code>1400</code>），关闭时间隔输入框禁用但保留原值；保存后页头状态标签实时同步，后台定时器立即重排生效，无需重启；服务重启后按设定间隔排程而不立即触发全库扫描。</td></tr>
               <tr><th scope="row">定时检查执行与并发隔离</th><td>开启后到点按顺序逐库串行检查 Jellyfin 全部支持的电影库与剧集库，不触发 Jellyfin 库定向刷新；单库正在执行主动检查、完成通知检查或手动识别时安全跳过该库并继续检查其他库，不覆盖原任务状态也不报异常；关闭开关后取消未触发定时器，正在执行的单库检查自然结束。</td></tr>
               <tr><th scope="row">定时检查冷却与状态展示</th><td>定时检查中 <code>pending</code> 新条目立即识别、<code>confirming</code> 待确认条目立即回查、<code>retry</code> 待重试条目遵守 24 小时冷却；单库完成后「最近检查」来源显示「定时检查」；点击页头定时检查状态标签可快捷打开「设置」弹窗。</td></tr>
+              <tr><th scope="row">剧集缺失集号自动纠正与手动纠正 <span class="badge badge-version">v1.7</span></th><td>剧集库确认识别后自动定向修复该剧缺失的 <code>IndexNumber</code>/<code>ParentIndexNumber</code>；新入库缺失集号的分集通过 <code>DateCreated</code> 倒序游标（含 5 分钟回看缓冲）自动回填并推进游标，写回失败时不推进游标；已有非空季号/集号绝不覆写且不启用 <code>LockData</code>；原本缺季号的分集补齐后自动触发所属剧集 <code>ValidationOnly</code> 刷新归季；剧集库识别列表非 <code>removed</code> 行展示「纠正集号」按钮（电影库与 <code>removed</code> 行不展示），点击后即时纠正并返回统计，「最近检查」与定时任务日志仅在纠正数 <code>&gt; 0</code> 时展示「纠正集号 X」。</td></tr>
             </tbody>
           </table>
         </div>

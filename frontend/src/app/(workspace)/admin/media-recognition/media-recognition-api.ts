@@ -16,10 +16,18 @@ export type RecognitionTask = {
   recognized: number;
   retry: number;
   removed: number;
+  repairedEpisodes?: number;
   startedAt: string;
   finishedAt: string | null;
   checkAfter?: string;
   message: string | null;
+};
+export type RepairEpisodesResult = {
+  jellyfinItemId: string;
+  checked: number;
+  repaired: number;
+  skipped: number;
+  failed: number;
 };
 export type RecognitionFallbackMetadata = {
   posterUrl: string | null;

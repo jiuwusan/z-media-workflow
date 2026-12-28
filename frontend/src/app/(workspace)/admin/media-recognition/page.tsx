@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { failureText, fetchRecognitionPoster, recognitionRequest, recognitionTime } from './media-recognition-api';
-import type { CompletionRecord, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask, RetryPosterResult } from './media-recognition-api';
+import type { CompletionRecord, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask, RepairEpisodesResult, RetryPosterResult } from './media-recognition-api';
 import { ManualRecognitionDrawer } from './media-recognition-manual-drawer';
 import styles from './media-recognition.module.css';
 
@@ -147,8 +147,9 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
   const [detail, setDetail] = useState<RecognitionRecord>();
   const [retryingPoster, setRetryingPoster] = useState(false);
   const [retryPosterError, setRetryPosterError] = useState('');
+  const [repairingItemId, setRepairingItemId] = useState<string | null>(null);
   const [manualRecord, setManualRecord] = useState<RecognitionRecord>();
-  const taskVersion = task && [task.id, task.status, task.registered, task.recognized, task.retry, task.removed].join(':');
+  const taskVersion = task && [task.id, task.status, task.registered, task.recognized, task.retry, task.removed, task.repairedEpisodes ?? 0].join(':');
   const busy = task?.status === 'checking' || task?.status === 'waiting';
   const recordsQuery = `${route}/records?offset=${(page - 1) * pageSize}&limit=${pageSize}${status === 'all' ? '' : `&status=${status}`}${keyword ? `&keyword=${encodeURIComponent(keyword)}` : ''}`;
 
@@ -249,6 +250,38 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
     setReload(value => value + 1);
   }
 
+  /** 对剧集记录手动纠正缺失季号/集号的实体分集，并在列表顶部提示结果。 */
+  async function repairSeriesEpisodes(target: RecognitionRecord) {
+    if (repairingItemId || busy) return;
+    setRepairingItemId(target.jellyfinItemId);
+    setRecordsError('');
+    setRecordsNotice('');
+    const title = mediaName(target);
+    try {
+      const result = await recognitionRequest<RepairEpisodesResult>(
+        `${route}/records/${encodeURIComponent(target.jellyfinItemId)}/repair-episodes`,
+        { method: 'POST', body: {} },
+      );
+      if (result) {
+        const extraParts: string[] = [];
+        if (result.skipped > 0) extraParts.push(`跳过 ${result.skipped} 集无标准编号`);
+        if (result.failed > 0) extraParts.push(`失败 ${result.failed} 集`);
+        const suffix = extraParts.length ? `（${extraParts.join('，')}）` : '';
+        if (result.repaired > 0) {
+          setRecordsNotice(`已纠正《${title}》${result.repaired} 集集号${suffix}`);
+        } else if (result.failed > 0) {
+          setRecordsError(`《${title}》有 ${result.failed} 集集号回填失败，请稍后重试`);
+        } else {
+          setRecordsNotice(`《${title}》共检查 ${result.checked} 集，全部集号正常，无需纠正${suffix}`);
+        }
+      }
+    } catch (error) {
+      setRecordsError(failureText(error));
+    } finally {
+      setRepairingItemId(null);
+    }
+  }
+
   /** 对详情抽屉中海报写入失败的 RSS 简介兜底条目重试下载并上传主海报。 */
   async function retryDetailPoster(target: RecognitionRecord) {
     if (retryingPoster) return;
@@ -315,7 +348,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
           <Tag color={task.status === 'failed' ? 'error' : task.status === 'completed' ? 'success' : 'processing'}>{taskStatus[task.status]}</Tag>
           <span>{taskTriggers[task.trigger]} · {recognitionTime(task.startedAt)}</span>
         </div>
-        <p>新登记 {task.registered} · 已识别 {task.recognized} · 待重试 {task.retry} · 已移除 {task.removed}</p>
+        <p>新登记 {task.registered} · 已识别 {task.recognized} · 待重试 {task.retry} · 已移除 {task.removed}{task.repairedEpisodes ? ` · 纠正集号 ${task.repairedEpisodes}` : ''}</p>
         {task.status === 'waiting' && task.checkAfter && <p>开始时间 {recognitionTime(task.checkAfter)}</p>}
         {task.message && <p className={styles.taskMessage}>{task.message}</p>}
       </div>}
@@ -367,7 +400,15 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
       {recordsError && <Alert type="error" showIcon title={recordsError} />}
       {recordsNotice && <Alert type="success" showIcon closable title={recordsNotice} onClose={() => setRecordsNotice('')} />}
       {recordResult?.query === recordsQuery ? <>
-        {recordResult.items.length ? <RecordsTable items={recordResult.items} onOpen={record => { setRetryPosterError(''); setDetail(record); }} onIdentify={setManualRecord} /> :
+        {recordResult.items.length ? <RecordsTable
+          items={recordResult.items}
+          mediaType={mediaType}
+          busy={busy}
+          repairingItemId={repairingItemId}
+          onOpen={record => { setRetryPosterError(''); setDetail(record); }}
+          onIdentify={setManualRecord}
+          onRepairEpisodes={record => { void repairSeriesEpisodes(record); }}
+        /> :
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={status === 'all' && !keyword ? '该媒体库暂无识别记录' : '没有符合条件的识别记录'} />}
         {recordResult.total > pageSize && <Pagination className={styles.pagination} current={page} pageSize={pageSize}
@@ -523,10 +564,14 @@ function RecordStatus({ record }: { record: RecognitionRecord }) {
 }
 
 /** 桌面表格在窄屏按记录折叠成单列卡片。 */
-function RecordsTable({ items, onOpen, onIdentify }: {
+function RecordsTable({ items, mediaType, busy, repairingItemId, onOpen, onIdentify, onRepairEpisodes }: {
   items: RecognitionRecord[];
+  mediaType: MediaLibrary['mediaType'];
+  busy: boolean;
+  repairingItemId: string | null;
   onOpen: (record: RecognitionRecord) => void;
   onIdentify: (record: RecognitionRecord) => void;
+  onRepairEpisodes: (record: RecognitionRecord) => void;
 }) {
   return <table className={styles.records}>
     <thead><tr><th scope="col">媒体</th><th scope="col">匹配结果</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
@@ -538,6 +583,16 @@ function RecordsTable({ items, onOpen, onIdentify }: {
       <td className={styles.recordAction}>
         {(record.status === 'retry' || record.status === 'recognized') &&
           <Button type="link" size="small" onClick={() => onIdentify(record)}>识别</Button>}
+        {mediaType === 'series' && record.status !== 'removed' &&
+          <Button
+            type="link"
+            size="small"
+            loading={repairingItemId === record.jellyfinItemId}
+            disabled={busy || (repairingItemId !== null && repairingItemId !== record.jellyfinItemId)}
+            onClick={() => onRepairEpisodes(record)}
+          >
+            纠正集号
+          </Button>}
         <Button type="link" size="small" onClick={() => onOpen(record)}>查看详情</Button>
       </td>
     </tr>)}</tbody>

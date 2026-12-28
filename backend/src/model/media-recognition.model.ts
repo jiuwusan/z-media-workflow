@@ -49,11 +49,21 @@ export type RecognitionCheck = {
   recognized: number;
   retry: number;
   removed: number;
+  repairedEpisodes?: number;
   startedAt: string;
   finishedAt: string | null;
   message: string | null;
   torrentHash?: string;
   checkAfter?: string;
+};
+
+/** 单剧手动纠正集号的统计结果。 */
+export type EpisodeNumberRepairResult = {
+  jellyfinItemId: string;
+  checked: number;
+  repaired: number;
+  skipped: number;
+  failed: number;
 };
 
 /** 通过种子哈希调度的定向刷新及媒体检查。 */
