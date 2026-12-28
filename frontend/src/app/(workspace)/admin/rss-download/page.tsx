@@ -1,7 +1,7 @@
 'use client';
 
 import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, ScheduleOutlined, SearchOutlined } from '@ant-design/icons';
-import { Alert, Button, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { scheduledTasksRequest } from '../scheduled-tasks/scheduled-tasks-api';
@@ -39,6 +39,8 @@ function downloadConfig(settings: DownloadPreferences): DownloadConfigForm {
     scanIntervalMinutes, queueAddIntervalSeconds,
     syncFallbackEnabled: settings.syncFallbackEnabled ?? false,
     excludeExtraVideos: settings.excludeExtraVideos ?? true,
+    minReleaseYear: settings.minReleaseYear === undefined ? 1995 : settings.minReleaseYear,
+    minReleaseYearApplyToMovies: settings.minReleaseYearApplyToMovies ?? false,
     retentionCleanupEnabled: settings.retentionCleanupEnabled ?? false,
     retentionDays: settings.retentionDays ?? 60,
     retentionCheckTime: settings.retentionCheckTime ?? '03:00',
@@ -109,6 +111,7 @@ function BlockedWordsInput({
 export default function RssDownloadPage() {
   const [form] = Form.useForm<DownloadConfigFormValues>();
   const blockedWordsDraft = Form.useWatch('blockedWords', form);
+  const minReleaseYearDraft = Form.useWatch('minReleaseYear', form);
   const [activeTab, setActiveTab] = useState('active');
   const [activeData, setActiveData] = useState<ActiveDownloadsResponse>();
   const [loadingActive, setLoadingActive] = useState(true);
@@ -224,6 +227,8 @@ export default function RssDownloadPage() {
       config = {
         ...downloadConfig(settings),
         ...values,
+        minReleaseYear: values.minReleaseYear ?? null,
+        minReleaseYearApplyToMovies: Boolean(values.minReleaseYearApplyToMovies),
         blockedWords: formatBlockedWords(values.blockedWords),
       };
     }
@@ -274,7 +279,10 @@ export default function RssDownloadPage() {
     try {
       const result = await downloadRequest<{ items: DownloadPreview[] }>('/preview', 'POST', { preferences: {
         ...downloadConfig(settings),
-        ...values, blockedWords: formatBlockedWords(values.blockedWords),
+        ...values,
+        minReleaseYear: values.minReleaseYear ?? null,
+        minReleaseYearApplyToMovies: Boolean(values.minReleaseYearApplyToMovies),
+        blockedWords: formatBlockedWords(values.blockedWords),
         ...parameterPreferences(settings.options, parameterEdits), enabled: false,
         episodeCategory: values.episodeCategory ?? null,
         seasonCategory: values.seasonCategory ?? null,
@@ -663,10 +671,23 @@ export default function RssDownloadPage() {
                   <InputNumber min={1} max={3650} precision={0} className={styles.number} />
                 </Form.Item>
               </div>
-              <Form.Item name="excludeExtraVideos" label="过滤预告/花絮/样片" valuePropName="checked"
-                extra="选文件时排除预告、花絮、片花及样片（trailer / sample / extra 等）；关闭后仅按视频扩展名与集号选集。">
-                <Switch />
-              </Form.Item>
+              <div className={styles.settingPairs}>
+                <Form.Item label="最低发行年份"
+                  extra="早于该年份的剧集将被自动过滤（默认 1995，留空不限制）；勾选后电影（含跨年合集起始年份）一并过滤。">
+                  <div className={styles.inlineYearControl}>
+                    <Form.Item name="minReleaseYear" noStyle>
+                      <InputNumber min={1900} max={2100} precision={0} placeholder="留空不限制" aria-label="最低发行年份" className={styles.yearInput} />
+                    </Form.Item>
+                    <Form.Item name="minReleaseYearApplyToMovies" valuePropName="checked" noStyle>
+                      <Checkbox disabled={minReleaseYearDraft === null || minReleaseYearDraft === undefined}>同时作用于电影</Checkbox>
+                    </Form.Item>
+                  </div>
+                </Form.Item>
+                <Form.Item name="excludeExtraVideos" label="过滤预告/花絮/样片" valuePropName="checked"
+                  extra="选文件时排除预告、花絮、片花及样片（trailer / sample / extra 等）；关闭后仅按视频扩展名与集号选集。">
+                  <Switch />
+                </Form.Item>
+              </div>
               <div className={styles.scheduleSummaryBox}>
                 <div className={styles.scheduleSummaryHead}>
                   <span className={styles.scheduleSummaryTitle}>

@@ -647,3 +647,81 @@ test('single analysis_error does not head-of-line block later articles while 3 c
   assert.equal(broken.failed, 3);
   assert.equal(broken.queued, 0);
 });
+
+test('minReleaseYear preference defaults, explicit null preservation, validation, and candidate filtering', async () => {
+  const defaultParsed = parseRssDownloadPreferences(preferences).settings;
+  assert.equal(defaultParsed.minReleaseYear, 1995);
+  assert.equal(defaultParsed.minReleaseYearApplyToMovies, false);
+
+  const clearedParsed = parseRssDownloadPreferences({ ...preferences, minReleaseYear: null, minReleaseYearApplyToMovies: true }).settings;
+  assert.equal(clearedParsed.minReleaseYear, null);
+  assert.equal(clearedParsed.minReleaseYearApplyToMovies, true);
+
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, minReleaseYear: 1899 }), /最低发行年份/);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, minReleaseYear: 2101 }), /最低发行年份/);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, minReleaseYear: 1995.5 }), /最低发行年份/);
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, minReleaseYearApplyToMovies: 'yes' }), /最低发行年份作用于电影开关/);
+
+  // 历史配置缺省该键时回退 1995；显式清空保存为 null 后读取仍保留 null。
+  let saved = { enabled: false };
+  const manager = {
+    getRepository: entity => entity.name === 'SystemConfig'
+      ? { findOne: async () => ({ value: saved }) }
+      : { find: async () => [], save: async () => {} },
+  };
+  const service = new RssDownloadPreferencesService(
+    { update: async (_key, mutate) => { saved = await mutate(saved, manager); } },
+    { transaction: async work => work(manager) },
+    { readDownloadSnapshot: async () => assert.fail('saving should not query qBittorrent') },
+  );
+  const legacy = await service.read();
+  assert.equal(legacy.minReleaseYear, 1995);
+  assert.equal(legacy.minReleaseYearApplyToMovies, false);
+
+  const savedCleared = await service.save({ ...preferences, selected: {}, blockedWords: '', minReleaseYear: null, minReleaseYearApplyToMovies: false });
+  assert.equal(savedCleared.minReleaseYear, null);
+  const rereadCleared = await service.read();
+  assert.equal(rereadCleared.minReleaseYear, null);
+
+  const savedCustom = await service.save({ ...preferences, selected: {}, blockedWords: '', minReleaseYear: 2000, minReleaseYearApplyToMovies: true });
+  assert.equal(savedCustom.minReleaseYear, 2000);
+  assert.equal(savedCustom.minReleaseYearApplyToMovies, true);
+
+  // 剧集与电影候选过滤行为（含跨年电影合集与置空不限制）
+  const allCategories = [...categories, 'movies'];
+  const seriesOnlySettings = parseRssDownloadPreferences({
+    ...preferences, movieCategory: 'movies', minReleaseYear: 1995, minReleaseYearApplyToMovies: false,
+  }).settings;
+  const withMoviesSettings = parseRssDownloadPreferences({
+    ...preferences, movieCategory: 'movies', minReleaseYear: 1995, minReleaseYearApplyToMovies: true,
+  }).settings;
+  const unlimitedSettings = parseRssDownloadPreferences({
+    ...preferences, movieCategory: 'movies', minReleaseYear: null, minReleaseYearApplyToMovies: true,
+  }).settings;
+
+  const oldSeries = entry('OLD-S', 'a', { name: 'Heaven Sword', nameZh: '倚天屠龙记', releaseYear: '1986', seasonNumber: '01', episodes: '01' });
+  const boundarySeries = entry('BND-S', 'a', { name: 'Boundary', nameZh: '边界剧', releaseYear: '1995', seasonNumber: '01', episodes: '01' });
+  const oldMovie = entry('OLD-M', 'a', { mediaType: 'movie', name: 'Classic Film', nameZh: '老电影', releaseYear: '1987', seasonNumber: null, episodes: '' });
+  const oldCollection = entry('OLD-C', 'a', { mediaType: 'movie', name: 'Old Trilogy', nameZh: null, releaseYear: '1990,2005', seasonNumber: null, episodes: '' });
+  const boundaryCollection = entry('BND-C', 'a', { mediaType: 'movie', name: 'New Trilogy', nameZh: null, releaseYear: '1995,2005', seasonNumber: null, episodes: '' });
+
+  const oldSeriesRes = filterRssCandidate(oldSeries, options, seriesOnlySettings, allCategories);
+  assert.equal(oldSeriesRes.status, 'filtered');
+  assert.equal(oldSeriesRes.reason, '发行年份 1986 早于最低发行年份 1995');
+
+  assert.equal(filterRssCandidate(boundarySeries, options, seriesOnlySettings, allCategories).status, 'matched');
+  assert.equal(filterRssCandidate(oldMovie, options, seriesOnlySettings, allCategories).status, 'matched');
+
+  const oldMovieRes = filterRssCandidate(oldMovie, options, withMoviesSettings, allCategories);
+  assert.equal(oldMovieRes.status, 'filtered');
+  assert.equal(oldMovieRes.reason, '发行年份 1987 早于最低发行年份 1995');
+
+  const oldCollectionRes = filterRssCandidate(oldCollection, options, withMoviesSettings, allCategories);
+  assert.equal(oldCollectionRes.status, 'filtered');
+  assert.equal(oldCollectionRes.reason, '发行年份 1990–2005 早于最低发行年份 1995');
+
+  assert.equal(filterRssCandidate(boundaryCollection, options, withMoviesSettings, allCategories).status, 'matched');
+
+  assert.equal(filterRssCandidate(oldSeries, options, unlimitedSettings, allCategories).status, 'matched');
+  assert.equal(filterRssCandidate(oldMovie, options, unlimitedSettings, allCategories).status, 'matched');
+});

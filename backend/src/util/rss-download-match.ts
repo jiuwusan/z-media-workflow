@@ -13,12 +13,16 @@ import { canonicalSpec, isMovieCollectionYear, normalizeReleaseYear, normalizeSe
 export const defaultRetentionDays = 60;
 export const maxRetentionDays = 3650;
 export const defaultRetentionCheckTime = '03:00';
+export const defaultMinReleaseYear = 1995;
+export const minAllowedReleaseYear = 1900;
+export const maxAllowedReleaseYear = 2100;
 const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
 const dailyClockPattern = /^([01][0-9]|2[0-3]):([0-5][0-9])$/u;
 
 export const defaultRssDownloadSettings: RssDownloadSettings = {
   enabled: false, scanIntervalMinutes: defaultScanIntervalMinutes, queueAddIntervalSeconds: 10, syncFallbackEnabled: false,
   excludeExtraVideos: true,
+  minReleaseYear: defaultMinReleaseYear, minReleaseYearApplyToMovies: false,
   retentionCleanupEnabled: false, retentionDays: defaultRetentionDays, retentionCheckTime: defaultRetentionCheckTime,
   episodeCategory: null, seasonCategory: null, movieCategory: null,
 };
@@ -103,6 +107,14 @@ export function parseRssDownloadPreferences(value: unknown): RssDownloadPreferen
   if (value.excludeExtraVideos !== undefined && typeof value.excludeExtraVideos !== 'boolean') {
     throw new BadRequestException('过滤非正片视频开关格式无效');
   }
+  if (value.minReleaseYearApplyToMovies !== undefined && typeof value.minReleaseYearApplyToMovies !== 'boolean') {
+    throw new BadRequestException('最低发行年份作用于电影开关格式无效');
+  }
+  const minReleaseYear = value.minReleaseYear === undefined
+    ? defaultMinReleaseYear
+    : value.minReleaseYear === null
+      ? null
+      : interval(value.minReleaseYear, minAllowedReleaseYear, maxAllowedReleaseYear, '最低发行年份');
   if (value.retentionCleanupEnabled !== undefined && typeof value.retentionCleanupEnabled !== 'boolean') {
     throw new BadRequestException('完结自动清理开关格式无效');
   }
@@ -112,6 +124,8 @@ export function parseRssDownloadPreferences(value: unknown): RssDownloadPreferen
     queueAddIntervalSeconds: interval(value.queueAddIntervalSeconds, 0, 2147483, '添加间隔'),
     syncFallbackEnabled: value.syncFallbackEnabled === true,
     excludeExtraVideos: value.excludeExtraVideos !== false,
+    minReleaseYear,
+    minReleaseYearApplyToMovies: value.minReleaseYearApplyToMovies === true,
     retentionCleanupEnabled: value.retentionCleanupEnabled === true,
     retentionDays: value.retentionDays === undefined
       ? defaultRetentionDays
@@ -163,6 +177,13 @@ export function filterRssCandidate(
   }
   if (!isMovie && isMovieCollectionYear(normalizedYear)) {
     return { ...candidate, status: 'needs_review', reason: '剧集不支持年份区间' };
+  }
+  if (typeof settings.minReleaseYear === 'number' && (!isMovie || settings.minReleaseYearApplyToMovies === true)) {
+    const startYear = Number(normalizedYear.split(',')[0]);
+    if (Number.isInteger(startYear) && startYear < settings.minReleaseYear) {
+      const displayYear = isMovieCollectionYear(normalizedYear) ? normalizedYear.replace(',', '–') : normalizedYear;
+      return { ...candidate, status: 'filtered', reason: `发行年份 ${displayYear} 早于最低发行年份 ${settings.minReleaseYear}` };
+    }
   }
   const priority: number[] = [];
   const matches: string[] = [];

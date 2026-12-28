@@ -18,6 +18,8 @@ export type DownloadConfigForm = {
   queueAddIntervalSeconds: number;
   syncFallbackEnabled?: boolean;
   excludeExtraVideos?: boolean;
+  minReleaseYear?: number | null;
+  minReleaseYearApplyToMovies?: boolean;
   retentionCleanupEnabled?: boolean;
   retentionDays?: number;
   retentionCheckTime?: string;

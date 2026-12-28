@@ -29,6 +29,8 @@ export class RssDownloadPreferencesService {
         queueAddIntervalSeconds: saved.queueAddIntervalSeconds ?? defaultRssDownloadSettings.queueAddIntervalSeconds,
         syncFallbackEnabled: saved.syncFallbackEnabled ?? defaultRssDownloadSettings.syncFallbackEnabled,
         excludeExtraVideos: saved.excludeExtraVideos ?? defaultRssDownloadSettings.excludeExtraVideos,
+        minReleaseYear: saved.minReleaseYear === undefined ? defaultRssDownloadSettings.minReleaseYear : saved.minReleaseYear,
+        minReleaseYearApplyToMovies: saved.minReleaseYearApplyToMovies ?? defaultRssDownloadSettings.minReleaseYearApplyToMovies,
         retentionCleanupEnabled: saved.retentionCleanupEnabled ?? defaultRssDownloadSettings.retentionCleanupEnabled,
         retentionDays: saved.retentionDays ?? defaultRssDownloadSettings.retentionDays,
         retentionCheckTime: saved.retentionCheckTime ?? defaultRssDownloadSettings.retentionCheckTime,
