@@ -926,7 +926,7 @@ function MediaDetailSummary({ media, retentionEnabled, retentionDays }: {
       label: '媒体类型',
       children: isMovie
         ? <Space size={6}><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</Space>
-        : <Tag>剧集</Tag>,
+        : <Tag color="blue">剧集</Tag>,
     },
     {
       key: 'status',
@@ -1022,14 +1022,14 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
             const { primary, secondary } = mediaTitleParts(media);
             if (!primary) return '-';
             const isCollection = media.type === 'movie' && isMovieCollectionYear(media.releaseYear);
-            const movieTag = media.type === 'movie'
+            const typeTag = media.type === 'movie'
               ? <><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</>
-              : null;
+              : <Tag color="blue">剧集</Tag>;
             if (!secondary) {
               return (
                 <div className={styles.mediaNameRow}>
                   <span className={styles.mediaNamePrimary}>{primary}</span>
-                  {movieTag}
+                  {typeTag}
                 </div>
               );
             }
@@ -1037,7 +1037,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
               <div className={styles.mediaName}>
                 <div className={styles.mediaNameRow}>
                   <span className={styles.mediaNamePrimary}>{primary}</span>
-                  {movieTag}
+                  {typeTag}
                 </div>
                 <span className={styles.mediaNameSecondary}>{secondary}</span>
               </div>
