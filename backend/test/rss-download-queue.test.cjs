@@ -1300,3 +1300,113 @@ test('manual movie category helpers resolve category uniquely, keep all enabled 
     'downloading',
   );
 });
+
+test('manual season import falls back cleanly for bare or Sxx-only series folders while still rejecting real movies and conflicts', async () => {
+  const hashBare = '1'.repeat(40);
+  const hashS01Only = '2'.repeat(40);
+  const hashRealMovie = '3'.repeat(40);
+  const hashConflict = '4'.repeat(40);
+  const manual = new Map([
+    [hashBare, JSON.stringify({ torrentHash: hashBare, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
+    [hashS01Only, JSON.stringify({ torrentHash: hashS01Only, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
+    [hashRealMovie, JSON.stringify({ torrentHash: hashRealMovie, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
+    [hashConflict, JSON.stringify({ torrentHash: hashConflict, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
+  ]);
+  const insertedMedia = [];
+  const insertedRecords = [];
+  let seq = 0;
+  const redis = {
+    evaluate: async (script, _keys, args) => {
+      if (script.includes('HGET')) return manual.get(args[0]) ?? null;
+      if (script.includes('HSET')) { manual.set(args[0], args[1]); return 1; }
+      if (script.includes('HDEL')) { manual.delete(args[0]); return 1; }
+      return null;
+    },
+  };
+  const database = {
+    withAdvisoryLock: async (_key, work) => work(),
+    getRepository: async () => ({ findBy: async () => [] }),
+    transaction: async work => work({
+      getRepository: entity => {
+        if (entity.name === 'SystemConfig') return { findOne: async () => ({}) };
+        if (entity.name === 'RssMedia') return {
+          findBy: async () => [],
+          insert: async row => { const id = 'm-' + (++seq); insertedMedia.push({ id, ...row }); return { identifiers: [{ id }] }; },
+        };
+        if (entity.name === 'RssMediaRecord') return {
+          findOneBy: async () => null,
+          insert: async row => { const id = 'r-' + (++seq); insertedRecords.push({ id, ...row }); return { identifiers: [{ id }] }; },
+        };
+      },
+    }),
+  };
+  const torrents = new Map([
+    [hashBare, { hash: hashBare, tags: [], state: 'downloading', category: 'series', progress: 0.2, contentPath: '/series/龙珠超.Dragon.Ball.Super.2015.WEB-DL.1080p.H264.AAC-HDSWEB' }],
+    [hashS01Only, { hash: hashS01Only, tags: [], state: 'downloading', category: 'series', progress: 0.2, contentPath: '/series/某剧.Some.Show.S02.2026.1080p.WEB-DL' }],
+    [hashRealMovie, { hash: hashRealMovie, tags: [], state: 'downloading', category: 'series', progress: 0.2, contentPath: '/series/Inception.2010.1080p.BluRay.x265' }],
+    [hashConflict, { hash: hashConflict, tags: [], state: 'downloading', category: 'series', progress: 0.2, contentPath: '/series/冲突剧.Conflict.S01.2026.1080p' }],
+  ]);
+  const filesByHash = new Map([
+    [hashBare, [
+      { index: 0, name: '龙珠超.Dragon.Ball.Super.2015.WEB-DL.1080p.H264.AAC-HDSWEB/Dragon.Ball.Super.2015.E001.mp4', priority: 1, progress: 1 },
+      { index: 1, name: '龙珠超.Dragon.Ball.Super.2015.WEB-DL.1080p.H264.AAC-HDSWEB/Dragon.Ball.Super.2015.E002.mp4', priority: 1, progress: 0.2 },
+    ]],
+    [hashS01Only, [
+      { index: 0, name: '某剧.Some.Show.S02.2026.1080p.WEB-DL/Some.Show.S02E01.mkv', priority: 1, progress: 1 },
+      { index: 1, name: '某剧.Some.Show.S02.2026.1080p.WEB-DL/Some.Show.S02E02.mkv', priority: 1, progress: 0.2 },
+    ]],
+    [hashRealMovie, [
+      { index: 0, name: 'Inception.2010.1080p.BluRay.x265/Inception.2010.1080p.BluRay.x265.mkv', priority: 1, progress: 0.2 },
+    ]],
+    [hashConflict, [
+      { index: 0, name: '冲突剧.Conflict.S01.2026.1080p/Conflict.S01E01.mkv', priority: 1, progress: 0.2 },
+    ]],
+  ]);
+  const qb = {
+    torrents: async ({ hashes }) => torrents.has(hashes) ? [torrents.get(hashes)] : [],
+    files: async hash => filesByHash.get(hash) ?? [],
+  };
+  const sync = new RssDownloadSyncService(
+    database, redis, { connect: async () => qb },
+    { get: async () => ({ episodeCategory: 'episodes', seasonCategory: 'series', movieCategory: 'movies', excludeExtraVideos: true }) },
+    {},
+    {
+      inspect: async title => {
+        if (title.includes('Dragon.Ball.Super')) {
+          return { mediaType: 'movie', name: 'Dragon Ball Super', nameZh: '龙珠超', releaseYear: '2015', seasonNumber: null, episodes: '', isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null };
+        }
+        if (title.includes('Some.Show')) {
+          return { mediaType: 'series', name: 'Some Show', nameZh: '某剧', releaseYear: '2026', seasonNumber: '02', episodes: '', isSeasonPackCandidate: false, parseStatus: 'needs_review', parseError: '剧集缺少分集号且未明确为全集' };
+        }
+        if (title.includes('Inception')) {
+          return { mediaType: 'movie', name: 'Inception', nameZh: null, releaseYear: '2010', seasonNumber: null, episodes: '', isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null };
+        }
+        return { mediaType: 'series', name: 'Conflict', nameZh: '冲突剧', releaseYear: '2026', seasonNumber: '01', episodes: '', isSeasonPackCandidate: false, parseStatus: 'needs_review', parseError: '发布名与说明集号不一致' };
+      },
+    },
+    {},
+  );
+
+  // 1. 全集目录无 S01/Complete 被误判为电影，但文件清单明确含 E001-E002：自动按 S01 剧集全集入库。
+  await sync.onEvent({ event: 'completed', torrentHash: hashBare });
+  assert.equal(manual.has(hashBare), false);
+  assert.equal(insertedMedia[0].type, 'series');
+  assert.equal(insertedMedia[0].nameZh, '龙珠超');
+  assert.equal(insertedMedia[0].seasonNumber, '01');
+  assert.equal(insertedRecords[0].episodes, '01,02');
+
+  // 2. 全集目录带 S02 但未写 Complete 被降级为 needs_review：文件清单验证通过后正常按 S02 入库。
+  await sync.onEvent({ event: 'completed', torrentHash: hashS01Only });
+  assert.equal(manual.has(hashS01Only), false);
+  assert.equal(insertedMedia[1].type, 'series');
+  assert.equal(insertedMedia[1].seasonNumber, '02');
+  assert.equal(insertedRecords[1].episodes, '01,02');
+
+  // 3. 真实电影误放入全集分类（文件无分集号）：仍被拦截并提示放入电影分类。
+  await sync.onEvent({ event: 'completed', torrentHash: hashRealMovie });
+  assert.equal(JSON.parse(manual.get(hashRealMovie)).message, '电影请放入电影分类');
+
+  // 4. 存在明确冲突/不一致告警的 needs_review：不放行，保留待核对。
+  await sync.onEvent({ event: 'completed', torrentHash: hashConflict });
+  assert.equal(JSON.parse(manual.get(hashConflict)).message, '发布名与说明集号不一致');
+});

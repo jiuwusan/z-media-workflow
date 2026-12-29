@@ -273,11 +273,25 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
     const markForReview = async (message: string) => this.redis.evaluate("return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])",
       [manualKey], [torrent.hash, JSON.stringify({ ...candidate, message })]);
     const isMovie = candidate.type === 'movie';
-    if (analysis.parseStatus !== 'parsed' || (!analysis.name && !analysis.nameZh)) {
+    const isManualSeason = candidate.type === 'season';
+    const hasName = Boolean(analysis.name || analysis.nameZh);
+    const normalizedYear = normalizeReleaseYear(analysis.releaseYear);
+    // 手动放入全集分类的目录常不含 Complete/全集 字样，若仅因缺少分集号/全集标记被标为 needs_review，
+    // 且已解析出明确片名、单一年份与季号且无冲突告警，则继续交由下方实际文件清单校验集号。
+    const canProceedSeasonPackNeedsReview = isManualSeason
+      && analysis.parseStatus === 'needs_review'
+      && analysis.mediaType === 'series'
+      && hasName
+      && Boolean(normalizedYear && !isMovieCollectionYear(normalizedYear))
+      && analysis.seasonNumber !== null
+      && analysis.episodes === ''
+      && !analysis.isSeasonPackCandidate
+      && !(analysis.parseError && /冲突|不一致|非目标|不支持/u.test(analysis.parseError));
+
+    if ((analysis.parseStatus !== 'parsed' && !canProceedSeasonPackNeedsReview) || !hasName) {
       await markForReview(analysis.parseError ?? (isMovie ? '无法从内容名称确认电影片名' : '无法从内容名称确认媒体或季号'));
       return;
     }
-    const normalizedYear = normalizeReleaseYear(analysis.releaseYear);
     if (!normalizedYear) {
       await markForReview('标题缺少明确的发行年份，不允许入库');
       return;
@@ -286,7 +300,7 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       await markForReview('剧集不支持年份区间');
       return;
     }
-    const normalizedAnalysis = { ...analysis, releaseYear: normalizedYear };
+    let normalizedAnalysis = { ...analysis, releaseYear: normalizedYear };
     if (isMovie) {
       if (normalizedAnalysis.mediaType === 'series' && normalizedAnalysis.seasonNumber !== null) {
         await markForReview('剧集请放入分集或全集分类');
@@ -341,20 +355,34 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       return;
     }
 
-    if (analysis.mediaType === 'movie') {
-      await markForReview('电影请放入电影分类');
-      return;
+    const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
+    const excludeExtraVideos = settings?.excludeExtraVideos ?? true;
+    let preselected: ReturnType<typeof manualTorrentSelection>;
+    if (normalizedAnalysis.mediaType === 'movie') {
+      // 手动放入全集分类且目录未带 S01/Complete 时，仅当实际视频文件能唯一解析出分集号（排除真实电影误放）才按单季 S01 兜底。
+      if (isManualSeason) {
+        preselected = manualTorrentSelection(files, '01', excludeExtraVideos);
+      }
+      if (!preselected) {
+        await markForReview('电影请放入电影分类');
+        return;
+      }
+      normalizedAnalysis = {
+        ...normalizedAnalysis,
+        mediaType: 'series',
+        seasonNumber: '01',
+        isSeasonPackCandidate: true,
+      };
     }
-    if (analysis.seasonNumber === null) {
+    if (normalizedAnalysis.seasonNumber === null) {
       await markForReview('无法从内容名称确认媒体或季号');
       return;
     }
-    if (analysis.seasonNumber.includes(',') && candidate.type !== 'season') {
+    if (normalizedAnalysis.seasonNumber.includes(',') && candidate.type !== 'season') {
       await markForReview('多季合集请放入全集分类');
       return;
     }
-    const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
-    const selected = manualTorrentSelection(files, analysis.seasonNumber, settings?.excludeExtraVideos ?? true);
+    const selected = preselected ?? manualTorrentSelection(files, normalizedAnalysis.seasonNumber, excludeExtraVideos);
     if (!selected) {
       await markForReview('无法确认所选正片的集号');
       return;

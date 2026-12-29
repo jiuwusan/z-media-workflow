@@ -108,7 +108,7 @@
 <body>
   <article class="document">
     <header class="cover">
-      <p class="meta">所属项目：Z Media Workflow · 当前版本：<code>v1.4</code> · 文档状态：已实现 · 最后更新：2026-12-29</p>
+      <p class="meta">所属项目：Z Media Workflow · 当前版本：<code>v1.5</code> · 文档状态：已实现 · 最后更新：2026-12-29</p>
       <h1>RSS 下载</h1>
       <p>从 RSS 文章标题提取媒体信息，按一套全局下载偏好筛选种子和文件。规则命中后先保存记录和命中理由，再由后台队列向 qBittorrent 添加。完整一季下载完成后替换本模块管理的对应分集。</p>
     </header>
@@ -125,6 +125,12 @@
               <tr><th scope="col" style="width:10%">版本</th><th scope="col" style="width:14%">变更日期</th><th scope="col" style="width:12%">状态</th><th scope="col">变更摘要与影响范围</th></tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.5</code></th>
+                <td>2026-12-29</td>
+                <td>已实现</td>
+                <td>优化手动导入至全集分类（<code>type = season</code>）时的目录识别兜底：若目录缺少 <code>S01</code>/<code>Complete</code> 被标题解析误判为单部电影，但文件清单可唯一解析出分集号，则自动按 <code>S01</code> 剧集全集入库（真实电影因无分集号仍拦截）；若目录已含季号与年份但仅因未标 <code>Complete</code> 返回无冲突的 <code>needs_review</code>，则继续交由文件清单校验集号并入库。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.4</code></th>
                 <td>2026-12-29</td>
@@ -538,7 +544,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
         <h3 id="manual-import">手动添加的分集和全集</h3>
         <ol>
           <li><strong>以新增时分类为准。</strong> qBittorrent 的新增回调额外传入 <code>category</code>，值来自新增时的 <code>%L</code>。先处理已关联的 RSS 任务。对其余任务，仅当新增通知中的分类唯一对应已配置的分集分类或全集分类时，才按对应的 <code>type</code> 登记导入。新增时未选择或选择了其他分类、添加后再改入指定分类、只有完成通知的未知种子，均不导入。</li>
-          <li><strong>从目录名和文件清单识别。</strong> 多文件任务用种子内容目录的最后一级名称识别作品、年份和季号，单文件任务使用文件名。通过 qBittorrent API 读取该任务的文件清单和优先级，从已选正片提取集号并记录文件索引。文件清单未就绪时，按哈希保留新增时分类和下载类型，待后续回调或共用定时补偿继续核对。媒体或集号无法确认时，保留待核对结果。</li>
+          <li><strong>从目录名和文件清单识别。</strong> 多文件任务用种子内容目录的最后一级名称识别作品、年份和季号，单文件任务使用文件名。通过 qBittorrent API 读取该任务的文件清单和优先级，从已选正片提取集号并记录文件索引。针对新增时已选「全集分类」（<code>type = season</code>）的手动任务（v1.5 增强）：① 若目录缺少 <code>S01</code>/<code>Complete</code> 而被识别为单部电影（非电影合集年份区间），但已选视频文件清单可唯一提取出分集号，则按单季 <code>S01</code> 剧集全集入库（真实电影因无法提取分集号仍提示「电影请放入电影分类」）；② 若目录已提取出片名、单一年份与季号，仅因缺少 <code>Complete</code>/分集号标记被标为无冲突告警的 <code>needs_review</code>，仍继续交由文件清单校验集号并入库。文件清单未就绪时，按哈希保留新增时分类和下载类型，待后续回调或共用定时补偿继续核对。媒体、年份或集号无法确认时，保留待核对结果。</li>
           <li><strong>登记现有任务。</strong> 按哈希去重，并将记录关联到 <code>RssMedia</code>，以 <code>source = manual</code> 写入 <code>RssMediaRecord</code>。保存 <code>type</code>、<code>episodes</code>、<code>torrentFiles</code> 和已确认的下载状态。<code>reason</code> 记录新增时命中的分类。订阅专用字段留空。此流程沿用手动设置的标签、文件优先级和启动状态。</li>
           <li><strong>参与去重与清理。</strong> 手动分集登记后参与同季的集号去重。媒体归属明确的手动全集记录与 <code>isEnded</code> 一起入库。由完成回调或补偿确认所选文件全部完成后，进入既有整季清理流程。</li>
         </ol>
