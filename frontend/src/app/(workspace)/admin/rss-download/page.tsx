@@ -920,7 +920,7 @@ function MediaDetailSummary({ media, retentionEnabled, retentionDays }: {
   const isMovie = media.type === 'movie';
   const isCollection = isMovie && isMovieCollectionYear(media.releaseYear);
   const hasDescription = Boolean(media.descriptionText || (media.descriptionImageCount ?? 0) > 0);
-  const items = [
+  const metaItems: Array<{ key: string; label: string; children: React.ReactNode; span?: number }> = [
     {
       key: 'type',
       label: '媒体类型',
@@ -946,18 +946,25 @@ function MediaDetailSummary({ media, retentionEnabled, retentionDays }: {
     {
       key: 'createdAt',
       label: '创建时间',
-      children: downloadTime(media.createdAt),
+      children: <span className={styles.detailTime}>{downloadTime(media.createdAt)}</span>,
     },
     ...(media.endedAt ? [{
       key: 'endedAt',
       label: isMovie ? '入库完结时间' : '完结时间',
-      children: downloadTime(media.endedAt),
+      children: <span className={styles.detailTime}>{downloadTime(media.endedAt)}</span>,
     }] : []),
     ...(media.statusUpdatedAt ? [{
       key: 'statusUpdatedAt',
       label: '状态变更时间',
-      children: downloadTime(media.statusUpdatedAt),
+      children: <span className={styles.detailTime}>{downloadTime(media.statusUpdatedAt)}</span>,
     }] : []),
+  ];
+  // 奇数个基础字段时让最后一项补满该行，确保下方「主目录」「分集混合目录」始终独占整行。
+  if (metaItems.length % 2 === 1) {
+    metaItems[metaItems.length - 1] = { ...metaItems[metaItems.length - 1], span: 2 };
+  }
+  const items = [
+    ...metaItems,
     {
       key: 'rootDir',
       label: '主目录',
@@ -974,7 +981,14 @@ function MediaDetailSummary({ media, retentionEnabled, retentionDays }: {
 
   return (
     <section className={styles.detailSummary} aria-label="媒体信息">
-      <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }} items={items} />
+      <Descriptions
+        className={styles.detailDescriptions}
+        size="small"
+        bordered
+        column={{ xs: 1, sm: 2 }}
+        styles={{ label: { width: 124, whiteSpace: 'nowrap', wordBreak: 'keep-all' } }}
+        items={items}
+      />
       {media.cleanupNote && <Alert type="warning" showIcon title={media.cleanupNote} />}
       {hasDescription && (
         <Collapse

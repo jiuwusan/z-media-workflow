@@ -65,6 +65,9 @@
 .drawerTitleSub { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.35; overflow-wrap: anywhere; }
 .detailDrawerBody { display: grid; gap: 16px; min-width: 0; }
 .detailSummary { display: grid; gap: 10px; min-width: 0; }
+.detailDescriptions:global(.ant-descriptions-bordered) :global(.ant-descriptions-view > table) { table-layout: fixed; width: 100%; }
+.detailDescriptions:global(.ant-descriptions-bordered) :global(.ant-descriptions-item-label) { width: 124px; white-space: nowrap; word-break: keep-all; }
+.detailTime { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .detailCode { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; word-break: break-all; }
 .detailDescription { min-width: 0; }
 .detailDescriptionLabel { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
