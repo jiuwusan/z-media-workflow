@@ -2081,3 +2081,201 @@ test('repairSeriesEpisodes validates media type and status, respects library loc
   assert.deepEqual(res, result);
   assert.deepEqual(controllerCalls, [[seriesLibraryId, seriesId]]);
 });
+
+test('deleteRecord removes linked qBittorrent torrents, download records, Jellyfin item, and recognition row while protecting collections and active jobs', async () => {
+  const seriesId = id(701);
+  const singleMovieId = id(702);
+  const packMovieId = id(703);
+  const removedId = id(704);
+  const processingId = id(705);
+  const submittingSeriesId = id(706);
+
+  const hashSeries = 'a'.repeat(40);
+  const hashSingleMovie = 'b'.repeat(40);
+  const hashPack = 'c'.repeat(40);
+  const hashSubmitting = 'd'.repeat(40);
+
+  const recRows = new Map([
+    [seriesId, { jellyfinLibraryId: seriesLibraryId, jellyfinItemId: seriesId, mediaType: 'series', status: 'recognized' }],
+    [singleMovieId, { jellyfinLibraryId: movieLibraryId, jellyfinItemId: singleMovieId, mediaType: 'movie', status: 'recognized' }],
+    [packMovieId, { jellyfinLibraryId: movieLibraryId, jellyfinItemId: packMovieId, mediaType: 'movie', status: 'retry' }],
+    [removedId, { jellyfinLibraryId: seriesLibraryId, jellyfinItemId: removedId, mediaType: 'series', status: 'removed' }],
+    [processingId, { jellyfinLibraryId: seriesLibraryId, jellyfinItemId: processingId, mediaType: 'series', status: 'processing' }],
+    [submittingSeriesId, { jellyfinLibraryId: seriesLibraryId, jellyfinItemId: submittingSeriesId, mediaType: 'series', status: 'recognized' }],
+  ]);
+  const mediaRows = new Map([
+    ['m-series', { id: 'm-series', type: 'series', isEnded: true, endedAt: new Date('2026-12-20T00:00:00.000Z') }],
+  ]);
+  let downloadRows = [
+    { id: 'dl-1', mediaId: 'm-series', type: 'season', status: 'completed', torrentHash: hashSeries, createdAt: new Date('2026-12-20T00:00:00.000Z') },
+    { id: 'dl-sub', mediaId: 'm-sub', type: 'season', status: 'submitting', torrentHash: hashSubmitting, createdAt: new Date('2026-12-20T00:00:00.000Z') },
+  ];
+  let qbTorrents = [
+    { hash: hashSeries, savePath: '/media/series', contentPath: '/media/series/待删剧.S01.2026', tags: ['FeedA'] },
+    { hash: hashSingleMovie, savePath: '/media/movies', contentPath: '/media/movies/单部电影.2026', tags: ['FeedA'] },
+    { hash: hashPack, savePath: '/media/movies', contentPath: '/media/movies/SAW.1-8.2004-2017', tags: ['FeedA'] },
+    { hash: hashSubmitting, savePath: '/media/series', contentPath: '/media/series/提交中剧.S01.2026', tags: ['FeedA'] },
+  ];
+  const qbFilesByHash = new Map([
+    [hashSingleMovie, [
+      { index: 0, name: '单部电影.2026/Movie.2026.mkv', priority: 1 },
+      { index: 1, name: '单部电影.2026/Movie.2026.ass', priority: 1 },
+    ]],
+    [hashPack, [
+      { index: 0, name: 'SAW.1-8.2004-2017/Saw.2004.mkv', priority: 1 },
+      { index: 1, name: 'SAW.1-8.2004-2017/Saw.2.2005.mkv', priority: 1 },
+    ]],
+  ]);
+  const jfPaths = new Map([
+    [seriesId, '/media/series/待删剧.S01.2026'],
+    [singleMovieId, '/media/movies/单部电影.2026/Movie.2026.mkv'],
+    [packMovieId, '/media/movies/SAW.1-8.2004-2017/Saw.2004.mkv'],
+    [submittingSeriesId, '/media/series/提交中剧.S01.2026'],
+  ]);
+
+  const deletedJf = [];
+  const deletedQb = [];
+  const discardedQueue = [];
+  const deletedReplacements = [];
+  let lockBusy = false;
+  let qbOffline = false;
+
+  const database = {
+    withAdvisoryLock: async (_lock, work) => work(),
+    getRepository: async entity => {
+      if (entity.name === 'MediaRecognitionRecord') {
+        return {
+          findOneBy: async ({ jellyfinLibraryId, jellyfinItemId }) => {
+            const row = recRows.get(jellyfinItemId);
+            return row && row.jellyfinLibraryId === jellyfinLibraryId ? row : null;
+          },
+          delete: async ({ jellyfinItemId }) => {
+            const existed = recRows.delete(jellyfinItemId);
+            return { affected: existed ? 1 : 0 };
+          },
+        };
+      }
+      if (entity.name === 'RssMediaRecord') {
+        return {
+          find: async ({ where } = {}) => {
+            if (where?.torrentHash && typeof where.torrentHash === 'object' && '_value' in where.torrentHash) {
+              const wanted = new Set(where.torrentHash._value);
+              return downloadRows.filter(row => wanted.has(row.torrentHash));
+            }
+            return downloadRows;
+          },
+          findOne: async ({ where } = {}) => downloadRows.find(row => row.mediaId === where.mediaId && row.type === where.type) ?? null,
+          delete: async ({ id: dlId }) => { downloadRows = downloadRows.filter(row => row.id !== dlId); },
+        };
+      }
+      if (entity.name === 'RssMedia') {
+        return {
+          findOneBy: async ({ id: mId }) => mediaRows.get(mId) ?? null,
+          update: async ({ id: mId }, patch) => { Object.assign(mediaRows.get(mId), patch); },
+        };
+      }
+      throw new Error('Unexpected repo: ' + entity.name);
+    },
+  };
+
+  const service = new MediaRecognitionService(
+    {
+      connect: async () => ({
+        mediaPaths: async ids => {
+          const out = new Map();
+          for (const itemId of ids) if (jfPaths.has(itemId)) out.set(itemId, jfPaths.get(itemId));
+          return out;
+        },
+        deleteItem: async itemId => { deletedJf.push(itemId); jfPaths.delete(itemId); },
+      }),
+    },
+    database,
+    {
+      evaluate: async script => {
+        if (script.includes('NX')) return lockBusy ? null : 'OK';
+        return 1;
+      },
+    },
+    {},
+    {},
+    undefined,
+    {
+      connect: async () => {
+        if (qbOffline) throw new Error('qBittorrent 连接失败或超时');
+        return {
+          torrents: async (filter = {}) => filter.hashes
+            ? qbTorrents.filter(t => t.hash === filter.hashes)
+            : [...qbTorrents],
+          files: async h => qbFilesByHash.get(h) ?? [],
+          deleteTorrentWithFiles: async h => {
+            deletedQb.push(h);
+            qbTorrents = qbTorrents.filter(t => t.hash !== h);
+          },
+        };
+      },
+    },
+    { queue: { discard: async idVal => { discardedQueue.push(idVal); } } },
+    { delete: async idVal => { deletedReplacements.push(idVal); } },
+  );
+
+  // 1. 进行中状态与库级锁拦截。
+  await assert.rejects(() => service.deleteRecord(seriesLibraryId, processingId), /正在识别处理中/);
+  lockBusy = true;
+  await assert.rejects(() => service.deleteRecord(seriesLibraryId, seriesId), /正在处理识别/);
+  lockBusy = false;
+
+  // 2. qBittorrent 不可用时阻断删除，保护 Jellyfin 与识别记录。
+  qbOffline = true;
+  await assert.rejects(() => service.deleteRecord(seriesLibraryId, seriesId), /qBittorrent 暂不可用/);
+  assert.equal(recRows.has(seriesId), true);
+  assert.equal(deletedJf.length, 0);
+  qbOffline = false;
+
+  // 3. 关联下载记录正处于 submitting 时拒绝删除。
+  await assert.rejects(() => service.deleteRecord(seriesLibraryId, submittingSeriesId), /正在提交中/);
+  assert.equal(recRows.has(submittingSeriesId), true);
+
+  // 4. 剧集正常联动删除：删 qB 种子、删 rss_downloads 并重算 rss_media.isEnded、删 Jellyfin、删识别记录。
+  const seriesRes = await service.deleteRecord(seriesLibraryId, seriesId);
+  assert.deepEqual(seriesRes, {
+    jellyfinItemId: seriesId, deletedJellyfin: true, deletedTorrents: 1, deletedDownloadRecords: 1, note: null,
+  });
+  assert.equal(recRows.has(seriesId), false);
+  assert.equal(mediaRows.get('m-series').isEnded, false);
+  assert.equal(mediaRows.get('m-series').endedAt, null);
+  assert.deepEqual(deletedQb, [hashSeries]);
+  assert.deepEqual(deletedJf, [seriesId]);
+  assert.deepEqual(discardedQueue, ['dl-1']);
+  assert.deepEqual(deletedReplacements, ['dl-1']);
+
+  // 5. 单部电影位于独立电影目录种子内：联动删种子与 Jellyfin。
+  const movieRes = await service.deleteRecord(movieLibraryId, singleMovieId);
+  assert.deepEqual(movieRes, {
+    jellyfinItemId: singleMovieId, deletedJellyfin: true, deletedTorrents: 1, deletedDownloadRecords: 0, note: null,
+  });
+  assert.equal(deletedQb.includes(hashSingleMovie), true);
+
+  // 6. 多部电影合集中的单部电影：跳过删除整个合集种子并返回提示，仅删 Jellyfin 该条目与识别记录。
+  const packRes = await service.deleteRecord(movieLibraryId, packMovieId);
+  assert.equal(packRes.deletedJellyfin, true);
+  assert.equal(packRes.deletedTorrents, 0);
+  assert.match(packRes.note, /多影片合集种子/);
+  assert.equal(deletedQb.includes(hashPack), false);
+  assert.equal(recRows.has(packMovieId), false);
+
+  // 7. 已移除记录直接删表，不触碰 Jellyfin/qB。
+  const removedRes = await service.deleteRecord(seriesLibraryId, removedId);
+  assert.deepEqual(removedRes, {
+    jellyfinItemId: removedId, deletedJellyfin: false, deletedTorrents: 0, deletedDownloadRecords: 0, note: null,
+  });
+  assert.equal(recRows.has(removedId), false);
+
+  // 8. Controller 路由转发核验。
+  const controllerCalls = [];
+  const controller = new MediaRecognitionController(
+    { deleteRecord: async (lib, item) => { controllerCalls.push([lib, item]); return removedRes; } },
+    {},
+  );
+  assert.deepEqual(await controller.deleteRecord(seriesLibraryId, removedId), removedRes);
+  assert.deepEqual(controllerCalls, [[seriesLibraryId, removedId]]);
+});

@@ -90,9 +90,9 @@
       <p>从 qBittorrent 下载完成通知、手动主动检查或后台定时检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v1.7</code></span>
+        <span><strong>当前版本：</strong><code>v1.8</code></span>
         <span><strong>文档状态：</strong>已实现</span>
-        <span><strong>最后更新：</strong><time datetime="2026-12-28">2026-12-28</time></span>
+        <span><strong>最后更新：</strong><time datetime="2026-12-29">2026-12-29</time></span>
         <span><strong>关联子文档：</strong><a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a></span>
       </div>
     </header>
@@ -115,6 +115,12 @@
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.8</code></th>
+                <td>2026-12-29</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>识别记录列表新增单条联动删除功能（<code>DELETE /api/media-recognition/libraries/:libraryId/records/:itemId</code>）：对所有非进行中状态记录开放（<code>processing</code>/<code>confirming</code> 及同库检查进行中拦截返回 <code>1409</code>），按「校验关联 qBittorrent 种子并删除文件与受管下载记录 → 删除 Jellyfin 媒体条目 → 物理删除识别记录」顺序执行；内置多影片合集种子防误删护栏（保留合集种子并返回提示）及 qB 离线阻断保护；列表行操作列新增带二次确认的「删除」按钮。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.7</code></th>
                 <td>2026-12-28</td>
@@ -579,6 +585,7 @@
               <tr><th scope="row">定时检查执行与并发隔离</th><td>开启后到点按顺序逐库串行检查 Jellyfin 全部支持的电影库与剧集库，不触发 Jellyfin 库定向刷新；单库正在执行主动检查、完成通知检查或手动识别时安全跳过该库并继续检查其他库，不覆盖原任务状态也不报异常；关闭开关后取消未触发定时器，正在执行的单库检查自然结束。</td></tr>
               <tr><th scope="row">定时检查冷却与状态展示</th><td>定时检查中 <code>pending</code> 新条目立即识别、<code>confirming</code> 待确认条目立即回查、<code>retry</code> 待重试条目遵守 24 小时冷却；单库完成后「最近检查」来源显示「定时检查」；点击页头定时检查状态标签可快捷打开「设置」弹窗。</td></tr>
               <tr><th scope="row">剧集缺失集号自动纠正与手动纠正 <span class="badge badge-version">v1.7</span></th><td>剧集库确认识别后自动定向修复该剧缺失的 <code>IndexNumber</code>/<code>ParentIndexNumber</code>；新入库缺失集号的分集通过 <code>DateCreated</code> 倒序游标（含 5 分钟回看缓冲）自动回填并推进游标，写回失败时不推进游标；已有非空季号/集号绝不覆写且不启用 <code>LockData</code>；原本缺季号的分集补齐后自动触发所属剧集 <code>ValidationOnly</code> 刷新归季；剧集库识别列表非 <code>removed</code> 行展示「纠正集号」按钮（电影库与 <code>removed</code> 行不展示），点击后即时纠正并返回统计，「最近检查」与定时任务日志仅在纠正数 <code>&gt; 0</code> 时展示「纠正集号 X」。</td></tr>
+              <tr><th scope="row">单条识别记录联动删除 <span class="badge badge-version">v1.8</span></th><td>识别记录列表对非进行中状态行展示「删除」按钮并带差异化二次确认；确认后按「关联 qBittorrent 种子及文件与 <code>rss_downloads</code> → Jellyfin 条目 → <code>media_recognition_records</code>」顺序联动清理，并重算受影响 <code>rss_media</code> 的 <code>isEnded</code>/<code>endedAt</code>；多影片合集种子自动跳过保留并提示；<code>removed</code> 或 Jellyfin 已不存在条目直接删表；<code>processing</code>/<code>confirming</code>、同库锁繁忙、关联 <code>submitting</code> 任务返回冲突拦截；qBittorrent 不可达时中止删除不删 Jellyfin。</td></tr>
             </tbody>
           </table>
         </div>

@@ -84,6 +84,13 @@ export class MediaRecognitionController {
     return this.recognition.clearRemoved(readLibraryId(libraryId));
   }
 
+  /** 单条删除识别记录，并联动删除 Jellyfin 媒体条目与关联 qBittorrent 任务。 */
+  @Delete('libraries/:libraryId/records/:itemId')
+  @Header('Cache-Control', 'no-store')
+  deleteRecord(@Param('libraryId') libraryId: string, @Param('itemId') itemId: string) {
+    return this.recognition.deleteRecord(readLibraryId(libraryId), readItemId(itemId));
+  }
+
   /** 同源代理已识别记录的 Jellyfin 主海报；404 表示无海报，503 表示上游读取失败。 */
   @Get('libraries/:libraryId/records/:itemId/poster')
   async poster(

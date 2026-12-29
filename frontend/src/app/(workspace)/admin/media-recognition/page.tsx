@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { failureText, fetchRecognitionPoster, recognitionRequest, recognitionTime } from './media-recognition-api';
-import type { CompletionRecord, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask, RepairEpisodesResult, RetryPosterResult } from './media-recognition-api';
+import type { CompletionRecord, DeleteRecognitionRecordResult, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask, RepairEpisodesResult, RetryPosterResult } from './media-recognition-api';
 import { ManualRecognitionDrawer } from './media-recognition-manual-drawer';
 import styles from './media-recognition.module.css';
 
@@ -142,12 +142,13 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
   const [starting, setStarting] = useState(false);
   const [recordResult, setRecordResult] = useState<{ query: string; items: RecognitionRecord[]; total: number; removedTotal: number }>();
   const [recordsError, setRecordsError] = useState('');
-  const [recordsNotice, setRecordsNotice] = useState('');
+  const [recordsNotice, setRecordsNotice] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
   const [clearingRemoved, setClearingRemoved] = useState(false);
   const [detail, setDetail] = useState<RecognitionRecord>();
   const [retryingPoster, setRetryingPoster] = useState(false);
   const [retryPosterError, setRetryPosterError] = useState('');
   const [repairingItemId, setRepairingItemId] = useState<string | null>(null);
+  const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [manualRecord, setManualRecord] = useState<RecognitionRecord>();
   const taskVersion = task && [task.id, task.status, task.registered, task.recognized, task.retry, task.removed, task.repairedEpisodes ?? 0].join(':');
   const busy = task?.status === 'checking' || task?.status === 'waiting';
@@ -211,7 +212,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
     setStatus(value);
     setPage(1);
     setRecordsError('');
-    setRecordsNotice('');
+    setRecordsNotice(null);
   }
 
   /** 提交搜索关键词后从第一页读取，清空时恢复全部记录。 */
@@ -221,7 +222,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
     setKeyword(trimmed);
     setPage(1);
     setRecordsError('');
-    setRecordsNotice('');
+    setRecordsNotice(null);
   }
 
   /** 物理删除当前媒体库全部已移除状态的识别记录并刷新列表。 */
@@ -229,11 +230,14 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
     if (clearingRemoved || busy) return;
     setClearingRemoved(true);
     setRecordsError('');
-    setRecordsNotice('');
+    setRecordsNotice(null);
     try {
       const result = await recognitionRequest<{ deleted: number }>(route + '/records/removed', { method: 'DELETE' });
       if (result) {
-        setRecordsNotice(result.deleted > 0 ? `已清理 ${result.deleted} 条已移除识别记录` : '当前媒体库没有可清理的已移除记录');
+        setRecordsNotice({
+          type: 'success',
+          text: result.deleted > 0 ? `已清理 ${result.deleted} 条已移除识别记录` : '当前媒体库没有可清理的已移除记录',
+        });
         setReload(value => value + 1);
       }
     } catch (error) {
@@ -252,10 +256,10 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
 
   /** 对剧集记录手动纠正缺失季号/集号的实体分集，并在列表顶部提示结果。 */
   async function repairSeriesEpisodes(target: RecognitionRecord) {
-    if (repairingItemId || busy) return;
+    if (repairingItemId || deletingItemId || busy) return;
     setRepairingItemId(target.jellyfinItemId);
     setRecordsError('');
-    setRecordsNotice('');
+    setRecordsNotice(null);
     const title = mediaName(target);
     try {
       const result = await recognitionRequest<RepairEpisodesResult>(
@@ -268,17 +272,51 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
         if (result.failed > 0) extraParts.push(`失败 ${result.failed} 集`);
         const suffix = extraParts.length ? `（${extraParts.join('，')}）` : '';
         if (result.repaired > 0) {
-          setRecordsNotice(`已纠正《${title}》${result.repaired} 集集号${suffix}`);
+          setRecordsNotice({ type: 'success', text: `已纠正《${title}》${result.repaired} 集集号${suffix}` });
         } else if (result.failed > 0) {
           setRecordsError(`《${title}》有 ${result.failed} 集集号回填失败，请稍后重试`);
         } else {
-          setRecordsNotice(`《${title}》共检查 ${result.checked} 集，全部集号正常，无需纠正${suffix}`);
+          setRecordsNotice({ type: 'success', text: `《${title}》共检查 ${result.checked} 集，全部集号正常，无需纠正${suffix}` });
         }
       }
     } catch (error) {
       setRecordsError(failureText(error));
     } finally {
       setRepairingItemId(null);
+    }
+  }
+
+  /** 单条删除识别记录，联动删除 Jellyfin 媒体条目与关联 qBittorrent 任务后刷新列表。 */
+  async function deleteRecord(target: RecognitionRecord) {
+    if (deletingItemId || repairingItemId || busy) return;
+    setDeletingItemId(target.jellyfinItemId);
+    setRecordsError('');
+    setRecordsNotice(null);
+    const title = mediaName(target);
+    try {
+      const result = await recognitionRequest<DeleteRecognitionRecordResult>(
+        `${route}/records/${encodeURIComponent(target.jellyfinItemId)}`,
+        { method: 'DELETE' },
+      );
+      if (result) {
+        if (detail?.jellyfinItemId === target.jellyfinItemId) {
+          setDetail(undefined);
+          setRetryPosterError('');
+        }
+        const details: string[] = [];
+        if (result.deletedJellyfin) details.push('已删除 Jellyfin 媒体');
+        if (result.deletedTorrents > 0) details.push(`同步清理 ${result.deletedTorrents} 个 qBittorrent 任务`);
+        const suffix = details.length ? `（${details.join('，')}）` : '';
+        const baseText = `已删除《${title}》${suffix}`;
+        setRecordsNotice(result.note
+          ? { type: 'warning', text: `${baseText}；提示：${result.note}` }
+          : { type: 'success', text: baseText });
+        setReload(value => value + 1);
+      }
+    } catch (error) {
+      setRecordsError(failureText(error));
+    } finally {
+      setDeletingItemId(null);
     }
   }
 
@@ -398,16 +436,18 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
         </div>
       </div>
       {recordsError && <Alert type="error" showIcon title={recordsError} />}
-      {recordsNotice && <Alert type="success" showIcon closable title={recordsNotice} onClose={() => setRecordsNotice('')} />}
+      {recordsNotice && <Alert type={recordsNotice.type} showIcon closable title={recordsNotice.text} onClose={() => setRecordsNotice(null)} />}
       {recordResult?.query === recordsQuery ? <>
         {recordResult.items.length ? <RecordsTable
           items={recordResult.items}
           mediaType={mediaType}
           busy={busy}
           repairingItemId={repairingItemId}
+          deletingItemId={deletingItemId}
           onOpen={record => { setRetryPosterError(''); setDetail(record); }}
           onIdentify={setManualRecord}
           onRepairEpisodes={record => { void repairSeriesEpisodes(record); }}
+          onDelete={record => { void deleteRecord(record); }}
         /> :
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={status === 'all' && !keyword ? '该媒体库暂无识别记录' : '没有符合条件的识别记录'} />}
@@ -564,38 +604,61 @@ function RecordStatus({ record }: { record: RecognitionRecord }) {
 }
 
 /** 桌面表格在窄屏按记录折叠成单列卡片。 */
-function RecordsTable({ items, mediaType, busy, repairingItemId, onOpen, onIdentify, onRepairEpisodes }: {
+function RecordsTable({ items, mediaType, busy, repairingItemId, deletingItemId, onOpen, onIdentify, onRepairEpisodes, onDelete }: {
   items: RecognitionRecord[];
   mediaType: MediaLibrary['mediaType'];
   busy: boolean;
   repairingItemId: string | null;
+  deletingItemId: string | null;
   onOpen: (record: RecognitionRecord) => void;
   onIdentify: (record: RecognitionRecord) => void;
   onRepairEpisodes: (record: RecognitionRecord) => void;
+  onDelete: (record: RecognitionRecord) => void;
 }) {
   return <table className={styles.records}>
     <thead><tr><th scope="col">媒体</th><th scope="col">匹配结果</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
-    <tbody>{items.map(record => <tr key={record.jellyfinItemId}>
-      <th scope="row">{record.sourceName || mediaName(record)}</th>
-      <td>{record.selectedCandidate ? [record.selectedCandidate.name, record.selectedCandidate.year].filter(Boolean).join(' · ') :
-        record.message || (record.parsedName ? [record.parsedName, record.parsedYear].filter(Boolean).join(' · ') : '-')}</td>
-      <td><RecordStatus record={record} /></td>
-      <td className={styles.recordAction}>
-        {(record.status === 'retry' || record.status === 'recognized') &&
-          <Button type="link" size="small" onClick={() => onIdentify(record)}>识别</Button>}
-        {mediaType === 'series' && record.status !== 'removed' &&
-          <Button
-            type="link"
-            size="small"
-            loading={repairingItemId === record.jellyfinItemId}
-            disabled={busy || (repairingItemId !== null && repairingItemId !== record.jellyfinItemId)}
-            onClick={() => onRepairEpisodes(record)}
-          >
-            纠正集号
-          </Button>}
-        <Button type="link" size="small" onClick={() => onOpen(record)}>查看详情</Button>
-      </td>
-    </tr>)}</tbody>
+    <tbody>{items.map(record => {
+      const inProgress = record.status === 'processing' || record.status === 'confirming';
+      const title = mediaName(record);
+      const deleting = deletingItemId === record.jellyfinItemId;
+      const deleteDisabled = busy || inProgress || (deletingItemId !== null && !deleting) || repairingItemId !== null;
+      return <tr key={record.jellyfinItemId}>
+        <th scope="row">{record.sourceName || title}</th>
+        <td>{record.selectedCandidate ? [record.selectedCandidate.name, record.selectedCandidate.year].filter(Boolean).join(' · ') :
+          record.message || (record.parsedName ? [record.parsedName, record.parsedYear].filter(Boolean).join(' · ') : '-')}</td>
+        <td><RecordStatus record={record} /></td>
+        <td className={styles.recordAction}>
+          {(record.status === 'retry' || record.status === 'recognized') &&
+            <Button type="link" size="small" onClick={() => onIdentify(record)}>识别</Button>}
+          {mediaType === 'series' && record.status !== 'removed' &&
+            <Button
+              type="link"
+              size="small"
+              loading={repairingItemId === record.jellyfinItemId}
+              disabled={busy || deletingItemId !== null || (repairingItemId !== null && repairingItemId !== record.jellyfinItemId)}
+              onClick={() => onRepairEpisodes(record)}
+            >
+              纠正集号
+            </Button>}
+          <Button type="link" size="small" onClick={() => onOpen(record)}>查看详情</Button>
+          {!inProgress && (
+            <Popconfirm
+              title={record.status === 'removed' ? `确认删除《${title}》的历史记录？` : `确认删除《${title}》？`}
+              description={record.status === 'removed'
+                ? '仅物理删除本条已移除的识别记录，不影响媒体文件。'
+                : '将联动删除关联的 qBittorrent 种子及本地文件、Jellyfin 媒体条目，并移除本条识别记录，操作不可恢复。'}
+              okText="确认删除"
+              okButtonProps={{ danger: true }}
+              cancelText="取消"
+              disabled={deleteDisabled}
+              onConfirm={() => onDelete(record)}
+            >
+              <Button type="link" size="small" danger loading={deleting} disabled={deleteDisabled}>删除</Button>
+            </Popconfirm>
+          )}
+        </td>
+      </tr>;
+    })}</tbody>
   </table>;
 }
 

@@ -66,6 +66,15 @@ export type EpisodeNumberRepairResult = {
   failed: number;
 };
 
+/** 媒体识别单条记录联动删除的统计结果。 */
+export type DeleteRecognitionRecordResult = {
+  jellyfinItemId: string;
+  deletedJellyfin: boolean;
+  deletedTorrents: number;
+  deletedDownloadRecords: number;
+  note: string | null;
+};
+
 /** 通过种子哈希调度的定向刷新及媒体检查。 */
 export type MediaCompletionJob = {
   id: string;

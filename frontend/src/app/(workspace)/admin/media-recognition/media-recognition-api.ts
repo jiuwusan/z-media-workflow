@@ -29,6 +29,13 @@ export type RepairEpisodesResult = {
   skipped: number;
   failed: number;
 };
+export type DeleteRecognitionRecordResult = {
+  jellyfinItemId: string;
+  deletedJellyfin: boolean;
+  deletedTorrents: number;
+  deletedDownloadRecords: number;
+  note: string | null;
+};
 export type RecognitionFallbackMetadata = {
   posterUrl: string | null;
   posterStatus: 'uploaded' | 'failed' | 'none';

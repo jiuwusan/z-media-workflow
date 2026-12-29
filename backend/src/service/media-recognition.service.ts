@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { In, IsNull, LessThan, LessThanOrEqual, MoreThan, Not, Or } from 'typeorm';
 import type { FindOptionsWhere, Repository } from 'typeorm';
 import { MediaRecognitionRecord } from '../model/media-recognition.entity';
@@ -13,6 +13,7 @@ import {
   minScheduledCheckIntervalMinutes,
 } from '../model/media-recognition.model';
 import type {
+  DeleteRecognitionRecordResult,
   EpisodeNumberRepairResult,
   JellyfinMedia,
   MediaCompletionJob,
@@ -24,17 +25,26 @@ import type {
   RecognitionProgress,
   RecognitionStatus,
 } from '../model/media-recognition.model';
+import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
+import type { QBittorrentQueueTorrent } from '../model/rss-download-queue.model';
+import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { parseEpisodeNumberFromPath } from '../util/episode-number';
 import { extractPathYears, relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { downloadRemotePoster } from '../util/rss-description';
+import { isMainTorrentVideo } from '../util/rss-download-files';
+import { hasOwnContentPath } from '../util/rss-download-replacement';
 import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
 import type { JellyfinCandidate, JellyfinClient, JellyfinEpisodeSummary, JellyfinPosterImage } from './jellyfin.service';
 import { isLaterSeason, MediaRecognitionMatcherService } from './media-recognition-matcher.service';
+import { QBittorrentDownloadService } from './qbittorrent-download.service';
+import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
 import { RedisService } from './redis.service';
+import { RssQueueDeliveryService } from './rss-queue-delivery.service';
+import { RssReplacementCacheService } from './rss-replacement-cache.service';
 import { SystemConfigService } from './system-config.service';
 import { WorkflowNotificationService } from './workflow-notification.service';
 
@@ -158,6 +168,22 @@ function normalizeRecognitionSettings(raw: Partial<MediaRecognitionSettings> | n
   return { refreshWaitSeconds, scheduledCheckEnabled, scheduledCheckIntervalMinutes };
 }
 
+/** 归一化用于路径包含核对的存储路径，拒绝相对段与控制字符以防误删。 */
+function normalizeStoragePath(input: string | null | undefined): string | null {
+  if (!input || /[\u0000-\u001f\u007f]/u.test(input) || input.split(/[/\\]/u).some(part => part === '.' || part === '..')) {
+    return null;
+  }
+  const windows = /^[a-z]:[/\\]/iu.test(input) || /^[/\\]{2}[^/\\]+[/\\][^/\\]+/u.test(input);
+  if (windows) {
+    if (input.split(/[/\\]/u).some(part => /[. ]$/u.test(part))) return null;
+    const slash = input.replace(/\\/gu, '/');
+    const unc = slash.startsWith('//');
+    return (unc ? '/' : '') + slash.replace(/\/+/gu, '/').replace(/\/+$/u, '').normalize('NFC').toLowerCase();
+  }
+  if (!/^\/[^/]/u.test(input) || input.includes('\\')) return null;
+  return input.replace(/\/+/gu, '/').replace(/\/+$/u, '').normalize('NFC');
+}
+
 /** 至少有一个共同来源的标识一致，且所有共同来源的标识均无冲突。 */
 function matchesProviderIds(expected: Record<string, string>, actual: Record<string, string> | undefined): boolean {
   if (!actual) return false;
@@ -170,10 +196,18 @@ function matchesProviderIds(expected: Record<string, string>, actual: Record<str
 export class MediaRecognitionService {
   private readonly logger = new Logger(MediaRecognitionService.name);
 
-  /** 注入共享配置、连接、Jellyfin 接口和识别判定服务。 */
-  constructor(private readonly jellyfin: JellyfinService, private readonly database: DatabaseService,
-    private readonly redis: RedisService, private readonly configs: SystemConfigService, private readonly matcher: MediaRecognitionMatcherService,
-    private readonly alerts?: WorkflowNotificationService) {}
+  /** 注入共享配置、连接、Jellyfin 接口、识别判定与可选的 qBittorrent 联动清理服务。 */
+  constructor(
+    private readonly jellyfin: JellyfinService,
+    private readonly database: DatabaseService,
+    private readonly redis: RedisService,
+    private readonly configs: SystemConfigService,
+    private readonly matcher: MediaRecognitionMatcherService,
+    @Optional() private readonly alerts?: WorkflowNotificationService,
+    @Optional() private readonly qbittorrent?: QBittorrentDownloadService,
+    @Optional() private readonly delivery?: RssQueueDeliveryService,
+    @Optional() private readonly replacements?: RssReplacementCacheService,
+  ) {}
 
   /** 列出主动检查支持的电影库和剧集库。 */
   async libraries() {
@@ -324,6 +358,144 @@ export class MediaRecognitionService {
       const repository = await this.database.getRepository(MediaRecognitionRecord);
       const result = await repository.delete({ jellyfinLibraryId: libraryId, status: 'removed' });
       return { deleted: result.affected ?? 0 };
+    } finally {
+      await this.releaseManualLock(lock, token);
+    }
+  }
+
+  /** 单条删除识别记录：按「qBittorrent 关联种子 → Jellyfin 媒体条目 → 识别记录」顺序联动清理，防误删合集种子。 */
+  async deleteRecord(libraryId: string, itemId: string): Promise<DeleteRecognitionRecordResult> {
+    const [lock] = this.keys(libraryId);
+    const token = await this.claimManualLock(lock);
+    if (!token) throw new ConflictException('该媒体库正在处理识别，请稍后删除');
+    try {
+      const repository = await this.database.getRepository(MediaRecognitionRecord);
+      const record = await repository.findOneBy({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+      if (!record) throw new NotFoundException('媒体识别记录不存在');
+      if (record.status === 'processing' || record.status === 'confirming') {
+        throw new ConflictException('该记录正在识别处理中，请稍后删除');
+      }
+      if (record.status === 'removed') {
+        await repository.delete({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+        return { jellyfinItemId: itemId, deletedJellyfin: false, deletedTorrents: 0, deletedDownloadRecords: 0, note: null };
+      }
+
+      const client = await this.jellyfin.connect();
+      const existingPaths = await client.mediaPaths([itemId]);
+      if (!existingPaths.has(itemId)) {
+        await repository.delete({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+        return { jellyfinItemId: itemId, deletedJellyfin: false, deletedTorrents: 0, deletedDownloadRecords: 0, note: null };
+      }
+
+      const itemPath = normalizeStoragePath(existingPaths.get(itemId));
+      let deletedTorrents = 0;
+      let deletedDownloadRecords = 0;
+      let note: string | null = null;
+
+      if (itemPath && this.qbittorrent) {
+        let qb: QBittorrentDownloadClient | null = null;
+        try {
+          qb = await this.qbittorrent.connect();
+        } catch (error) {
+          const text = error instanceof Error ? error.message : '';
+          if (!text.includes('请先配置 qBittorrent')) {
+            throw new ServiceUnavailableException('qBittorrent 暂不可用，无法确认关联下载任务，未删除媒体');
+          }
+        }
+
+        if (qb) {
+          const torrents = await qb.torrents();
+          const matchedTorrents: QBittorrentQueueTorrent[] = [];
+          let skippedCollection = false;
+
+          for (const task of torrents) {
+            if (!hasOwnContentPath(task.contentPath, task.savePath)) continue;
+            const taskPath = normalizeStoragePath(task.contentPath);
+            if (!taskPath) continue;
+            if (taskPath === itemPath || taskPath.startsWith(itemPath + '/')) {
+              matchedTorrents.push(task);
+              continue;
+            }
+            // 电影条目路径位于种子目录内时，仅删除单主视频种子，避免删除包含多部影片的合集种子。
+            if (record.mediaType === 'movie' && itemPath.startsWith(taskPath + '/')) {
+              const files = await qb.files(task.hash);
+              const mainVideoCount = files.filter(file => isMainTorrentVideo(file.name, true)).length;
+              if (mainVideoCount <= 1) {
+                matchedTorrents.push(task);
+              } else {
+                skippedCollection = true;
+              }
+            }
+          }
+
+          if (skippedCollection) {
+            note = '检测到关联的多影片合集种子，已保留该种子以免误删合集内其他影片';
+          }
+
+          if (matchedTorrents.length) {
+            const qbResult = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+              const downloadRepo = await this.database.getRepository(RssMediaRecord);
+              const mediaRepo = await this.database.getRepository(RssMedia);
+              const hashes = matchedTorrents.map(task => task.hash);
+              const linkedRecords = await downloadRepo.find({ where: { torrentHash: In(hashes) } });
+              if (linkedRecords.some(row => row.status === 'submitting')) {
+                throw new ConflictException('关联的下载任务正在提交中，请稍后重试删除');
+              }
+
+              let removedTorrents = 0;
+              let removedDownloads = 0;
+              const affectedMediaIds = new Set<string>();
+
+              for (const task of matchedTorrents) {
+                await qb!.deleteTorrentWithFiles(task.hash);
+                const remaining = await qb!.torrents({ hashes: task.hash });
+                if (remaining.length) {
+                  throw new ServiceUnavailableException('qBittorrent 未能确认任务已移除，请稍后重试删除');
+                }
+                removedTorrents++;
+
+                for (const linked of linkedRecords.filter(row => row.torrentHash === task.hash)) {
+                  await this.delivery?.queue.discard(linked.id).catch(() => undefined);
+                  await this.replacements?.delete(linked.id).catch(() => undefined);
+                  await downloadRepo.delete({ id: linked.id });
+                  affectedMediaIds.add(linked.mediaId);
+                  removedDownloads++;
+                }
+              }
+
+              for (const mediaId of affectedMediaIds) {
+                const media = await mediaRepo.findOneBy({ id: mediaId });
+                if (!media) continue;
+                const endType = media.type === 'movie' ? 'movie' : 'season';
+                const oldestEnded = await downloadRepo.findOne({
+                  where: { mediaId, type: endType },
+                  select: { createdAt: true },
+                  order: { createdAt: 'ASC' },
+                });
+                await mediaRepo.update({ id: mediaId }, {
+                  isEnded: Boolean(oldestEnded),
+                  endedAt: oldestEnded?.createdAt ?? null,
+                });
+              }
+
+              return { removedTorrents, removedDownloads };
+            });
+            if (!qbResult) throw new ConflictException('下载队列正在处理，请稍后重试删除');
+            deletedTorrents = qbResult.removedTorrents;
+            deletedDownloadRecords = qbResult.removedDownloads;
+          }
+        }
+      }
+
+      await client.deleteItem(itemId);
+      await repository.delete({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+      return {
+        jellyfinItemId: itemId,
+        deletedJellyfin: true,
+        deletedTorrents,
+        deletedDownloadRecords,
+        note,
+      };
     } finally {
       await this.releaseManualLock(lock, token);
     }
