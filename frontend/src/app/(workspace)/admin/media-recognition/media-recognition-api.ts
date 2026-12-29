@@ -161,6 +161,56 @@ export async function fetchRecognitionPoster(
   return response.status === 404 ? { status: 'missing' } : { status: 'error' };
 }
 
+export const maxPosterUploadBytes = 5 * 1024 * 1024;
+export const posterUploadAccept = 'image/jpeg,image/png,image/webp,image/gif';
+
+const allowedPosterMimes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const posterExtToMime: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
+/** 识别本地所选海报文件的合法 MIME 类型，仅允许 JPEG、PNG、WebP 与 GIF。 */
+export function resolvePosterFileMime(file: File): string | null {
+  const raw = file.type.split(';', 1)[0].trim().toLowerCase();
+  const normalized = raw === 'image/jpg' ? 'image/jpeg' : raw;
+  if (normalized) return allowedPosterMimes.has(normalized) ? normalized : null;
+  const ext = file.name.split('.').pop()?.trim().toLowerCase() ?? '';
+  return posterExtToMime[ext] ?? null;
+}
+
+/** 上传本地图片作为已识别条目的 Jellyfin 主海报（原始二进制流，上限 5 MB）。 */
+export async function uploadRecognitionPoster(
+  libraryId: string,
+  itemId: string,
+  file: File,
+): Promise<RetryPosterResult | undefined> {
+  const contentType = resolvePosterFileMime(file);
+  if (!contentType) throw new Error('仅支持上传 JPEG、PNG、WebP 或 GIF 格式的海报图片');
+  if (file.size <= 0) throw new Error('海报图片内容不能为空');
+  if (file.size > maxPosterUploadBytes) throw new Error('海报图片大小不能超过 5 MB');
+
+  const result = await requestApi<RetryPosterResult>(
+    `/api/media-recognition/libraries/${encodeURIComponent(libraryId)}/records/${encodeURIComponent(itemId)}/poster`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        'X-Media-Workflow-Request': '1',
+        'Content-Type': contentType,
+      },
+      body: file,
+    },
+  );
+  if (!result) return undefined;
+  if (result.code !== ApiCode.Success) throw new Error(result.message);
+  if (result.data === undefined) throw new Error('媒体识别接口返回了空结果');
+  return result.data;
+}
+
 /** 格式化 API 返回的时间，缺少时间时使用统一占位。 */
 export function recognitionTime(value?: string | null): string {
   return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '-';

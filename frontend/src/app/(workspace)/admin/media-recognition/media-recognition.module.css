@@ -210,10 +210,21 @@
   margin-bottom: 16px;
 }
 
+.hiddenFileInput {
+  display: none;
+}
+
 .detailHeroMeta {
   display: grid;
   gap: 6px;
   min-width: 0;
+}
+
+.detailHeroActions {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .detailHeroTitle {

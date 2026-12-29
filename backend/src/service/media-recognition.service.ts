@@ -33,6 +33,7 @@ import { parseEpisodeNumberFromPath } from '../util/episode-number';
 import { extractPathYears, relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
 import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
 import { downloadRemotePoster } from '../util/rss-description';
+import type { DownloadedPoster } from '../util/rss-description';
 import { isMainTorrentVideo } from '../util/rss-download-files';
 import { hasOwnContentPath } from '../util/rss-download-replacement';
 import { isMovieCollectionYear } from '../util/rss-media-title';
@@ -571,6 +572,72 @@ export class MediaRecognitionService {
           message,
           lastAttemptAt,
         });
+        throw new ServiceUnavailableException(reason);
+      }
+    } finally {
+      await this.releaseManualLock(lock, token);
+    }
+  }
+
+  /** 手动上传本地图片作为已识别条目的 Jellyfin 主海报；兼容 RSS 兜底与常规已识别记录。 */
+  async uploadPoster(libraryId: string, itemId: string, image: DownloadedPoster) {
+    const [lock] = this.keys(libraryId);
+    const token = await this.claimManualLock(lock);
+    if (!token) throw new ConflictException('该媒体库正在处理识别，请稍后上传海报');
+    try {
+      const repository = await this.database.getRepository(MediaRecognitionRecord);
+      const record = await repository.findOneBy({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
+      if (!record) throw new NotFoundException('媒体识别记录不存在');
+      if (record.status !== 'recognized') {
+        throw new BadRequestException('仅支持对已识别条目上传海报');
+      }
+      const client = await this.jellyfin.connect();
+      const paths = await client.mediaPaths([itemId]);
+      if (!paths.has(itemId)) throw new NotFoundException('Jellyfin 已移除此条目');
+
+      const lastAttemptAt = new Date();
+      const metadata = record.extra?.metadata;
+      try {
+        await client.uploadPrimaryPoster(itemId, image);
+        const nextExtra = metadata
+          ? mergeExtraMetadata(record.extra, {
+            ...metadata,
+            posterStatus: 'uploaded',
+            posterError: null,
+          })
+          : (record.extra ?? null);
+        const nextMessage = metadata
+          ? '已通过 RSS 简介写入元数据并手动上传海报'
+          : record.message;
+        await repository.update({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId }, {
+          ...(metadata ? { extra: nextExtra, message: nextMessage } : {}),
+          lastAttemptAt,
+        });
+        return {
+          jellyfinItemId: itemId,
+          status: record.status,
+          matchMethod: record.matchMethod,
+          extra: nextExtra,
+          message: nextMessage,
+          lastAttemptAt: lastAttemptAt.toISOString(),
+          recognizedAt: record.recognizedAt?.toISOString() ?? null,
+        };
+      } catch (error) {
+        const reason = (error instanceof Error ? error.message : '海报写入失败').slice(0, 200);
+        // 仅在原海报尚未成功写入时回写失败原因，避免更换已有海报失败时误清空已上传状态。
+        if (metadata && metadata.posterStatus !== 'uploaded') {
+          const nextExtra = mergeExtraMetadata(record.extra, {
+            ...metadata,
+            posterStatus: 'failed',
+            posterError: reason,
+          });
+          const nextMessage = ('已通过 RSS 简介写入元数据，海报写入失败：' + reason).slice(0, 255);
+          await repository.update({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId }, {
+            extra: nextExtra,
+            message: nextMessage,
+            lastAttemptAt,
+          });
+        }
         throw new ServiceUnavailableException(reason);
       }
     } finally {

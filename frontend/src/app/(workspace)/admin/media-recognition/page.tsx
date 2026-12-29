@@ -1,11 +1,11 @@
 'use client';
 
-import { ClockCircleOutlined, DeleteOutlined, HistoryOutlined, PictureOutlined, ReloadOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons';
+import { ClockCircleOutlined, DeleteOutlined, HistoryOutlined, PictureOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, UploadOutlined } from '@ant-design/icons';
 import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Tag } from 'antd';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
-import { failureText, fetchRecognitionPoster, recognitionRequest, recognitionTime } from './media-recognition-api';
+import { useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, ReactNode } from 'react';
+import { failureText, fetchRecognitionPoster, posterUploadAccept, recognitionRequest, recognitionTime, uploadRecognitionPoster } from './media-recognition-api';
 import type { CompletionRecord, DeleteRecognitionRecordResult, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask, RepairEpisodesResult, RetryPosterResult } from './media-recognition-api';
 import { ManualRecognitionDrawer } from './media-recognition-manual-drawer';
 import styles from './media-recognition.module.css';
@@ -146,7 +146,9 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
   const [clearingRemoved, setClearingRemoved] = useState(false);
   const [detail, setDetail] = useState<RecognitionRecord>();
   const [retryingPoster, setRetryingPoster] = useState(false);
-  const [retryPosterError, setRetryPosterError] = useState('');
+  const [uploadingPoster, setUploadingPoster] = useState(false);
+  const [posterFeedback, setPosterFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const posterFileInputRef = useRef<HTMLInputElement | null>(null);
   const [repairingItemId, setRepairingItemId] = useState<string | null>(null);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [manualRecord, setManualRecord] = useState<RecognitionRecord>();
@@ -301,7 +303,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
       if (result) {
         if (detail?.jellyfinItemId === target.jellyfinItemId) {
           setDetail(undefined);
-          setRetryPosterError('');
+          setPosterFeedback(null);
         }
         const details: string[] = [];
         if (result.deletedJellyfin) details.push('已删除 Jellyfin 媒体');
@@ -320,38 +322,77 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
     }
   }
 
+  /** 将海报重试或手动上传后的最新记录字段同步到详情抽屉与列表。 */
+  function applyPosterUpdate(updated: RetryPosterResult) {
+    const patch = (item: RecognitionRecord): RecognitionRecord => item.jellyfinItemId === updated.jellyfinItemId
+      ? {
+          ...item,
+          status: updated.status,
+          matchMethod: updated.matchMethod,
+          extra: updated.extra,
+          message: updated.message,
+          lastAttemptAt: updated.lastAttemptAt,
+          recognizedAt: updated.recognizedAt,
+        }
+      : item;
+    setDetail(current => current ? patch(current) : current);
+    setRecordResult(current => current ? { ...current, items: current.items.map(patch) } : current);
+    setReload(value => value + 1);
+  }
+
   /** 对详情抽屉中海报写入失败的 RSS 简介兜底条目重试下载并上传主海报。 */
   async function retryDetailPoster(target: RecognitionRecord) {
-    if (retryingPoster) return;
+    if (retryingPoster || uploadingPoster) return;
     setRetryingPoster(true);
-    setRetryPosterError('');
+    setPosterFeedback(null);
     try {
       const updated = await recognitionRequest<RetryPosterResult>(
         `${route}/records/${encodeURIComponent(target.jellyfinItemId)}/retry-poster`,
         { method: 'POST', body: {} },
       );
       if (updated) {
-        const patch = (item: RecognitionRecord): RecognitionRecord => item.jellyfinItemId === updated.jellyfinItemId
-          ? {
-              ...item,
-              status: updated.status,
-              matchMethod: updated.matchMethod,
-              extra: updated.extra,
-              message: updated.message,
-              lastAttemptAt: updated.lastAttemptAt,
-              recognizedAt: updated.recognizedAt,
-            }
-          : item;
-        setDetail(current => current ? patch(current) : current);
-        setRecordResult(current => current ? { ...current, items: current.items.map(patch) } : current);
-        setReload(value => value + 1);
+        applyPosterUpdate(updated);
+        setPosterFeedback({ type: 'success', text: '海报已重新写入并同步至 Jellyfin' });
       }
     } catch (error) {
-      setRetryPosterError(failureText(error));
+      setPosterFeedback({ type: 'error', text: failureText(error) });
       setReload(value => value + 1);
     } finally {
       setRetryingPoster(false);
     }
+  }
+
+  /** 打开原生文件选择器，选择本地海报图片。 */
+  function openPosterPicker() {
+    if (uploadingPoster || retryingPoster || busy) return;
+    posterFileInputRef.current?.click();
+  }
+
+  /** 将管理员选择的本地图片直接上传为 Jellyfin 主海报。 */
+  async function uploadDetailPoster(target: RecognitionRecord, file: File) {
+    if (uploadingPoster || retryingPoster || busy) return;
+    setUploadingPoster(true);
+    setPosterFeedback(null);
+    try {
+      const updated = await uploadRecognitionPoster(libraryId, target.jellyfinItemId, file);
+      if (updated) {
+        applyPosterUpdate(updated);
+        setPosterFeedback({ type: 'success', text: '海报已上传并同步至 Jellyfin' });
+      }
+    } catch (error) {
+      setPosterFeedback({ type: 'error', text: failureText(error) });
+      setReload(value => value + 1);
+    } finally {
+      setUploadingPoster(false);
+    }
+  }
+
+  /** 接收文件选择结果并立即清空输入框值，允许修正后重复选择同名文件。 */
+  function handlePosterFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !detail || detail.status !== 'recognized') return;
+    void uploadDetailPoster(detail, file);
   }
 
   /** 提交主动检查并刷新任务视图。 */
@@ -444,7 +485,7 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
           busy={busy}
           repairingItemId={repairingItemId}
           deletingItemId={deletingItemId}
-          onOpen={record => { setRetryPosterError(''); setDetail(record); }}
+          onOpen={record => { setPosterFeedback(null); setDetail(record); }}
           onIdentify={setManualRecord}
           onRepairEpisodes={record => { void repairSeriesEpisodes(record); }}
           onDelete={record => { void deleteRecord(record); }}
@@ -456,33 +497,71 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
       </> : !recordsError && <Skeleton active paragraph={{ rows: 3 }} title={false} />}
     </section>
 
-    <Drawer title={detail ? mediaName(detail) : '识别详情'} open={Boolean(detail)} onClose={() => { setDetail(undefined); setRetryPosterError(''); }}
+    <Drawer title={detail ? mediaName(detail) : '识别详情'} open={Boolean(detail)} onClose={() => { setDetail(undefined); setPosterFeedback(null); }}
       size="min(520px, 100vw)" focusable={{ trap: true, focusTriggerAfterClose: true }}>
       {detail && <>
         {detail.status === 'recognized' && (
-          <RecognizedDetailHero
-            key={`${detail.jellyfinItemId}:${detail.lastAttemptAt ?? detail.recognizedAt ?? ''}:${detail.extra?.metadata?.posterStatus ?? ''}`}
-            libraryId={libraryId}
-            mediaType={mediaType}
-            record={detail}
+          <>
+            <input
+              ref={posterFileInputRef}
+              type="file"
+              accept={posterUploadAccept}
+              className={styles.hiddenFileInput}
+              aria-hidden="true"
+              tabIndex={-1}
+              onChange={handlePosterFileChange}
+            />
+            <RecognizedDetailHero
+              key={`${detail.jellyfinItemId}:${detail.lastAttemptAt ?? detail.recognizedAt ?? ''}:${detail.extra?.metadata?.posterStatus ?? ''}`}
+              libraryId={libraryId}
+              mediaType={mediaType}
+              record={detail}
+              uploading={uploadingPoster}
+              disabled={uploadingPoster || retryingPoster || busy}
+              onUploadPoster={openPosterPicker}
+            />
+          </>
+        )}
+        {posterFeedback && (
+          <Alert
+            className={styles.posterRetryAlert}
+            type={posterFeedback.type}
+            showIcon
+            closable
+            title={posterFeedback.text}
+            onClose={() => setPosterFeedback(null)}
           />
         )}
-        {detail.status === 'recognized' && detail.extra?.metadata?.posterUrl && detail.extra.metadata.posterStatus === 'failed' && (
+        {detail.status === 'recognized' && detail.extra?.metadata?.posterStatus === 'failed' && (
           <Alert
             className={styles.posterRetryAlert}
             type="warning"
             showIcon
-            title={retryPosterError || `海报写入失败：${detail.extra.metadata.posterError ?? '请点击重试'}`}
+            title={`海报写入失败：${detail.extra.metadata.posterError ?? '可上传本地海报或重试'}`}
             action={
-              <Button
-                type="primary"
-                size="small"
-                icon={<ReloadOutlined />}
-                loading={retryingPoster}
-                onClick={() => void retryDetailPoster(detail)}
-              >
-                重试写入海报
-              </Button>
+              <Space size={6} wrap>
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<UploadOutlined />}
+                  loading={uploadingPoster}
+                  disabled={uploadingPoster || retryingPoster || busy}
+                  onClick={openPosterPicker}
+                >
+                  上传本地海报
+                </Button>
+                {detail.extra.metadata.posterUrl && (
+                  <Button
+                    size="small"
+                    icon={<ReloadOutlined />}
+                    loading={retryingPoster}
+                    disabled={uploadingPoster || retryingPoster || busy}
+                    onClick={() => void retryDetailPoster(detail)}
+                  >
+                    重试写入海报
+                  </Button>
+                )}
+              </Space>
             }
           />
         )}
@@ -516,11 +595,14 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
   </>;
 }
 
-/** 已识别条目的详情顶部海报与核心摘要区，支持点击放大预览与降级占位。 */
-function RecognizedDetailHero({ libraryId, mediaType, record }: {
+/** 已识别条目的详情顶部海报与核心摘要区，支持点击放大预览、手动上传/更换海报与降级占位。 */
+function RecognizedDetailHero({ libraryId, mediaType, record, uploading, disabled, onUploadPoster }: {
   libraryId: string;
   mediaType: MediaLibrary['mediaType'];
   record: RecognitionRecord;
+  uploading: boolean;
+  disabled: boolean;
+  onUploadPoster: () => void;
 }) {
   const [poster, setPoster] = useState<{ status: 'loading' } | { status: 'loaded'; url: string } | { status: 'missing' } | { status: 'error' }>({
     status: 'loading',
@@ -592,6 +674,17 @@ function RecognizedDetailHero({ libraryId, mediaType, record }: {
         {metaLine && <span className={styles.detailHeroSub}>{metaLine}</span>}
         {providerText && <span className={styles.detailHeroSub}>外部标识：{providerText}</span>}
         {methodText && <span className={styles.detailHeroSub}>判定方式：{methodText}</span>}
+        <div className={styles.detailHeroActions}>
+          <Button
+            size="small"
+            icon={<UploadOutlined />}
+            loading={uploading}
+            disabled={disabled}
+            onClick={onUploadPoster}
+          >
+            {poster.status === 'loaded' ? '更换海报' : '上传海报'}
+          </Button>
+        </div>
       </div>
     </div>
   );

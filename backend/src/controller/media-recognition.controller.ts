@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, NotFoundException, Optional, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
-import type { Response } from 'express';
+import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, NotFoundException, Optional, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { recognitionStatuses } from '../model/media-recognition.model';
 import { jellyfinId } from '../service/jellyfin.service';
 import { MediaRecognitionCompletionService } from '../service/media-recognition-completion.service';
@@ -7,6 +7,60 @@ import { MediaRecognitionScheduleService, mediaRecognitionTaskKey } from '../ser
 import { MediaRecognitionService } from '../service/media-recognition.service';
 import { ScheduledTaskService } from '../service/scheduled-task.service';
 import { requireJson } from '../util/http';
+import { maxPosterBytes, normalizePosterMime, validateUploadedPoster } from '../util/rss-description';
+
+const maxPosterDrainBytes = 20 * 1024 * 1024;
+
+/** 从 Express 原始请求流读取本地上传的海报二进制内容，超过 5 MB 时丢弃缓冲并返回错误。 */
+async function readPosterUploadBuffer(request: Request): Promise<Buffer> {
+  if (Buffer.isBuffer(request.body)) {
+    if (request.body.byteLength > maxPosterBytes) {
+      throw new BadRequestException('海报图片大小不能超过 5 MB');
+    }
+    return request.body;
+  }
+  const declaredLength = Number(request.headers['content-length']);
+  if (Number.isFinite(declaredLength) && declaredLength > maxPosterDrainBytes) {
+    request.destroy();
+    throw new BadRequestException('海报图片大小不能超过 5 MB');
+  }
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let tooLarge = false;
+    let settled = false;
+    const finish = (err: Error | null, buffer?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(buffer ?? Buffer.alloc(0));
+    };
+    request.on('data', (chunk: Buffer | string) => {
+      const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += part.byteLength;
+      if (total > maxPosterBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        // 超过合理排空上限后直接销毁流防大包 DoS；常规轻度超限允许排空以便代理稳定返回 JSON 错误。
+        if (total > maxPosterDrainBytes) {
+          request.destroy();
+          finish(new BadRequestException('海报图片大小不能超过 5 MB'));
+        }
+        return;
+      }
+      chunks.push(part);
+    });
+    request.on('end', () => {
+      if (tooLarge) {
+        finish(new BadRequestException('海报图片大小不能超过 5 MB'));
+        return;
+      }
+      finish(null, Buffer.concat(chunks, total));
+    });
+    request.on('aborted', () => finish(new BadRequestException('海报上传已中断，请重试')));
+    request.on('error', () => finish(new BadRequestException('海报上传读取失败，请重试')));
+  });
+}
 
 /** 校验管理员提交的媒体库标识。 */
 function readLibraryId(value: string): string {
@@ -127,6 +181,30 @@ export class MediaRecognitionController {
   ) {
     requireJson(contentType);
     return this.recognition.retryPoster(readLibraryId(libraryId), readItemId(itemId));
+  }
+
+  /** 手动上传本地图片作为已识别条目的 Jellyfin 主海报（原始二进制流，上限 5 MB）。 */
+  @Post('libraries/:libraryId/records/:itemId/poster')
+  @Header('Cache-Control', 'no-store')
+  async uploadPoster(
+    @Param('libraryId') libraryId: string,
+    @Param('itemId') itemId: string,
+    @Headers('content-type') contentType: string | undefined,
+    @Req() request: Request,
+  ) {
+    const validLibraryId = readLibraryId(libraryId);
+    const validItemId = readItemId(itemId);
+    if (!normalizePosterMime(contentType)) {
+      throw new BadRequestException('仅支持上传 JPEG、PNG、WebP 或 GIF 格式的海报图片');
+    }
+    const buffer = await readPosterUploadBuffer(request);
+    let image;
+    try {
+      image = validateUploadedPoster(contentType, buffer);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : '海报图片校验失败');
+    }
+    return this.recognition.uploadPoster(validLibraryId, validItemId, image);
   }
 
   /** 手动纠正单部剧集下缺失季号/集号的实体分集（按文件名 SxxExx 安全回填）。 */

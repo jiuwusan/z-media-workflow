@@ -90,7 +90,7 @@
       <p>从 qBittorrent 下载完成通知、手动主动检查或后台定时检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v1.8</code></span>
+        <span><strong>当前版本：</strong><code>v1.9</code></span>
         <span><strong>文档状态：</strong>已实现</span>
         <span><strong>最后更新：</strong><time datetime="2026-12-29">2026-12-29</time></span>
         <span><strong>关联子文档：</strong><a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a></span>
@@ -99,7 +99,7 @@
     <nav aria-label="目录">
       <a href="#changelog">版本记录</a><a href="#scope">范围</a><a href="#flows">触发流程</a><a href="#incremental">增量检查</a>
       <a href="#matching">识别与确认</a><a href="#model">数据模型</a><a href="#design">页面设计</a><a href="#detail-poster">详情海报原型</a>
-      <a href="#steps">开发步骤</a><a href="#acceptance">验收标准</a>
+      <a href="#manual-poster">手动上传海报</a><a href="#steps">开发步骤</a><a href="#acceptance">验收标准</a>
     </nav>
     <main>
       <section id="changelog">
@@ -115,6 +115,12 @@
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.9</code></th>
+                <td>2026-12-29</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>已识别记录新增「手动上传本地海报」功能（<code>POST /api/media-recognition/libraries/:libraryId/records/:itemId/poster</code>）：面向电影库与剧集库全部 <code>status = 'recognized'</code> 记录开放，支持管理员在「查看详情」抽屉中选择本地图片（JPEG / PNG / WebP / GIF，上限 5 MB）直接上传至 Jellyfin 写入主海报，解决上游图床拦截（如 Cloudflare WAF 403）或无海报/需换图场景；无需修改表结构，采用原始二进制流 + 文件头魔数校验 + 库级锁保护，上传成功后自动刷新抽屉主海报并清除 RSS 兜底海报失败状态。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.8</code></th>
                 <td>2026-12-29</td>
@@ -497,6 +503,116 @@
             <figcaption>Jellyfin 返回 404 或读取失败时降级显示 2:3 占位框（404 显示「暂无海报」，异常显示「海报加载失败」）；非已识别记录不渲染顶部海报区。</figcaption>
           </figure>
         </div>
+
+        <h3 id="manual-poster">手动上传本地海报 <span class="badge badge-version">v1.9 新增</span></h3>
+        <p>当 RSS 简介中的海报图床开启防爬拦截（如 Cloudflare WAF 返回 <code>403</code>）、图片失效，或常规已识别条目的 Jellyfin 主海报缺失/不满意时，管理员可在「媒体识别 → 查看详情」抽屉中直接选择本地图片上传至 Jellyfin 作为主海报（<code>Primary</code>）。</p>
+        <h4>功能范围与业务规则</h4>
+        <ul>
+          <li><strong>权限与适用范围</strong>：仅管理员可用；适用于电影库和剧集库全部 <code>status = 'recognized'</code> 记录（包含 RSS 简介兜底记录与常规识别记录）。非 <code>recognized</code> 状态记录（<code>pending</code> / <code>processing</code> / <code>confirming</code> / <code>retry</code> / <code>removed</code>）不展示上传入口，接口直接返回 <code>1400</code>。</li>
+          <li><strong>文件格式与体积限制</strong>：仅允许 <code>JPEG</code>、<code>PNG</code>、<code>WebP</code>、<code>GIF</code>（MIME 限 <code>image/jpeg</code>、<code>image/png</code>、<code>image/webp</code>、<code>image/gif</code>，禁止 SVG 等脚本型格式），文件大小需大于 0 字节且不超过 <strong>5 MB</strong>（与现有海报上限一致）。前端选择后先做预校验，后端按流读取并在超出 5 MB 时立即中止，同时校验文件头魔数（Magic Bytes）与声明 MIME 一致性，防止改后缀伪造。</li>
+          <li><strong>并发与存在性校验</strong>：上传需先获取同库手动操作锁（与库级检查、手动识别、重试海报、单条删除互斥，正忙时返回 <code>1409</code>）；调用 Jellyfin 前核对目标条目仍存在，已移除条目返回 <code>1404</code>。</li>
+          <li><strong>数据回写与缓存刷新</strong>：无需新增或修改表结构。上传至 Jellyfin 成功后：
+            <ul>
+              <li>统一将识别记录的 <code>lastAttemptAt</code> 更新为当前时间，前端详情海报代理请求（<code>GET .../poster?v=&lt;lastAttemptAt&gt;</code>）自动携带新版本参数绕过 300 秒浏览器缓存，即时展示新海报。</li>
+              <li>若记录存在 <code>extra.metadata</code>（RSS 简介兜底记录），将 <code>extra.metadata.posterStatus</code> 置为 <code>'uploaded'</code>、<code>extra.metadata.posterError</code> 清空为 <code>null</code>，并将 <code>message</code> 更新为「已通过 RSS 简介写入元数据并手动上传海报」，抽屉内的失败告警条随即消失。</li>
+              <li>若记录无 <code>extra.metadata</code>（常规识别记录），仅刷新 <code>lastAttemptAt</code>，保持 <code>extra</code>、<code>matchMethod</code>、<code>recognizedAt</code> 与原 <code>message</code> 不变。</li>
+            </ul>
+          </li>
+          <li><strong>失败不回退状态</strong>：若 Jellyfin 主海报写入失败，记录保持 <code>recognized</code> 不变；若存在 <code>extra.metadata</code>，同步更新 <code>posterError</code> 与 <code>lastAttemptAt</code> 便于排查，接口返回 <code>1503</code> 与具体失败说明。</li>
+        </ul>
+        <h4>接口约定</h4>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">项目</th><th scope="col">约定说明</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">路由与方法</th><td><code>POST /api/media-recognition/libraries/:libraryId/records/:itemId/poster</code></td></tr>
+              <tr><th scope="row">权限与请求头</th><td>管理员登录会话（HttpOnly Cookie）+ <code>X-Media-Workflow-Request: 1</code> + <code>Content-Type</code> 为 <code>image/jpeg</code> / <code>image/png</code> / <code>image/webp</code> / <code>image/gif</code>。</td></tr>
+              <tr><th scope="row">请求体</th><td>原始图片二进制流（不经 JSON/Base64 包装，避免放大全局 JSON 512 KB 上限与 33% 体积膨胀；不引入额外第三方上传依赖）。</td></tr>
+              <tr><th scope="row">成功响应</th><td>HTTP <code>200</code>，<code>{ code: 200, message: "成功", data: { jellyfinItemId, status, matchMethod, extra, message, lastAttemptAt, recognizedAt } }</code>（复用 <code>RetryPosterResult</code> 结构）。</td></tr>
+              <tr><th scope="row">失败业务码</th><td><code>1400</code>（参数/格式非法、空文件、超 5 MB、魔数不匹配或记录非已识别）、<code>1401</code>（未登录）、<code>1404</code>（记录不存在或 Jellyfin 条目已移除）、<code>1409</code>（所属媒体库正在执行检查或手动操作）、<code>1503</code>（Jellyfin 未配置或上传主海报失败）。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h4>页面设计与交互原型</h4>
+        <p>在「查看详情」抽屉中提供两个自然入口，复用同一隐藏原生文件选择器（<code>accept="image/jpeg,image/png,image/webp,image/gif"</code>，选后清空 <code>value</code> 支持重复选择同名文件）：</p>
+        <ol>
+          <li><strong>顶部海报摘要区操作按钮</strong>：所有 <code>recognized</code> 记录右侧摘要下方均展示按钮——当前已加载海报时文案为「更换海报」，无海报或海报写入失败时文案为「上传海报」。</li>
+          <li><strong>RSS 海报失败告警条快捷入口</strong>：当记录处于 <code>extra.metadata.posterStatus === 'failed'</code> 时，告警条右侧保留「重试写入海报」（存在 <code>posterUrl</code> 时）并并列提供「上传本地海报」快捷按钮；上传期间禁用重试与上传按钮并显示加载态，成功后顶部海报即时切换为新图、失败告警条自动消失并展示成功提示。</li>
+        </ol>
+        <div class="drawer-mocks">
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>✕ 剑侠情缘之破天噬</strong><span class="muted">RSS 海报写入失败态</span></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="drawer-hero">
+                  <div class="drawer-poster-empty" style="border-color:#f5c28b;background:#fff7ed;color:#b45309" aria-hidden="true">
+                    <span>[图片]</span>
+                    <span>海报写入失败</span>
+                  </div>
+                  <div class="drawer-meta">
+                    <div class="drawer-meta-title">
+                      <strong>剑侠情缘之破天噬</strong>
+                      <span class="badge badge-success">已识别</span>
+                    </div>
+                    <div class="muted">2026 · 电影</div>
+                    <div class="muted">判定方式：RSS 简介兜底</div>
+                    <div class="mock-actions" style="margin-top:.2rem">
+                      <span class="control">上传海报</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="note" style="margin-bottom:.75rem;border-inline-start-color:#d97706;background:#fffbeb">
+                  <div class="mock-row">
+                    <span>海报写入失败：海报下载失败（HTTP 403）</span>
+                    <span class="mock-actions">
+                      <span class="control primary">上传本地海报</span>
+                      <span class="control">重试写入海报</span>
+                    </span>
+                  </div>
+                </div>
+                <dl class="drawer-dl">
+                  <div><dt>原始名称</dt><dd>Jian.Xia.Qing.Yuan.Zhi.Po.Tian.Shi.2026...</dd></div>
+                  <div><dt>说明</dt><dd>已通过 RSS 简介写入元数据，但海报写入失败（HTTP 403）</dd></div>
+                </dl>
+              </div>
+            </div>
+            <figcaption>图床返回 403 等不可自动恢复错误时，可直接在告警条点击「上传本地海报」或摘要区「上传海报」一键补图。</figcaption>
+          </figure>
+
+          <figure class="mock">
+            <div class="mock-top mock-row"><strong>✕ 剑侠情缘之破天噬</strong><span class="muted">上传成功 / 常规换图态</span></div>
+            <div class="mock-body">
+              <div class="mock-panel">
+                <div class="drawer-hero">
+                  <div class="drawer-poster" role="img" aria-label="已上传海报示意">
+                    <strong>破天噬</strong>
+                    <small>2026 · 电影</small>
+                    <span class="drawer-poster-zoom">点击预览</span>
+                  </div>
+                  <div class="drawer-meta">
+                    <div class="drawer-meta-title">
+                      <strong>剑侠情缘之破天噬</strong>
+                      <span class="badge badge-success">已识别</span>
+                    </div>
+                    <div class="muted">2026 · 电影</div>
+                    <div class="muted">判定方式：RSS 简介兜底</div>
+                    <div class="mock-actions" style="margin-top:.2rem">
+                      <span class="control">更换海报</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="note" style="margin-bottom:.75rem;border-inline-start-color:#1f7a44;background:#ecfdf3;color:#166534">
+                  海报已上传并同步至 Jellyfin
+                </div>
+                <dl class="drawer-dl">
+                  <div><dt>原始名称</dt><dd>Jian.Xia.Qing.Yuan.Zhi.Po.Tian.Shi.2026...</dd></div>
+                  <div><dt>说明</dt><dd>已通过 RSS 简介写入元数据并手动上传海报</dd></div>
+                </dl>
+              </div>
+            </div>
+            <figcaption>上传成功后失败告警条自动消失，顶部 2:3 海报凭新时间戳即时刷新，摘要区按钮切换为「更换海报」（常规已识别条目同样支持）。</figcaption>
+          </figure>
+        </div>
       </section>
 
       <section id="steps">
@@ -549,6 +665,11 @@
           <li><strong>自动检查时机（方案 A）。</strong> 仅限剧集库（<code>mediaType === 'series'</code>），挂载在 <code>confirmPending</code> 之后统一覆盖主动检查、下载完成检查与后台定时检查：先定向复查本轮刚由 <code>confirming</code> 确认为 <code>recognized</code> 的剧集（接住 <code>ReplaceAllMetadata=true</code> 异步刷新导致的集号清空），再按 <code>DateCreated</code> 倒序与独立 Redis 游标 <code>media-recognition:episode-cursor:{libraryId}</code> 增量扫描（首次无游标扫全库清空存量，此后以「游标 - 5 分钟」为截止线防刮削竞态，写回有失败时不推进游标以便重试；不做额外低频全库兜底）。</li>
           <li><strong>手动单剧纠正入口与结果展示。</strong> 新增 <code>POST /api/media-recognition/libraries/:libraryId/records/:itemId/repair-episodes</code>（管理员鉴权 + CSRF 头 + 库级手动锁，仅剧集库非 <code>removed</code> 记录可用，返回 <code>{ jellyfinItemId, checked, repaired, skipped, failed }</code>）；剧集库识别列表操作列在「识别」与「查看详情」之间增加「纠正集号」链接按钮，点击期间显示加载态，完成后在列表顶部展示纠正集数或无需纠正提示；<code>RecognitionCheck</code> 新增可选字段 <code>repairedEpisodes</code>，仅在 <code>&gt; 0</code> 时于「最近检查」条与定时任务日志摘要展示「纠正集号 X」。</li>
         </ol>
+        <h3>手动上传本地海报 <span class="badge badge-version">v1.9</span></h3>
+        <ol>
+          <li><strong>步骤 1：后端原始二进制上传接口、魔数校验与单元测试。</strong> 实现 5 MB 限流原始二进制请求读取及 JPEG / PNG / WebP / GIF 文件头魔数校验工具；在 <code>MediaRecognitionService</code> 新增 <code>uploadPoster</code>（校验记录为 <code>recognized</code>、获取库级锁、核对 Jellyfin 条目存在、调用 <code>JellyfinClient.uploadPrimaryPoster</code>、更新 <code>lastAttemptAt</code> 及 <code>extra.metadata</code>）；在 <code>MediaRecognitionController</code> 新增 <code>POST libraries/:libraryId/records/:itemId/poster</code>；补充单元测试覆盖合法格式上传（含 RSS 兜底与常规记录）、非法 MIME / 魔数不匹配 / 空文件 / 超 5 MB、非 <code>recognized</code> 状态、库级锁冲突、Jellyfin 条目缺失及上传失败不回退状态。<em>验收条件：后端构建、lint 与全部单元测试通过，无数据库迁移。确认后进入步骤 2。</em></li>
+          <li><strong>步骤 2：前端详情抽屉上传交互、文档回写与全量验收。</strong> 在 <code>media-recognition-api.ts</code> 新增 <code>uploadRecognitionPoster</code>（支持会话替换重试与 <code>1401</code> 登录跳转）；在详情抽屉的顶部海报摘要区提供「上传海报 / 更换海报」按钮，在 RSS 海报失败告警条并列提供「上传本地海报」快捷按钮，完成前端类型与 5 MB 预校验、上传中禁用态、成功后即时刷新主海报与列表同步、异常提示及窄屏适配；回写本需求文档状态为「已实现」，完成 <code>pnpm lint</code>、<code>pnpm build</code> 与后端单测验收。<em>验收条件：前后端构建/lint/单测全部通过，按验收清单逐项核验通过。</em></li>
+        </ol>
       </section>
 
       <section id="acceptance">
@@ -586,6 +707,7 @@
               <tr><th scope="row">定时检查冷却与状态展示</th><td>定时检查中 <code>pending</code> 新条目立即识别、<code>confirming</code> 待确认条目立即回查、<code>retry</code> 待重试条目遵守 24 小时冷却；单库完成后「最近检查」来源显示「定时检查」；点击页头定时检查状态标签可快捷打开「设置」弹窗。</td></tr>
               <tr><th scope="row">剧集缺失集号自动纠正与手动纠正 <span class="badge badge-version">v1.7</span></th><td>剧集库确认识别后自动定向修复该剧缺失的 <code>IndexNumber</code>/<code>ParentIndexNumber</code>；新入库缺失集号的分集通过 <code>DateCreated</code> 倒序游标（含 5 分钟回看缓冲）自动回填并推进游标，写回失败时不推进游标；已有非空季号/集号绝不覆写且不启用 <code>LockData</code>；原本缺季号的分集补齐后自动触发所属剧集 <code>ValidationOnly</code> 刷新归季；剧集库识别列表非 <code>removed</code> 行展示「纠正集号」按钮（电影库与 <code>removed</code> 行不展示），点击后即时纠正并返回统计，「最近检查」与定时任务日志仅在纠正数 <code>&gt; 0</code> 时展示「纠正集号 X」。</td></tr>
               <tr><th scope="row">单条识别记录联动删除 <span class="badge badge-version">v1.8</span></th><td>识别记录列表对非进行中状态行展示「删除」按钮并带差异化二次确认；确认后按「关联 qBittorrent 种子及文件与 <code>rss_downloads</code> → Jellyfin 条目 → <code>media_recognition_records</code>」顺序联动清理，并重算受影响 <code>rss_media</code> 的 <code>isEnded</code>/<code>endedAt</code>；多影片合集种子自动跳过保留并提示；<code>removed</code> 或 Jellyfin 已不存在条目直接删表；<code>processing</code>/<code>confirming</code>、同库锁繁忙、关联 <code>submitting</code> 任务返回冲突拦截；qBittorrent 不可达时中止删除不删 Jellyfin。</td></tr>
+              <tr><th scope="row">手动上传本地海报 <span class="badge badge-version">v1.9</span></th><td>电影库与剧集库全部 <code>recognized</code> 记录在「查看详情」抽屉均展示「上传海报 / 更换海报」按钮，RSS 海报失败告警条并列展示「上传本地海报」快捷按钮；非 <code>recognized</code> 记录不展示入口且接口返回 <code>1400</code>；仅接受 1 B ~ 5 MB 的合法 JPEG / PNG / WebP / GIF（同时校验 MIME 与文件头魔数，拒绝 SVG、伪造后缀、空文件及超限文件）；同库检查或手动任务繁忙时返回 <code>1409</code>，Jellyfin 条目已移除返回 <code>1404</code>；上传成功后即时刷新抽屉顶部 2:3 海报（不命中旧图缓存），RSS 兜底记录同步将 <code>posterStatus</code> 置为 <code>uploaded</code>、清空 <code>posterError</code> 并消除告警条，常规记录不污染 <code>extra</code> 字段；Jellyfin 上传异常返回 <code>1503</code> 且不回退 <code>recognized</code> 状态。</td></tr>
             </tbody>
           </table>
         </div>

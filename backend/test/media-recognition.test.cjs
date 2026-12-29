@@ -20,7 +20,7 @@ const { DeepSeekService } = require('../src/service/deepseek.service');
 const { candidatePosterUrl, JellyfinClient, JellyfinService } = require('../src/service/jellyfin.service');
 const { RssMedia } = require('../src/model/rss-media.entity');
 const { parseEpisodeNumberFromPath } = require('../src/util/episode-number');
-const { downloadRemotePoster, extractDescriptionPayload, isPublicHttpUrl } = require('../src/util/rss-description');
+const { downloadRemotePoster, extractDescriptionPayload, isPublicHttpUrl, maxPosterBytes, validateUploadedPoster } = require('../src/util/rss-description');
 const { MediaRecognitionCompletionService } = require('../src/service/media-recognition-completion.service');
 const { isLaterSeason, MediaRecognitionMatcherService } = require('../src/service/media-recognition-matcher.service');
 const { MediaRecognitionScheduleService } = require('../src/service/media-recognition-schedule.service');
@@ -2278,4 +2278,266 @@ test('deleteRecord removes linked qBittorrent torrents, download records, Jellyf
   );
   assert.deepEqual(await controller.deleteRecord(seriesLibraryId, removedId), removedRes);
   assert.deepEqual(controllerCalls, [[seriesLibraryId, removedId]]);
+});
+
+test('validateUploadedPoster enforces allowed bitmap MIME types, size bounds, and magic-byte matching', () => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x24, 0, 0, 0]), Buffer.from('WEBP'), Buffer.from('VP8 ')]);
+  const gif = Buffer.from('GIF89a\x01\x00\x01\x00', 'binary');
+
+  assert.equal(validateUploadedPoster('image/jpeg', jpeg).contentType, 'image/jpeg');
+  assert.equal(validateUploadedPoster('image/jpg; charset=binary', jpeg).contentType, 'image/jpeg');
+  assert.equal(validateUploadedPoster('image/png', png).contentType, 'image/png');
+  assert.equal(validateUploadedPoster('image/webp', webp).contentType, 'image/webp');
+  assert.equal(validateUploadedPoster('image/gif', gif).contentType, 'image/gif');
+
+  assert.throws(() => validateUploadedPoster('image/svg+xml', Buffer.from('<svg></svg>')), /JPEG、PNG、WebP 或 GIF/);
+  assert.throws(() => validateUploadedPoster('application/json', jpeg), /JPEG、PNG、WebP 或 GIF/);
+  assert.throws(() => validateUploadedPoster('image/jpeg', Buffer.alloc(0)), /不能为空/);
+  assert.throws(() => validateUploadedPoster('image/jpeg', Buffer.concat([jpeg, Buffer.alloc(maxPosterBytes)])), /不能超过 5 MB/);
+  assert.throws(() => validateUploadedPoster('image/jpeg', Buffer.from('<svg>not a jpeg</svg>')), /图片内容无效/);
+  assert.throws(() => validateUploadedPoster('image/jpeg', png), /声明类型不一致/);
+});
+
+test('MediaRecognitionService.uploadPoster handles RSS fallback records, regular records, locks, and failures', async () => {
+  const fallbackMovieId = id(601);
+  const regularMovieId = id(602);
+  const retryItemId = id(603);
+  const missingOnJfId = id(604);
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+
+  const rows = new Map([
+    [fallbackMovieId, {
+      jellyfinLibraryId: movieLibraryId,
+      jellyfinItemId: fallbackMovieId,
+      mediaType: 'movie',
+      status: 'recognized',
+      matchMethod: 'rss_desc',
+      message: '已通过 RSS 简介写入元数据，海报写入失败：海报下载失败（HTTP 403）',
+      extra: {
+        custom: 1,
+        metadata: {
+          posterUrl: 'https://img.hdsky.me/images/TpbRYY.jpg',
+          posterStatus: 'failed',
+          posterError: '海报下载失败（HTTP 403）',
+          rssMediaId: 'rss-m-1',
+        },
+      },
+      recognizedAt: new Date('2026-12-29T10:00:00.000Z'),
+      lastAttemptAt: new Date('2026-12-29T10:00:00.000Z'),
+    }],
+    [regularMovieId, {
+      jellyfinLibraryId: movieLibraryId,
+      jellyfinItemId: regularMovieId,
+      mediaType: 'movie',
+      status: 'recognized',
+      matchMethod: 'exact',
+      message: 'Jellyfin 已应用所选候选',
+      extra: null,
+      recognizedAt: new Date('2026-12-29T09:00:00.000Z'),
+      lastAttemptAt: new Date('2026-12-29T09:00:00.000Z'),
+    }],
+    [retryItemId, {
+      jellyfinLibraryId: movieLibraryId,
+      jellyfinItemId: retryItemId,
+      mediaType: 'movie',
+      status: 'retry',
+      matchMethod: null,
+      message: '候选不足',
+      extra: null,
+      recognizedAt: null,
+      lastAttemptAt: new Date('2026-12-29T08:00:00.000Z'),
+    }],
+    [missingOnJfId, {
+      jellyfinLibraryId: movieLibraryId,
+      jellyfinItemId: missingOnJfId,
+      mediaType: 'movie',
+      status: 'recognized',
+      matchMethod: 'exact',
+      message: 'Jellyfin 已应用所选候选',
+      extra: null,
+      recognizedAt: new Date('2026-12-29T08:00:00.000Z'),
+      lastAttemptAt: new Date('2026-12-29T08:00:00.000Z'),
+    }],
+  ]);
+
+  const repository = {
+    findOneBy: async criteria => {
+      const row = rows.get(criteria.jellyfinItemId);
+      return row && row.jellyfinLibraryId === criteria.jellyfinLibraryId ? { ...row } : null;
+    },
+    update: async (criteria, patch) => {
+      const row = rows.get(criteria.jellyfinItemId);
+      if (row) Object.assign(row, patch);
+      return { affected: row ? 1 : 0 };
+    },
+  };
+
+  let lockBusy = false;
+  let uploadShouldFail = false;
+  const uploaded = [];
+  const service = new MediaRecognitionService(
+    {
+      connect: async () => ({
+        mediaPaths: async ids => {
+          const out = new Map();
+          for (const itemId of ids) {
+            if (itemId !== missingOnJfId) out.set(itemId, `/movies/${itemId}.mkv`);
+          }
+          return out;
+        },
+        uploadPrimaryPoster: async (itemId, image) => {
+          if (uploadShouldFail) throw new Error('Jellyfin 写入海报失败（HTTP 502）');
+          uploaded.push({ itemId, contentType: image.contentType, size: image.buffer.byteLength });
+        },
+      }),
+    },
+    { getRepository: async () => repository },
+    {
+      evaluate: async script => (script.includes('NX') ? (lockBusy ? null : 'OK') : 1),
+    },
+    {},
+    {},
+  );
+
+  // 1. 锁冲突、非已识别、不存在记录、Jellyfin 已移除条目均按约定拦截。
+  lockBusy = true;
+  await assert.rejects(() => service.uploadPoster(movieLibraryId, fallbackMovieId, { contentType: 'image/jpeg', buffer: jpeg }), /正在处理识别/);
+  lockBusy = false;
+  await assert.rejects(() => service.uploadPoster(movieLibraryId, retryItemId, { contentType: 'image/jpeg', buffer: jpeg }), /仅支持对已识别条目/);
+  await assert.rejects(() => service.uploadPoster(movieLibraryId, id(699), { contentType: 'image/jpeg', buffer: jpeg }), /记录不存在/);
+  await assert.rejects(() => service.uploadPoster(movieLibraryId, missingOnJfId, { contentType: 'image/jpeg', buffer: jpeg }), /已移除此条目/);
+
+  // 2. RSS 兜底海报失败状态再遇 Jellyfin 上传失败：不回退 recognized，并更新最新 posterError。
+  uploadShouldFail = true;
+  await assert.rejects(() => service.uploadPoster(movieLibraryId, fallbackMovieId, { contentType: 'image/jpeg', buffer: jpeg }), /HTTP 502/);
+  assert.equal(rows.get(fallbackMovieId).status, 'recognized');
+  assert.equal(rows.get(fallbackMovieId).extra.metadata.posterStatus, 'failed');
+  assert.match(rows.get(fallbackMovieId).extra.metadata.posterError, /HTTP 502/);
+
+  // 3. RSS 兜底记录手动上传成功：posterStatus 置为 uploaded，posterError 清空，保留 extra 其他键。
+  uploadShouldFail = false;
+  const fallbackResult = await service.uploadPoster(movieLibraryId, fallbackMovieId, { contentType: 'image/jpeg', buffer: jpeg });
+  assert.equal(fallbackResult.extra.custom, 1);
+  assert.equal(fallbackResult.extra.metadata.posterStatus, 'uploaded');
+  assert.equal(fallbackResult.extra.metadata.posterError, null);
+  assert.equal(fallbackResult.message, '已通过 RSS 简介写入元数据并手动上传海报');
+  assert.equal(uploaded.length, 1);
+
+  // 4. 已成功上传海报的 RSS 记录更换海报失败时，不破坏原有 posterStatus='uploaded'。
+  uploadShouldFail = true;
+  await assert.rejects(() => service.uploadPoster(movieLibraryId, fallbackMovieId, { contentType: 'image/png', buffer: png }), /HTTP 502/);
+  assert.equal(rows.get(fallbackMovieId).extra.metadata.posterStatus, 'uploaded');
+
+  // 5. 常规已识别记录手动上传/更换海报成功：不污染 extra 与原 message，刷新 lastAttemptAt。
+  uploadShouldFail = false;
+  const oldAttempt = rows.get(regularMovieId).lastAttemptAt.toISOString();
+  const regularResult = await service.uploadPoster(movieLibraryId, regularMovieId, { contentType: 'image/png', buffer: png });
+  assert.equal(regularResult.extra, null);
+  assert.equal(regularResult.message, 'Jellyfin 已应用所选候选');
+  assert.notEqual(regularResult.lastAttemptAt, oldAttempt);
+  assert.equal(uploaded.length, 2);
+  assert.equal(uploaded[1].contentType, 'image/png');
+});
+
+test('POST /api/media-recognition/libraries/:libraryId/records/:itemId/poster accepts raw image binary and enforces validation', async t => {
+  const itemId = id(701);
+  const received = [];
+  const mockRecognition = {
+    uploadPoster: async (libId, recItemId, image) => {
+      received.push({ libId, recItemId, contentType: image.contentType, size: image.buffer.byteLength });
+      return {
+        jellyfinItemId: recItemId,
+        status: 'recognized',
+        matchMethod: 'rss_desc',
+        extra: { metadata: { posterUrl: null, posterStatus: 'uploaded', posterError: null, rssMediaId: null } },
+        message: '已通过 RSS 简介写入元数据并手动上传海报',
+        lastAttemptAt: '2026-12-29T12:34:56.000Z',
+        recognizedAt: '2026-12-29T10:00:00.000Z',
+      };
+    },
+  };
+  const mockSessions = {
+    authenticate: async token => (token === adminToken ? { user: { username: 'admin' } } : null),
+  };
+
+  class PosterUploadTestModule {}
+  Module({
+    controllers: [MediaRecognitionController],
+    providers: [
+      { provide: MediaRecognitionService, useValue: mockRecognition },
+      { provide: MediaRecognitionCompletionService, useValue: {} },
+      { provide: SessionService, useValue: mockSessions },
+      { provide: APP_GUARD, useClass: AuthGuard },
+      { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
+      { provide: APP_FILTER, useClass: ApiExceptionFilter },
+    ],
+  })(PosterUploadTestModule);
+
+  const app = await NestFactory.create(PosterUploadTestModule, new ApiHttpAdapter(), { logger: false });
+  app.useBodyParser('json', { limit: '512kb' });
+  app.setGlobalPrefix('api');
+  await app.listen(0, '127.0.0.1');
+  t.after(async () => { await app.close(); });
+
+  const url = `${await app.getUrl()}/api/media-recognition/libraries/${movieLibraryId}/records/${itemId}/poster`;
+  const authHeaders = {
+    Cookie: `z_media_workflow_session=${adminToken}`,
+    'X-Media-Workflow-Request': '1',
+  };
+
+  // 1. 合法 JPEG 原始二进制流上传成功（即便超过 512 KB 全局 JSON 上限，例如 600 KB）。
+  const jpeg600k = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(600 * 1024)]);
+  const okRes = await fetch(url, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'image/jpeg' },
+    body: jpeg600k,
+  });
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.code, 200);
+  assert.equal(okBody.data.extra.metadata.posterStatus, 'uploaded');
+  assert.equal(received.length, 1);
+  assert.equal(received[0].size, jpeg600k.byteLength);
+
+  // 2. 缺少 CSRF 校验头返回 1403。
+  const noCsrfRes = await fetch(url, {
+    method: 'POST',
+    headers: { Cookie: authHeaders.Cookie, 'Content-Type': 'image/jpeg' },
+    body: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  });
+  assert.equal((await noCsrfRes.json()).code, 1403);
+
+  // 3. SVG 等非法类型返回 1400。
+  const svgRes = await fetch(url, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'image/svg+xml' },
+    body: '<svg></svg>',
+  });
+  assert.equal((await svgRes.json()).code, 1400);
+
+  // 4. 魔数与声明 MIME 不匹配返回 1400。
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  const mismatchRes = await fetch(url, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'image/jpeg' },
+    body: pngBytes,
+  });
+  const mismatchBody = await mismatchRes.json();
+  assert.equal(mismatchBody.code, 1400);
+  assert.match(mismatchBody.message, /声明类型不一致/);
+
+  // 5. 超过 5 MB 限额返回 1400 且优雅响应不中断连接。
+  const oversized = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(maxPosterBytes + 1024)]);
+  const bigRes = await fetch(url, {
+    method: 'POST',
+    headers: { ...authHeaders, 'Content-Type': 'image/jpeg' },
+    body: oversized,
+  });
+  assert.equal(bigRes.status, 200);
+  const bigBody = await bigRes.json();
+  assert.equal(bigBody.code, 1400);
+  assert.match(bigBody.message, /5 MB/);
 });

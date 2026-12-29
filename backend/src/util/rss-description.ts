@@ -5,10 +5,65 @@ import { isIP } from 'node:net';
 const maxDescriptionLength = 16_000;
 const maxDescriptionTextLength = 8_000;
 const maxCandidateImages = 20;
-const maxPosterBytes = 5 * 1024 * 1024;
+export const maxPosterBytes = 5 * 1024 * 1024;
 const defaultPosterTimeoutMs = 15_000;
 const maxPosterRedirects = 3;
 const allowedPosterMime = /^image\/(?:jpeg|jpg|png|webp|gif)$/iu;
+
+/** 规范化上传或下载海报的 MIME 类型，仅允许 JPEG、PNG、WebP 与 GIF。 */
+export function normalizePosterMime(rawContentType: string | undefined): string | null {
+  const mime = (rawContentType ?? '').split(';', 1)[0].trim().toLowerCase();
+  if (!allowedPosterMime.test(mime)) return null;
+  return mime === 'image/jpg' ? 'image/jpeg' : mime;
+}
+
+/** 通过文件头魔数识别真实图片类型，防范修改后缀伪造或脚本型文件（如 SVG）。 */
+export function detectPosterImageMime(buffer: Buffer): string | null {
+  if (buffer.byteLength >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.byteLength >= 8
+    && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
+    && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.byteLength >= 12
+    && buffer.subarray(0, 4).toString('ascii') === 'RIFF'
+    && buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buffer.byteLength >= 6) {
+    const header = buffer.subarray(0, 6).toString('ascii');
+    if (header === 'GIF87a' || header === 'GIF89a') return 'image/gif';
+  }
+  return null;
+}
+
+/** 校验管理员本地上传的海报二进制内容：检查 MIME、非空、5 MB 上限及文件头魔数一致性。 */
+export function validateUploadedPoster(rawContentType: string | undefined, buffer: Buffer): DownloadedPoster {
+  const declaredMime = normalizePosterMime(rawContentType);
+  if (!declaredMime) {
+    throw new Error('仅支持上传 JPEG、PNG、WebP 或 GIF 格式的海报图片');
+  }
+  if (!buffer.byteLength) {
+    throw new Error('海报图片内容不能为空');
+  }
+  if (buffer.byteLength > maxPosterBytes) {
+    throw new Error('海报图片大小不能超过 5 MB');
+  }
+  const detectedMime = detectPosterImageMime(buffer);
+  if (!detectedMime) {
+    throw new Error('图片内容无效，请上传真实的 JPEG、PNG、WebP 或 GIF 文件');
+  }
+  if (detectedMime !== declaredMime) {
+    throw new Error('图片格式与声明类型不一致，请检查文件后重试');
+  }
+  return { contentType: detectedMime, buffer };
+}
 
 /** 截断常见 PT 描述尾部的影片参数、MediaInfo 与截屏区，保留前半段海报与作品介绍。 */
 const tailCutPatterns = [
