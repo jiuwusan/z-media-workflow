@@ -11,8 +11,9 @@ import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
 import { extractDescriptionPayload } from '../util/rss-description';
 import { episodeSaveDirectoryName, extractTorrentRootDir, hasExpectedFilePriorities, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles } from '../util/rss-download-files';
-import { hasRssTorrent } from '../util/rss-download-match';
+import { hasRssTorrent, rssMediaType } from '../util/rss-download-match';
 import { isJsonObject } from '../util/rss-items';
+import { isMovieCollectionYear, normalizeReleaseYear, normalizeSeasons } from '../util/rss-media-title';
 import { activeRssStatuses, ownsRssTorrent, rssQueuePhase, runnableRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
 import { observedTorrentStatus } from '../util/rss-torrent-sync';
 import { DatabaseService } from './database.service';
@@ -124,6 +125,123 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     return result;
   }
 
+  /** 组装媒体详情视图，供详情抽屉加载与编辑保存复用。 */
+  private toMediaDetail(media: RssMedia) {
+    const description = media.description ? extractDescriptionPayload(media.description) : null;
+    return {
+      id: media.id,
+      type: media.type ?? 'series',
+      name: media.name,
+      nameZh: media.nameZh,
+      displayName: media.nameZh ?? media.name,
+      releaseYear: media.releaseYear,
+      seasonNumber: media.seasonNumber,
+      createdAt: media.createdAt,
+      isEnded: media.isEnded,
+      endedAt: media.endedAt,
+      status: media.status,
+      statusUpdatedAt: media.statusUpdatedAt,
+      cleanupNote: media.cleanupNote,
+      rootDir: media.rootDir ?? null,
+      mixedDir: media.mixedDir ?? null,
+      descriptionText: description?.text || null,
+      descriptionImageCount: description?.imageUrls.length ?? 0,
+    };
+  }
+
+  /** 修改单条媒体记录的四要素（中文名、英文名、发行年份、季号），保留已固化的落盘目录与下载记录。 */
+  async updateMediaMetadata(mediaId: string, body: unknown) {
+    if (!isJsonObject(body)) throw new BadRequestException('媒体元数据参数无效');
+    const parseOptionalName = (value: unknown, label: string): string | null => {
+      if (value === null || value === undefined) return null;
+      if (typeof value !== 'string') throw new BadRequestException(label + '格式无效');
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      if (trimmed.length > 255 || /[\u0000-\u001f\u007f]/u.test(trimmed)) {
+        throw new BadRequestException(label + '不能超过 255 个字符且不能包含控制字符');
+      }
+      return trimmed;
+    };
+    const nextNameZh = parseOptionalName(body.nameZh, '中文名称');
+    const nextName = parseOptionalName(body.name, '英文名称');
+    if (!nextNameZh && !nextName) {
+      throw new BadRequestException('中文名称与英文名称至少填写一项');
+    }
+    if (body.releaseYear !== undefined && body.releaseYear !== null
+        && typeof body.releaseYear !== 'string' && typeof body.releaseYear !== 'number') {
+      throw new BadRequestException('发行年份格式无效');
+    }
+    const nextReleaseYear = normalizeReleaseYear(body.releaseYear as string | number | null | undefined);
+    if (!nextReleaseYear) {
+      throw new BadRequestException('发行年份无效，请填写四位年份（电影合集可填写如 2004-2017）');
+    }
+
+    const result = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () =>
+      this.database.transaction(async manager => {
+        await manager.getRepository(SystemConfig).findOne({
+          where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
+        });
+        const mediaRepo = manager.getRepository(RssMedia);
+        const media = await mediaRepo.findOneBy({ id: mediaId });
+        if (!media) throw new NotFoundException('RSS 媒体记录不存在');
+
+        const mediaType = rssMediaType(media.type);
+        let nextSeasonNumber = '';
+        if (mediaType === 'movie') {
+          if (body.seasonNumber !== undefined && body.seasonNumber !== null && String(body.seasonNumber).trim() !== '') {
+            throw new BadRequestException('电影不支持设置季号');
+          }
+        } else {
+          if (isMovieCollectionYear(nextReleaseYear)) {
+            throw new BadRequestException('剧集不支持年份区间，请填写四位发行年份');
+          }
+          if (typeof body.seasonNumber !== 'string' && typeof body.seasonNumber !== 'number') {
+            throw new BadRequestException('季号无效，请使用如 01、01,02 或 S01-S09');
+          }
+          const normalizedSeason = normalizeSeasons(body.seasonNumber);
+          if (!normalizedSeason || normalizedSeason.length > 128) {
+            throw new BadRequestException('季号无效，请使用如 01、01,02 或 S01-S09');
+          }
+          nextSeasonNumber = normalizedSeason;
+        }
+
+        // 核对修改后的四要素不会与同类型既有记录冲突，避免后续匹配产生歧义。
+        const peers = await mediaRepo.find({ where: { type: mediaType } });
+        const conflict = peers.some(other => {
+          if (other.id === mediaId) return false;
+          const sameName = other.nameZh && nextNameZh
+            ? other.nameZh.trim() === nextNameZh
+            : Boolean(other.name && nextName && other.name.trim().toLowerCase() === nextName.toLowerCase());
+          if (!sameName) return false;
+          if (mediaType === 'movie') {
+            if (isMovieCollectionYear(other.releaseYear) !== isMovieCollectionYear(nextReleaseYear)) return false;
+            return other.releaseYear === nextReleaseYear;
+          }
+          return normalizeSeasons(other.seasonNumber) === nextSeasonNumber && other.releaseYear === nextReleaseYear;
+        });
+        if (conflict) {
+          throw new ConflictException('已存在相同名称、年份和季号的媒体记录，请核对后再保存');
+        }
+
+        await mediaRepo.update({ id: mediaId }, {
+          name: nextName,
+          nameZh: nextNameZh,
+          releaseYear: nextReleaseYear,
+          seasonNumber: nextSeasonNumber,
+        });
+        return this.toMediaDetail({
+          ...media,
+          name: nextName,
+          nameZh: nextNameZh,
+          releaseYear: nextReleaseYear,
+          seasonNumber: nextSeasonNumber,
+        });
+      }),
+    );
+    if (!result) throw new ConflictException('下载队列正在处理，请稍后重试');
+    return result;
+  }
+
   /** 按媒体读取媒体完整详情及其全部关联下载记录，供右侧详情抽屉一次加载。 */
   async listMediaRecords(mediaId: string) {
     const media = await (await this.database.getRepository(RssMedia)).findOneBy({ id: mediaId });
@@ -133,27 +251,8 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       await repository.find({ where: { mediaId }, order: { createdAt: 'DESC', id: 'DESC' } }),
       media,
     );
-    const description = media.description ? extractDescriptionPayload(media.description) : null;
     return {
-      media: {
-        id: media.id,
-        type: media.type ?? 'series',
-        name: media.name,
-        nameZh: media.nameZh,
-        displayName: media.nameZh ?? media.name,
-        releaseYear: media.releaseYear,
-        seasonNumber: media.seasonNumber,
-        createdAt: media.createdAt,
-        isEnded: media.isEnded,
-        endedAt: media.endedAt,
-        status: media.status,
-        statusUpdatedAt: media.statusUpdatedAt,
-        cleanupNote: media.cleanupNote,
-        rootDir: media.rootDir ?? null,
-        mixedDir: media.mixedDir ?? null,
-        descriptionText: description?.text || null,
-        descriptionImageCount: description?.imageUrls.length ?? 0,
-      },
+      media: this.toMediaDetail(media),
       items: records.items,
     };
   }

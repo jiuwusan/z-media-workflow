@@ -1410,3 +1410,76 @@ test('manual season import falls back cleanly for bare or Sxx-only series folder
   await sync.onEvent({ event: 'completed', torrentHash: hashConflict });
   assert.equal(JSON.parse(manual.get(hashConflict)).message, '发布名与说明集号不一致');
 });
+
+test('updateMediaMetadata validates 4 elements, normalizes ranges, rejects duplicates, and preserves dirs', async () => {
+  const rows = new Map([
+    ['s1', {
+      id: 's1', type: 'series', name: 'Dragon Ball Z', nameZh: null, releaseYear: '1989', seasonNumber: '01',
+      isEnded: true, createdAt: new Date('2026-12-28T00:00:00.000Z'), endedAt: new Date('2026-12-28T00:00:00.000Z'),
+      status: 'active', statusUpdatedAt: null, cleanupNote: null,
+      rootDir: 'Dragon.Ball.Z.1989.Complete', mixedDir: null, description: null,
+    }],
+    ['s2', {
+      id: 's2', type: 'series', name: 'Other Show', nameZh: '另一部剧', releaseYear: '2026', seasonNumber: '01',
+      isEnded: false, createdAt: new Date('2026-12-28T00:00:00.000Z'), endedAt: null,
+      status: 'active', statusUpdatedAt: null, cleanupNote: null,
+      rootDir: null, mixedDir: '另一部剧.S01.2026.Mixed', description: null,
+    }],
+    ['m1', {
+      id: 'm1', type: 'movie', name: 'SAW', nameZh: null, releaseYear: '2004', seasonNumber: '',
+      isEnded: true, createdAt: new Date('2026-12-28T00:00:00.000Z'), endedAt: new Date('2026-12-28T00:00:00.000Z'),
+      status: 'active', statusUpdatedAt: null, cleanupNote: null,
+      rootDir: 'SAW.1-8.2004-2017', mixedDir: null, description: null,
+    }],
+  ]);
+  const mediaRepo = {
+    findOneBy: async ({ id }) => rows.get(id) ?? null,
+    find: async ({ where } = {}) => [...rows.values()].filter(row => !where?.type || row.type === where.type),
+    update: async ({ id }, patch) => { Object.assign(rows.get(id), patch); },
+  };
+  const database = {
+    withAdvisoryLock: async (_lock, work) => work(),
+    transaction: async work => work({
+      getRepository: entity => entity.name === 'SystemConfig'
+        ? { findOne: async () => ({}) }
+        : mediaRepo,
+    }),
+  };
+  const service = new RssDownloadQueueService(database, {}, {}, {}, {}, {});
+
+  // 1. 剧集补中文名并将 S01-S09 归一化展开，同时保留原 rootDir 不变。
+  const updatedSeries = await service.updateMediaMetadata('s1', {
+    nameZh: ' 龙珠Z ', name: 'Dragon Ball Z', releaseYear: '1989', seasonNumber: 'S01-S09',
+  });
+  assert.equal(updatedSeries.nameZh, '龙珠Z');
+  assert.equal(updatedSeries.displayName, '龙珠Z');
+  assert.equal(updatedSeries.seasonNumber, '01,02,03,04,05,06,07,08,09');
+  assert.equal(updatedSeries.rootDir, 'Dragon.Ball.Z.1989.Complete');
+
+  // 2. 电影支持跨年合集区间归一化（2004-2017 -> 2004,2017），禁止设置季号。
+  const updatedMovie = await service.updateMediaMetadata('m1', {
+    nameZh: '电锯惊魂合集', name: 'SAW', releaseYear: '2004-2017',
+  });
+  assert.equal(updatedMovie.releaseYear, '2004,2017');
+  assert.equal(updatedMovie.seasonNumber, '');
+  await assert.rejects(() => service.updateMediaMetadata('m1', {
+    nameZh: '电锯惊魂合集', name: 'SAW', releaseYear: '2004-2017', seasonNumber: '01',
+  }), /电影不支持设置季号/);
+
+  // 3. 校验拦截：中英文双空、剧集年份区间、非法季号、与既有记录重复冲突、不存在 ID。
+  await assert.rejects(() => service.updateMediaMetadata('s1', {
+    nameZh: '  ', name: '', releaseYear: '1989', seasonNumber: '01',
+  }), /至少填写一项/);
+  await assert.rejects(() => service.updateMediaMetadata('s1', {
+    nameZh: '龙珠Z', name: 'Dragon Ball Z', releaseYear: '1989-1996', seasonNumber: '01',
+  }), /剧集不支持年份区间/);
+  await assert.rejects(() => service.updateMediaMetadata('s1', {
+    nameZh: '龙珠Z', name: 'Dragon Ball Z', releaseYear: '1989', seasonNumber: 'bad',
+  }), /季号无效/);
+  await assert.rejects(() => service.updateMediaMetadata('s1', {
+    nameZh: '另一部剧', name: 'Other Show', releaseYear: '2026', seasonNumber: '01',
+  }), /已存在相同名称/);
+  await assert.rejects(() => service.updateMediaMetadata('missing', {
+    nameZh: '不存在', name: null, releaseYear: '2026', seasonNumber: '01',
+  }), /媒体记录不存在/);
+});

@@ -84,6 +84,18 @@ export class RssDownloadController {
     return this.queue.listMediaRecords(mediaId);
   }
 
+  /** 修改单条媒体记录的中文名、英文名、发行年份与季号。 */
+  @Patch('media/:mediaId')
+  @Header('Cache-Control', 'no-store')
+  updateMediaMetadata(
+    @Param('mediaId', ParseUUIDPipe) mediaId: string,
+    @Headers('content-type') contentType: string | undefined,
+    @Body() body: unknown,
+  ) {
+    requireJson(contentType);
+    return this.queue.updateMediaMetadata(mediaId, body);
+  }
+
   /** 切换单部剧季的永久保留状态。 */
   @Patch('media/:mediaId/retention')
   @Header('Cache-Control', 'no-store')

@@ -1,6 +1,6 @@
 'use client';
 
-import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, ScheduleOutlined, SearchOutlined } from '@ant-design/icons';
+import { EditOutlined, ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, ScheduleOutlined, SearchOutlined } from '@ant-design/icons';
 import { Alert, Button, Checkbox, Collapse, Descriptions, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -138,6 +138,10 @@ export default function RssDownloadPage() {
   const [mediaRecords, setMediaRecords] = useState<MediaRecords>();
   const selectedMedia = useRef<DownloadMedia | null>(null);
   const recordRequest = useRef(0);
+  const [editMediaForm] = Form.useForm<{ nameZh?: string; name?: string; releaseYear?: string; seasonNumber?: string }>();
+  const [editMediaOpen, setEditMediaOpen] = useState(false);
+  const [editMediaSaving, setEditMediaSaving] = useState(false);
+  const [editMediaError, setEditMediaError] = useState('');
   const [error, setError] = useState('');
   const [sourcesError, setSourcesError] = useState('');
   const [message, setMessage] = useState('');
@@ -476,7 +480,64 @@ export default function RssDownloadPage() {
     recordRequest.current++;
     selectedMedia.current = null;
     setMediaRecords(undefined);
+    setEditMediaOpen(false);
+    setEditMediaError('');
     setFiles(undefined);
+  }
+
+  /** 打开媒体四要素编辑弹窗并回填当前值。 */
+  function openEditMedia(media: DownloadMediaDetail) {
+    const isMovie = media.type === 'movie';
+    const yearValue = media.releaseYear
+      ? (media.releaseYear.includes(',') ? media.releaseYear.replace(',', '-') : media.releaseYear)
+      : '';
+    const seasonDisplay = isMovie ? '' : formatSeasons(media.seasonNumber);
+    editMediaForm.setFieldsValue({
+      nameZh: media.nameZh ?? '',
+      name: media.name ?? '',
+      releaseYear: yearValue,
+      seasonNumber: seasonDisplay === '-' ? (media.seasonNumber ?? '') : seasonDisplay,
+    });
+    setEditMediaError('');
+    setEditMediaOpen(true);
+  }
+
+  /** 提交媒体四要素修改，并同步刷新抽屉、媒体列表与活跃任务。 */
+  async function saveEditMedia() {
+    const currentMedia = mediaRecords?.media;
+    if (!currentMedia) return;
+    const values = await editMediaForm.validateFields().catch(() => undefined);
+    if (!values) return;
+    const isMovie = currentMedia.type === 'movie';
+    setEditMediaSaving(true);
+    setEditMediaError('');
+    try {
+      const updated = await downloadRequest<DownloadMediaDetail>('/media/' + currentMedia.id, 'PATCH', {
+        nameZh: values.nameZh ?? null,
+        name: values.name ?? null,
+        releaseYear: values.releaseYear ?? null,
+        ...(isMovie ? {} : { seasonNumber: values.seasonNumber ?? '' }),
+      });
+      if (updated) {
+        selectedMedia.current = updated;
+        setMediaRecords(current => current?.media.id === updated.id ? { ...current, media: updated } : current);
+        setMediaItems(current => current.map(item => item.id === updated.id ? {
+          ...item,
+          name: updated.name,
+          nameZh: updated.nameZh,
+          displayName: updated.displayName,
+          releaseYear: updated.releaseYear,
+          seasonNumber: updated.seasonNumber,
+        } : item));
+        setEditMediaOpen(false);
+        setMediaNotice({ type: 'success', text: '已更新媒体元数据' });
+        void loadActive({ silent: true });
+      }
+    } catch (error) {
+      setEditMediaError(failureMessage(error));
+    } finally {
+      setEditMediaSaving(false);
+    }
   }
 
   /** 重试或复查后，只刷新仍处于打开状态的同一剧季。 */
@@ -797,6 +858,7 @@ export default function RssDownloadPage() {
             media={mediaRecords.media}
             retentionEnabled={Boolean(settings?.retentionCleanupEnabled)}
             retentionDays={settings?.retentionDays ?? 60}
+            onEdit={() => openEditMedia(mediaRecords.media)}
           />
           <RecordList key={mediaRecords.media.id} items={mediaRecords.items} loading={mediaRecords.loading}
             retryId={retryId} recheckId={recheckId} refresh={() => void loadRecords(mediaRecords.media)}
@@ -818,6 +880,55 @@ export default function RssDownloadPage() {
         okButtonProps={{disabled:!inspectTitle.trim()}} onOk={() => void inspect()} onCancel={() => { setInspectOpen(false); setInspectMessage(undefined); }}>
         <Input.TextArea rows={4} maxLength={2048} aria-label="RSS 文章标题" value={inspectTitle} onChange={event => setInspectTitle(event.target.value)} />
         {inspectMessage && <Alert type={inspectMessage.type} showIcon title={inspectMessage.text} className={styles.modalAlert} />}
+      </Modal>
+      <Modal
+        open={editMediaOpen}
+        title="编辑媒体信息"
+        okText="保存"
+        cancelText="取消"
+        width={520}
+        confirmLoading={editMediaSaving}
+        onOk={() => void saveEditMedia()}
+        onCancel={() => { setEditMediaOpen(false); setEditMediaError(''); }}
+      >
+        {editMediaError && <Alert type="error" showIcon title={editMediaError} className={styles.sourcesAlert} />}
+        <Form form={editMediaForm} layout="vertical" disabled={editMediaSaving}>
+          <Form.Item name="nameZh" label="中文名称">
+            <Input allowClear maxLength={255} placeholder="如 龙珠Z（中英文名称至少填写一项）" />
+          </Form.Item>
+          <Form.Item name="name" label="英文名称">
+            <Input allowClear maxLength={255} placeholder="如 Dragon Ball Z" />
+          </Form.Item>
+          <Form.Item
+            name="releaseYear"
+            label="发行年份"
+            rules={[{ required: true, message: '请填写发行年份' }]}
+            extra={mediaRecords?.media.type === 'movie'
+              ? '单部电影填四位年份（如 2026），跨年合集可填区间（如 2004-2017）。'
+              : '填写四位发行年份（如 1989）。'}
+          >
+            <Input
+              allowClear
+              maxLength={16}
+              placeholder={mediaRecords?.media.type === 'movie' ? '如 2026 或 2004-2017' : '如 1989'}
+            />
+          </Form.Item>
+          {mediaRecords?.media.type !== 'movie' && (
+            <Form.Item
+              name="seasonNumber"
+              label="季号"
+              rules={[{ required: true, message: '请填写季号' }]}
+              extra="支持单季、多季逗号或区间写法（如 01、01,02、S01-S09）。"
+            >
+              <Input allowClear maxLength={128} placeholder="如 S01 或 S01-S09" />
+            </Form.Item>
+          )}
+        </Form>
+        <Alert
+          type="info"
+          showIcon
+          title="仅更新数据库中的媒体四要素，不修改已落盘目录、qBittorrent 种子或历史下载记录中的已选集号。"
+        />
       </Modal>
     </main>
   );
@@ -913,9 +1024,9 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays, hideNoteIcon =
   );
 }
 
-/** 展示媒体基础元数据、落盘目录、清理说明与折叠态 RSS 简介，供抽屉顶部排查使用。 */
-function MediaDetailSummary({ media, retentionEnabled, retentionDays }: {
-  media: DownloadMediaDetail; retentionEnabled: boolean; retentionDays: number;
+/** 展示媒体基础元数据、落盘目录、清理说明与折叠态 RSS 简介，供抽屉顶部排查与编辑使用。 */
+function MediaDetailSummary({ media, retentionEnabled, retentionDays, onEdit }: {
+  media: DownloadMediaDetail; retentionEnabled: boolean; retentionDays: number; onEdit: () => void;
 }) {
   const isMovie = media.type === 'movie';
   const isCollection = isMovie && isMovieCollectionYear(media.releaseYear);
@@ -981,6 +1092,10 @@ function MediaDetailSummary({ media, retentionEnabled, retentionDays }: {
 
   return (
     <section className={styles.detailSummary} aria-label="媒体信息">
+      <div className={styles.detailRecordsHeader}>
+        <h4 className={styles.detailSectionTitle}>媒体信息</h4>
+        <Button size="small" icon={<EditOutlined />} onClick={onEdit}>编辑</Button>
+      </div>
       <Descriptions
         className={styles.detailDescriptions}
         size="small"
