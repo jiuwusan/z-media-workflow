@@ -313,7 +313,7 @@ export function RssActiveDownloads({
                       </Button>
                     )}
                     <Button type="link" size="small" onClick={() => onOpenMedia(item)}>
-                      {item.type === 'movie' ? '下载记录' : '查看剧季'}
+                      详情
                     </Button>
                   </div>
                 );

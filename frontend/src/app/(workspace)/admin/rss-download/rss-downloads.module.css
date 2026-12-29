@@ -63,6 +63,17 @@
 .drawerTitle { display: grid; gap: 2px; min-width: 0; }
 .drawerTitleMain { overflow-wrap: anywhere; line-height: 1.35; }
 .drawerTitleSub { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.35; overflow-wrap: anywhere; }
+.detailDrawerBody { display: grid; gap: 16px; min-width: 0; }
+.detailSummary { display: grid; gap: 10px; min-width: 0; }
+.detailCode { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; word-break: break-all; }
+.detailDescription { min-width: 0; }
+.detailDescriptionLabel { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.detailDescriptionLabel :global(.ant-tag) { margin-inline-end: 0; }
+.detailDescriptionText { margin: 0; max-height: 240px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: 12px; line-height: 1.6; color: var(--ink); }
+.detailRecordsSection { display: grid; gap: 8px; min-width: 0; }
+.detailRecordsHeader { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.detailSectionTitle { margin: 0; font-size: 14px; font-weight: 600; color: var(--ink); display: inline-flex; align-items: center; gap: 8px; }
+.detailSectionCount { color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .recordTime { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .statusCell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .statusCell :global(.ant-tag) { margin-inline-end: 0; }

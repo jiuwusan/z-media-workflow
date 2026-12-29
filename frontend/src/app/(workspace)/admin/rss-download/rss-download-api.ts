@@ -92,6 +92,13 @@ export type DownloadMedia = {
   status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
 };
 
+export type DownloadMediaDetail = DownloadMedia & {
+  rootDir?: string | null;
+  mixedDir?: string | null;
+  descriptionText?: string | null;
+  descriptionImageCount?: number;
+};
+
 export type MediaRetentionResult = {
   id: string; status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
 };

@@ -108,7 +108,7 @@
 <body>
   <article class="document">
     <header class="cover">
-      <p class="meta">所属项目：Z Media Workflow · 当前版本：<code>v1.3</code> · 文档状态：已实现 · 最后更新：2026-12-28</p>
+      <p class="meta">所属项目：Z Media Workflow · 当前版本：<code>v1.4</code> · 文档状态：已实现 · 最后更新：2026-12-29</p>
       <h1>RSS 下载</h1>
       <p>从 RSS 文章标题提取媒体信息，按一套全局下载偏好筛选种子和文件。规则命中后先保存记录和命中理由，再由后台队列向 qBittorrent 添加。完整一季下载完成后替换本模块管理的对应分集。</p>
     </header>
@@ -125,6 +125,12 @@
               <tr><th scope="col" style="width:10%">版本</th><th scope="col" style="width:14%">变更日期</th><th scope="col" style="width:12%">状态</th><th scope="col">变更摘要与影响范围</th></tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.4</code></th>
+                <td>2026-12-29</td>
+                <td>已实现</td>
+                <td>将「下载记录」行内入口（及「下载中」跳转入口）统一升级为「详情」，全部状态行（含已屏蔽无残留行）均可打开右侧详情抽屉；<code>GET /api/rss/download/media/:mediaId/records</code> 同步返回媒体完整详情（<code>rootDir</code>、<code>mixedDir</code>、完结/状态时间、<code>cleanupNote</code> 及清洗后的 RSS 简介纯文本与图片数），抽屉上半区展示媒体基础信息与折叠简介，下半区展示关联下载记录与内联文件清单。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.3</code></th>
                 <td>2026-12-28</td>
@@ -662,7 +668,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <li><code>GET /api/rss/download/active</code> 纯只读查询本系统托管的活跃下载任务（<code>status</code> 为 <code>pending</code>、<code>submitting</code>、<code>added</code>、<code>downloading</code> 或 <code>needs_review</code>，含手动导入至分集/全集分类的记录，利用现有索引 <code>IX_rss_downloads_status_created_at</code>）。接口关联媒体主副名称与季号、合并 Redis 队列阶段（<code>phase</code>、<code>message</code>、<code>nextAttemptAt</code>），并对有 <code>torrentHash</code> 的任务按归属核对后批量回读 qBittorrent 实时状态（<code>state</code>）、已选文件进度（<code>progress</code>）、已选文件大小（<code>size</code>）、剩余字节（<code>amountLeft</code>）、实时下载速度（<code>dlSpeed</code>）和预计剩余时间（<code>eta</code>，qB 特殊无穷值 <code>8640000</code> 转为 <code>null</code>）。同时返回汇总统计（<code>totalCount</code>、<code>downloadingCount</code>、<code>preparingCount</code>、<code>needsReviewCount</code>、<code>totalDlSpeed</code>）与 <code>qbAvailable</code> 标记；qBittorrent 暂不可达时不报错白屏，降级返回数据库与队列信息并置 <code>qbAvailable: false</code>。接口带 <code>Cache-Control: no-store</code>，需管理员会话，仅读不写库、不争抢队列锁。</li>
           <li><code>GET /api/rss/download/media</code> 只读取媒体表，返回媒体标识、中/英文名称（<code>nameZh</code>、<code>name</code>）、显示名称、发行年份和季号，供下载记录页签使用。</li>
           <li><code>DELETE /api/rss/download/media/:mediaId</code>（v1.3 新增）在队列咨询锁下彻底删除指定媒体记录：存在 <code>submitting</code> 提交中任务时返回 <code>409</code> 拦截；否则先清理关联无哈希/有哈希下载记录、核对归属后删除 qBittorrent 种子及本地文件并清除 Redis 调度与替换缓存（qBittorrent 不可达或归属/删除失败时保留记录并回写 <code>cleanupNote</code> 返回 <code>deleted: false</code>），全部清理完成后联动删除 Jellyfin 对应媒体（未匹配视为无残留，失败则降级刷新并随响应返回提示）并在事务内移除 <code>rss_media</code> 记录。</li>
-          <li><code>GET /api/rss/download/media/:mediaId/records</code> 在打开某季的右侧抽屉后调用，按 <code>mediaId</code> 查询该季的下载记录，按入队时间倒序返回，通过 <code>type</code> 区分全集和分集。</li>
+          <li><code>GET /api/rss/download/media/:mediaId/records</code> 在打开某媒体的右侧详情抽屉后调用，按 <code>mediaId</code> 一次返回媒体完整详情（含 <code>rootDir</code>、<code>mixedDir</code>、<code>endedAt</code>、<code>statusUpdatedAt</code>、<code>cleanupNote</code>、清洗后的 <code>descriptionText</code> 纯文本及 <code>descriptionImageCount</code>）以及该媒体的全部关联下载记录（按入队时间倒序返回，通过 <code>type</code> 区分全集、分集与电影）。</li>
           <li><code>GET /api/rss/download/queue</code> 保留全局最近 100 条记录的查询。详情和队列按哈希及标签核对归属，再回读任务进度。接口返回 <code>status</code> 和 <code>message</code>，页面显示已添加、下载中、已下载完成或异常原因。等待阶段、过程提示及下一次处理时间从 Redis 读取。</li>
           <li><code>DELETE /api/rss/download/queue/:id</code> 供管理员删除全集下载记录，只处理数据库记录和对应的清理状态。正在向 qBittorrent 提交的记录需等待提交结束后再操作。删除最后一条全集记录时同步更新媒体的 <code>isEnded</code>，此前因已有全集而暂缓的文章可在下一轮重新匹配。现有 qBittorrent 种子及文件由管理员另行处理。</li>
           <li><code>GET /api/rss/download/queue/:id/files</code> 查看已确认归属的文件清单和优先级。<code>POST /api/rss/download/queue/:id/recheck</code> 可立即复查该记录的添加结果、下载进度或整季清理结果，沿用后台核对条件。</li>
@@ -694,7 +700,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <li><strong>交互联动与空状态</strong>：点击「查看文件」复用现有文件清单弹窗，点击「重新核对」触发单条复查并刷新列表，点击「查看剧季」直接打开对应剧季的右侧下载记录抽屉；无活跃任务时展示简洁空态提示，可一键切至「下载记录」。</li>
             </ul>
           </li>
-          <li><strong>下载记录。</strong> 显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。「媒体」列采用主副双行展示：中英文名均存在且不一致（忽略首尾空白与大小写）时，主行显示中文名，下方以浅色小号副行展示英文名；仅有中文名时只显示主行不留空副行；仅有英文名时主行直接显示英文名且不重复展示；均缺失时显示 <code>-</code>。行操作提供「下载记录」「永久保留/取消保留」「屏蔽/取消屏蔽」及「删除」（v1.3 新增，全部状态可用，带二次确认弹窗说明联动清理范围与不保留屏蔽规则；删除成功后从列表移除并自动关闭关联详情抽屉）。点击行内「下载记录」后从右侧打开详情抽屉，按 <code>mediaId</code> 读取分集和全集记录；抽屉标题同步展示中文主名与英文副名（中英文并存且不一致时显示，其余场景不重复）。抽屉内每条记录展示入库时间、下载状态、进度和清理结果；展开单条记录时，在集号/下载方式同行右侧提供「重新核对」（失败记录提供「重试添加」）操作按钮，移除独立的「查看文件」弹窗入口，紧接在进度条下方直接按需加载并内联展示该种子的文件清单（含文件总数、已选数及每项选中/跳过状态）。关闭抽屉后回到原媒体列表。</li>
+          <li><strong>下载记录。</strong> 显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。「媒体」列采用主副双行展示：中英文名均存在且不一致（忽略首尾空白与大小写）时，主行显示中文名，下方以浅色小号副行展示英文名；仅有中文名时只显示主行不留空副行；仅有英文名时主行直接显示英文名且不重复展示；均缺失时显示 <code>-</code>。行操作统一提供「详情」「永久保留/取消保留」「屏蔽/取消屏蔽」及「删除」（v1.3 新增删除，v1.4 将原「下载记录」入口升级为「详情」并向包含已屏蔽无残留的全部状态行开放；删除成功后从列表移除并自动关闭关联详情抽屉）。点击行内「详情」后从右侧打开详情抽屉，标题同步展示中文主名与英文副名（中英文并存且不一致时显示，其余场景不重复）。抽屉上半区以紧凑信息表展示媒体类型、保留状态、年份、季号、创建/完结/状态变更时间、<code>rootDir</code>（主目录）、<code>mixedDir</code>（分集混合目录，非空时展示），有 <code>cleanupNote</code> 时以告警条完整展示，有 RSS 简介兜底时提供默认折叠的纯文本预览及图片数量标签；下半区为「下载记录（共 N 条）」，单条记录展示入库时间、下载状态、进度和清理结果，展开后在集号/下载方式同行右侧提供「重新核对」（失败记录提供「重试添加」）操作按钮，并在进度条下方内联展示文件清单。关闭抽屉后回到原媒体列表。</li>
           <li><strong>待导入任务。</strong> 点击入口后查询已在新增时登记、仍待元数据或待核对的手动任务。弹窗显示原分类和原因，并支持按原哈希重新核对。</li>
           <li><strong>媒体参数。</strong> 分辨率、视频编码、音频编码、压制组和动态范围五组同时展开。宽屏并排排列，窄屏依次纵向排列。每组展示全部参数，每项可启用或停用，也可调整优先级，数字越小越优先。后台扫描和本页「识别标题」均可补充字典，新识别项默认停用。「保存参数」一次提交各组的编辑，下一轮只重新匹配 qBittorrent 当前保留的文章。</li>
           <li><strong>通知。</strong> 显示自动配置开关、回调地址、新增和完成通知的实际状态及最近接收时间。每项事件下方以可选中、可折行的纯文本显示实际保存的明文命令。手动模式可编辑地址和事件开关，并单独保存。</li>
@@ -857,6 +863,7 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <tr><th scope="row">屏蔽词与非正片视频过滤</th><td>配置页采用标签式屏蔽词输入（回车、失焦或多行粘贴自动拆分去重，保留词内空格与大小写，单点标签关闭或一键清空），后端仍按换行序列化存储，仅在 RSS 扫描与预览最开始拦截标题（命中后跳过识别及后续所有步骤）。选文件阶段不再使用屏蔽词，改为由「过滤预告/花絮/样片」（<code>excludeExtraVideos</code>，默认开启）控制是否排除内置非正片词（含 <code>sample</code>、<code>trailer</code>、<code>预告</code>、<code>花絮</code> 等），关闭后仍保留视频扩展名检查并允许片名含相关词的正片正常选集。</td></tr>
               <tr><th scope="row">最低发行年份过滤（v1.2）</th><td>历史未配置该项时默认回退 <code>1995</code> 且不作用于电影；显式清空保存为 <code>null</code> 后回读仍保持不限制。设定 <code>1995</code> 且未勾选作用于电影时，1986 年老剧集在扫描与预览中均被过滤（理由标明具体年份与阈值），1995 年剧集和 1987 年电影正常放行；开启作用于电影后，1987 年单部电影及 <code>1990–2005</code> 跨年合集（起始年 1990）均被过滤，<code>1995–2005</code> 合集放行；输入越界年份（如 <code>1899</code> 或 <code>2101</code>）返回参数校验错误。</td></tr>
               <tr><th scope="row">下载记录媒体删除（v1.3）</th><td>在「下载记录」主列表对任意状态媒体点击「删除」并确认后，核对归属删除关联 qBittorrent 种子与本地文件、清除 <code>rss_downloads</code> 与 Redis 缓存、联动删除 Jellyfin 对应媒体并彻底移除 <code>rss_media</code>（同时关闭已打开的同媒体抽屉），不保留屏蔽规则；对已屏蔽/已清理且无残留的媒体可直接删表且无误报；存在 <code>submitting</code> 提交中任务时返回 <code>409</code> 拦截不删数据；qBittorrent 不可达或任务删除失败时保留记录并写入 <code>cleanupNote</code> 返回 <code>deleted: false</code> 可重试；qBittorrent 清理成功后若 Jellyfin 异常则降级刷新并完成删表，前端以警告条展示提示。</td></tr>
+              <tr><th scope="row">媒体详情抽屉（v1.4）</th><td>「下载记录」全部状态行（含已屏蔽无残留行）及「下载中」行操作统一提供「详情」入口；点击后一次请求 <code>GET /api/rss/download/media/:mediaId/records</code> 即同时渲染上半区媒体基础信息（类型、年份、季号、状态、时间、<code>rootDir</code>、非空 <code>mixedDir</code>、<code>cleanupNote</code> 告警、折叠态纯文本 RSS 简介及图片计数，不含未转义 HTML）与下半区下载记录列表（含总数统计、刷新、重核及内联文件清单）。</td></tr>
               <tr><th scope="row">种子地址限制</th><td>检查本系统的出站请求。<code>torrentURL</code> 只作为 qBittorrent 添加参数。RSS 识别使用标题，手动媒体识别使用内容目录名或单文件名，文件清单通过 qBittorrent API 读取。</td></tr>
               <tr><th scope="row">停止添加与选中文件</th><td>A 已覆盖 <code>04,05,06</code>，B 覆盖 <code>05,06,07</code> 时，B 先以停止状态添加。回读文件优先级确认只有第 07 集正片启用后才启动。文件映射不明确或设置未成功时保持停止。预览不会新增任务。</td></tr>
               <tr><th scope="row">分集保存目录统一重命名</th><td>RSS 分集任务收到添加回调/确认哈希后，先读取 <code>rss_media.mixed_dir</code>，为空时基于关联 <code>rss_media</code> 生成 <code>{name_zh}.{name}.S{season}.{release_year}.Mixed</code>（省略空字段并清洗非法字符）并持久化固化；即使后续分集补齐英文名或年份，仍稳定复用已固化的 <code>mixed_dir</code>。在选集前调用 qBittorrent 重命名目录并重新查询种子信息与文件清单，待目录变更生效后再设置文件优先级并启动；同剧季不同压制组/清晰度分集均落入同一目录。重命名被 qBittorrent 明确拒绝（<code>400</code>/<code>409</code>）时降级保留原目录并继续选集启动。</td></tr>

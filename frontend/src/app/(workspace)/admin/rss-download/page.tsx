@@ -1,13 +1,13 @@
 'use client';
 
 import { ExclamationCircleOutlined, EyeOutlined, ReloadOutlined, SaveOutlined, ScheduleOutlined, SearchOutlined } from '@ant-design/icons';
-import { Alert, Button, Checkbox, Collapse, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
+import { Alert, Button, Checkbox, Collapse, Descriptions, Drawer, Form, Input, InputNumber, List, Modal, Popconfirm, Progress, Segmented, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { scheduledTasksRequest } from '../scheduled-tasks/scheduled-tasks-api';
 import type { ScheduledTaskItem, ScheduledTaskOverview } from '../scheduled-tasks/scheduled-tasks-api';
 import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatDownloadPercent, formatReleaseYear, formatSeasons, isMovieCollectionYear, matchesReleaseYearKeyword, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
-import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DeleteMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
+import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DeleteMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadMediaDetail, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
 import { RssActiveDownloads } from './rss-active-downloads';
 import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
 import type { ParameterEdits } from './rss-media-parameters';
@@ -21,7 +21,7 @@ const previewStatus = {
 const downloadStatus = { pending: '待添加', submitting: '待确认添加', added: '已添加',
   downloading: '下载中', completed: '已下载完成', needs_review: '待核对', failed: '失败', skipped: '已跳过' };
 const replacementStatus = { waiting: '待核对', review: '需人工核对', verified: '整季已核对', retained: '保留', deleting: '正在清理', removed: '任务已移除', failed: '清理失败' };
-type MediaRecords = { media: DownloadMedia; items: DownloadRecord[]; loading: boolean; error?: string };
+type MediaRecords = { media: DownloadMediaDetail; items: DownloadRecord[]; loading: boolean; error?: string };
 type PendingImport = { torrentHash: string; category: string; type: 'episode' | 'season' | 'movie'; message?: string };
 type MediaTypeFilter = 'all' | 'series' | 'movie';
 
@@ -347,14 +347,22 @@ export default function RssDownloadPage() {
 
   useEffect(() => { void loadMedia(); }, [loadMedia]);
 
-  /** 打开或刷新指定剧季，忽略关闭后返回或被新请求取代的结果。 */
+  /** 打开或刷新指定媒体详情及下载记录，忽略关闭后返回或被新请求取代的结果。 */
   async function loadRecords(media: DownloadMedia) {
     const request = ++recordRequest.current;
     selectedMedia.current = media;
-    setMediaRecords(current => ({ media, items: current?.media.id === media.id ? current.items : [], loading: true }));
+    setMediaRecords(current => ({
+      media: current?.media.id === media.id ? { ...current.media, ...media } : media,
+      items: current?.media.id === media.id ? current.items : [],
+      loading: true,
+    }));
     try {
-      const result = await downloadRequest<{ items: DownloadRecord[] }>('/media/' + media.id + '/records');
-      if (result && request === recordRequest.current) setMediaRecords({ media, items: result.items, loading: false });
+      const result = await downloadRequest<{ media?: DownloadMediaDetail; items: DownloadRecord[] }>('/media/' + media.id + '/records');
+      if (result && request === recordRequest.current) {
+        const detail = result.media ?? media;
+        selectedMedia.current = detail;
+        setMediaRecords({ media: detail, items: result.items, loading: false });
+      }
     } catch (error) {
       if (request === recordRequest.current) {
         setMediaRecords(current => current && { ...current, loading: false, error: failureMessage(error) });
@@ -783,13 +791,18 @@ export default function RssDownloadPage() {
       <Drawer open={Boolean(mediaRecords)} placement="right" size="min(760px, 100vw)"
         focusable={{ focusTriggerAfterClose: true, trap: true }} onClose={closeRecords} title={mediaRecords
         ? <MediaDrawerTitle media={mediaRecords.media} />
-        : '下载记录'}>
-        {mediaRecords && <>
+        : '媒体详情'}>
+        {mediaRecords && <div className={styles.detailDrawerBody}>
           {mediaRecords.error && <Alert className={styles.sourcesAlert} type="error" showIcon title={mediaRecords.error} />}
+          <MediaDetailSummary
+            media={mediaRecords.media}
+            retentionEnabled={Boolean(settings?.retentionCleanupEnabled)}
+            retentionDays={settings?.retentionDays ?? 60}
+          />
           <RecordList key={mediaRecords.media.id} items={mediaRecords.items} loading={mediaRecords.loading}
             retryId={retryId} recheckId={recheckId} refresh={() => void loadRecords(mediaRecords.media)}
             retry={id => void updateRecord(id, 'retry')} recheck={id => void updateRecord(id, 'recheck')} />
-        </>}
+        </div>}
       </Drawer>
       <Modal open={previewOpen} title="判定预览" width={760} footer={null} onCancel={() => setPreviewOpen(false)}>
         {previewError ? <Alert type="error" showIcon title={previewError} />
@@ -811,7 +824,7 @@ export default function RssDownloadPage() {
   );
 }
 
-/** 渲染右侧下载记录抽屉标题，中英文并存时同步展示英文副标题。 */
+/** 渲染右侧媒体详情抽屉标题，中英文并存时同步展示英文副标题。 */
 function MediaDrawerTitle({ media }: { media: DownloadMedia }) {
   const { primary, secondary } = mediaTitleParts(media);
   const isMovie = media.type === 'movie';
@@ -822,7 +835,7 @@ function MediaDrawerTitle({ media }: { media: DownloadMedia }) {
   return (
     <div className={styles.drawerTitle}>
       <span className={styles.drawerTitleMain}>
-        {(primary ?? '未命名媒体') + suffix + ' 下载记录'}
+        {(primary ?? '未命名媒体') + suffix + ' 详情'}
       </span>
       {secondary && <span className={styles.drawerTitleSub}>{secondary}</span>}
     </div>
@@ -830,10 +843,10 @@ function MediaDrawerTitle({ media }: { media: DownloadMedia }) {
 }
 
 /** 渲染剧季生命周期保留状态胶囊及异常说明提示。 */
-function MediaStatusTag({ media, retentionEnabled, retentionDays }: {
-  media: DownloadMedia; retentionEnabled: boolean; retentionDays: number;
+function MediaStatusTag({ media, retentionEnabled, retentionDays, hideNoteIcon = false }: {
+  media: DownloadMedia; retentionEnabled: boolean; retentionDays: number; hideNoteIcon?: boolean;
 }) {
-  const noteIcon = media.cleanupNote ? (
+  const noteIcon = !hideNoteIcon && media.cleanupNote ? (
     <Tooltip title={media.cleanupNote}>
       <ExclamationCircleOutlined className={styles.statusNoteIcon} aria-label={media.cleanupNote} />
     </Tooltip>
@@ -901,6 +914,93 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays }: {
   );
 }
 
+/** 展示媒体基础元数据、落盘目录、清理说明与折叠态 RSS 简介，供抽屉顶部排查使用。 */
+function MediaDetailSummary({ media, retentionEnabled, retentionDays }: {
+  media: DownloadMediaDetail; retentionEnabled: boolean; retentionDays: number;
+}) {
+  const isMovie = media.type === 'movie';
+  const isCollection = isMovie && isMovieCollectionYear(media.releaseYear);
+  const hasDescription = Boolean(media.descriptionText || (media.descriptionImageCount ?? 0) > 0);
+  const items = [
+    {
+      key: 'type',
+      label: '媒体类型',
+      children: isMovie
+        ? <Space size={6}><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</Space>
+        : <Tag>剧集</Tag>,
+    },
+    {
+      key: 'status',
+      label: '保留状态',
+      children: <MediaStatusTag media={media} retentionEnabled={retentionEnabled} retentionDays={retentionDays} hideNoteIcon />,
+    },
+    {
+      key: 'year',
+      label: '发行年份',
+      children: formatReleaseYear(media.releaseYear),
+    },
+    ...(!isMovie ? [{
+      key: 'season',
+      label: '季号',
+      children: formatSeasons(media.seasonNumber),
+    }] : []),
+    {
+      key: 'createdAt',
+      label: '创建时间',
+      children: downloadTime(media.createdAt),
+    },
+    ...(media.endedAt ? [{
+      key: 'endedAt',
+      label: isMovie ? '入库完结时间' : '完结时间',
+      children: downloadTime(media.endedAt),
+    }] : []),
+    ...(media.statusUpdatedAt ? [{
+      key: 'statusUpdatedAt',
+      label: '状态变更时间',
+      children: downloadTime(media.statusUpdatedAt),
+    }] : []),
+    {
+      key: 'rootDir',
+      label: '主目录',
+      span: 2,
+      children: media.rootDir ? <code className={styles.detailCode}>{media.rootDir}</code> : '-',
+    },
+    ...(!isMovie && media.mixedDir ? [{
+      key: 'mixedDir',
+      label: '分集混合目录',
+      span: 2,
+      children: <code className={styles.detailCode}>{media.mixedDir}</code>,
+    }] : []),
+  ];
+
+  return (
+    <section className={styles.detailSummary} aria-label="媒体信息">
+      <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }} items={items} />
+      {media.cleanupNote && <Alert type="warning" showIcon title={media.cleanupNote} />}
+      {hasDescription && (
+        <Collapse
+          size="small"
+          className={styles.detailDescription}
+          items={[{
+            key: 'description',
+            label: (
+              <span className={styles.detailDescriptionLabel}>
+                <span>RSS 简介（兜底元数据）</span>
+                {(media.descriptionImageCount ?? 0) > 0 && (
+                  <Tag>含 {media.descriptionImageCount} 张图片</Tag>
+                )}
+              </span>
+            ),
+            children: media.descriptionText
+              ? <pre className={styles.detailDescriptionText}>{media.descriptionText}</pre>
+              : <p className={styles.inlineFilesEmpty}>仅包含图片链接，无文本简介</p>,
+          }]}
+        />
+      )}
+    </section>
+  );
+}
+
 /** 展示媒体和剧季，提供保留状态、永久保留切换、一键屏蔽与彻底删除管理。 */
 function MediaList({ items, loading, busyId, page, pageSize, onPageChange, emptyText, retentionEnabled, retentionDays, showRecords, onToggleRetention, onBlock, onUnblock, onDelete }: {
   items: DownloadMedia[]; loading: boolean; busyId: string;
@@ -961,7 +1061,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
           render: (_, media) => <MediaStatusTag media={media} retentionEnabled={retentionEnabled} retentionDays={retentionDays} />,
         },
         {
-          title: '操作', width: 268, align: 'right',
+          title: '操作', width: 244, align: 'right',
           render: (_, media) => {
             const busy = busyId === media.id;
             const isMovie = media.type === 'movie';
@@ -981,11 +1081,9 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
             if (media.status === 'blocked') {
               return (
                 <div className={styles.mediaActions}>
+                  <Button type="link" size="small" aria-label={title + '详情'} onClick={() => showRecords(media)}>详情</Button>
                   {media.cleanupNote && (
-                    <>
-                      <Button type="link" size="small" onClick={() => showRecords(media)}>下载记录</Button>
-                      <Button type="link" size="small" loading={busy} onClick={() => onBlock(media)}>重试清理</Button>
-                    </>
+                    <Button type="link" size="small" loading={busy} onClick={() => onBlock(media)}>重试清理</Button>
                   )}
                   <Popconfirm title={'取消屏蔽「' + title + '」？'}
                     description={isMovie
@@ -1001,7 +1099,7 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
             const kept = media.status === 'keep_forever';
             return (
               <div className={styles.mediaActions}>
-                <Button type="link" size="small" aria-label={title + '下载记录'} onClick={() => showRecords(media)}>下载记录</Button>
+                <Button type="link" size="small" aria-label={title + '详情'} onClick={() => showRecords(media)}>详情</Button>
                 {media.status !== 'cleaned' && (
                   <Button type="link" size="small" loading={busy} onClick={() => onToggleRetention(media, !kept)}>
                     {kept ? '取消保留' : '永久保留'}
@@ -1115,8 +1213,14 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
     }
   }
 
-  return <>
-    <div className={styles.recordActions}><Button icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>刷新</Button></div>
+  return <section className={styles.detailRecordsSection} aria-label="下载记录列表">
+    <div className={styles.detailRecordsHeader}>
+      <h4 className={styles.detailSectionTitle}>
+        下载记录
+        <span className={styles.detailSectionCount}>共 {items.length} 条</span>
+      </h4>
+      <Button size="small" icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>刷新</Button>
+    </div>
     <List loading={loading} dataSource={items} rowKey="id" pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false}}
       locale={{emptyText:'暂无下载记录'}} renderItem={record => {
         const isMovie = record.type === 'movie';
@@ -1214,5 +1318,5 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
           </div>,
         }]} /></List.Item>;
       }} />
-  </>;
+  </section>;
 }

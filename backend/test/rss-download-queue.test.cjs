@@ -555,12 +555,31 @@ test('lists media ordered by createdAt descending without querying torrents and 
   ]);
   assert.deepEqual(reads, ['media list']);
   const records = await service.listMediaRecords('first-season');
+  assert.equal(records.media.id, 'first-season');
+  assert.equal(records.media.displayName, '周末剧场');
+  assert.equal(records.media.status, 'keep_forever');
+  assert.equal(records.media.rootDir, null);
+  assert.equal(records.media.mixedDir, null);
+  assert.equal(records.media.descriptionText, null);
+  assert.equal(records.media.descriptionImageCount, 0);
   assert.deepEqual(records.items.map(row => [row.id, row.type, row.seasonNumber, row.title, row.createdAt]), [
     ['episode', 'episode', 1, 'Weekend Theater S01E05-E06 2026', downloads[0].createdAt],
     ['season', 'season', 1, null, downloads[1].createdAt],
   ]);
   assert.deepEqual(reads.slice(1), ['first-season', {mediaId:'first-season'}, ['episode','season']]);
   await assert.rejects(service.listMediaRecords('missing'), /媒体记录不存在/);
+
+  // 验证详情返回 rootDir、mixedDir 与清洗后的 RSS 简介纯文本及海报图片数量。
+  media[1].rootDir = '周末剧场.Weekend.Theater.S01.2026';
+  media[1].mixedDir = '周末剧场.Weekend.Theater.S01.2026.Mixed';
+  media[1].description = '<fieldset>免责声明</fieldset><img src="https://img.example.com/a.jpg" /><p>◎片　名 周末剧场<br/>◎简　介 第一季简介</p>';
+  const enriched = await service.listMediaRecords('first-season');
+  assert.equal(enriched.media.rootDir, '周末剧场.Weekend.Theater.S01.2026');
+  assert.equal(enriched.media.mixedDir, '周末剧场.Weekend.Theater.S01.2026.Mixed');
+  assert.match(enriched.media.descriptionText, /周末剧场/);
+  assert.match(enriched.media.descriptionText, /第一季简介/);
+  assert.doesNotMatch(enriched.media.descriptionText, /免责声明|<p>|<img/i);
+  assert.equal(enriched.media.descriptionImageCount, 1);
 });
 
 test('toggles keep_forever retention, blocks invalid state transitions, and unblocks media cleanly', async () => {

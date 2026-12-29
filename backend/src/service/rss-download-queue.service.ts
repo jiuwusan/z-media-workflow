@@ -9,6 +9,7 @@ import { RssMedia } from '../model/rss-media.entity';
 import type { RssMediaStatus } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
+import { extractDescriptionPayload } from '../util/rss-description';
 import { episodeSaveDirectoryName, extractTorrentRootDir, hasExpectedFilePriorities, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles } from '../util/rss-download-files';
 import { hasRssTorrent } from '../util/rss-download-match';
 import { isJsonObject } from '../util/rss-items';
@@ -123,12 +124,38 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     return result;
   }
 
-  /** 按媒体读取一季内的分集和全集记录。 */
+  /** 按媒体读取媒体完整详情及其全部关联下载记录，供右侧详情抽屉一次加载。 */
   async listMediaRecords(mediaId: string) {
     const media = await (await this.database.getRepository(RssMedia)).findOneBy({ id: mediaId });
     if (!media) throw new NotFoundException('RSS 媒体记录不存在');
     const repository = await this.database.getRepository(RssMediaRecord);
-    return this.readRecordViews(await repository.find({ where: { mediaId }, order: { createdAt: 'DESC', id: 'DESC' } }), media);
+    const records = await this.readRecordViews(
+      await repository.find({ where: { mediaId }, order: { createdAt: 'DESC', id: 'DESC' } }),
+      media,
+    );
+    const description = media.description ? extractDescriptionPayload(media.description) : null;
+    return {
+      media: {
+        id: media.id,
+        type: media.type ?? 'series',
+        name: media.name,
+        nameZh: media.nameZh,
+        displayName: media.nameZh ?? media.name,
+        releaseYear: media.releaseYear,
+        seasonNumber: media.seasonNumber,
+        createdAt: media.createdAt,
+        isEnded: media.isEnded,
+        endedAt: media.endedAt,
+        status: media.status,
+        statusUpdatedAt: media.statusUpdatedAt,
+        cleanupNote: media.cleanupNote,
+        rootDir: media.rootDir ?? null,
+        mixedDir: media.mixedDir ?? null,
+        descriptionText: description?.text || null,
+        descriptionImageCount: description?.imageUrls.length ?? 0,
+      },
+      items: records.items,
+    };
   }
 
   /** 返回全局最近的 100 条下载记录。 */
