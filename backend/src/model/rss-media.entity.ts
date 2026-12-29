@@ -1,10 +1,10 @@
 import { Column, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 
-/** RSS 媒体作品类型：剧集（含综艺/短剧）或电影。 */
-export type RssMediaType = 'series' | 'movie';
+/** RSS 媒体作品类型：剧集、综艺或电影。 */
+export type RssMediaType = 'series' | 'movie' | 'variety';
 
-/** 媒体作品的生命周期状态：正常、永久保留、已到期删除、已屏蔽。 */
-export type RssMediaStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked';
+/** 媒体作品的生命周期状态：正常、永久保留、已到期删除、已屏蔽、待追更（综艺候选）。 */
+export type RssMediaStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked' | 'candidate';
 
 /** 保存 RSS 下载所识别的作品（剧集按季、电影按部），供多条种子记录关联。 */
 @Entity('rss_media')
@@ -53,7 +53,7 @@ export class RssMedia {
   @Column({ name: 'ended_at', type: 'datetime', precision: 3, nullable: true })
   endedAt!: Date | null;
 
-  /** 剧季生命周期状态，四态互斥以避免非法组合。 */
+  /** 作品生命周期状态，五态互斥以避免非法组合。 */
   @Column({ type: 'varchar', length: 16, default: 'active' })
   status!: RssMediaStatus;
 

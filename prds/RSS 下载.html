@@ -67,6 +67,14 @@
     .entry { margin-top: 7px; padding-top: 7px; border-top: 1px solid #e2e2ed; }
     .entry p { margin: .25rem 0 0; }
     .state { border-radius: 6px; padding: 1px 5px; background: #eeecfa; color: #4941a2; font-size: .77rem; }
+    .tag-blue { background: #e6f4ff; color: #0958d9; border: 1px solid #91caff; }
+    .tag-cyan { background: #e6fffb; color: #08979c; border: 1px solid #87e8de; }
+    .tag-purple { background: #f9f0ff; color: #531dab; border: 1px solid #d3adf7; }
+    .tag-amber { background: #fff7e6; color: #d46b08; border: 1px solid #ffd591; }
+    .tag-green { background: #f6ffed; color: #389e0d; border: 1px solid #b7eb8f; }
+    .ver-badge { display: inline-block; margin-inline-start: .35rem; padding: 1px 6px; border-radius: 999px; background: #e6fffb; color: #08979c; border: 1px solid #87e8de; font-size: .76rem; font-weight: 600; vertical-align: middle; }
+    .mock-split { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 10px; }
+    @media (max-width: 720px) { .mock-split { grid-template-columns: minmax(0, 1fr); } }
     figcaption { padding: 7px 11px; border-top: 1px solid #e2e2ed; background: #fff; }
     .phones { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; }
     .phones .mock { margin: 0; }
@@ -108,13 +116,13 @@
 <body>
   <article class="document">
     <header class="cover">
-      <p class="meta">所属项目：Z Media Workflow · 当前版本：<code>v1.6</code> · 文档状态：已实现 · 最后更新：2026-12-29</p>
+      <p class="meta">所属项目：Z Media Workflow · 当前版本：<code>v1.7</code> · 文档状态：已实现 · 最后更新：2026-12-29</p>
       <h1>RSS 下载</h1>
-      <p>从 RSS 文章标题提取媒体信息，按一套全局下载偏好筛选种子和文件。规则命中后先保存记录和命中理由，再由后台队列向 qBittorrent 添加。完整一季下载完成后替换本模块管理的对应分集。</p>
+      <p>从 RSS 文章标题提取媒体信息，按一套全局下载偏好筛选种子和文件。规则命中后先保存记录和命中理由，再由后台队列向 qBittorrent 添加；新发现综艺默认先收录为「待追更」候选，由管理员按需一键追更或手动删除。完整一季下载完成后替换本模块管理的对应分集。</p>
     </header>
     <nav class="index" aria-label="文档目录">
-      <a href="#changelog">版本记录</a><a href="#scope">范围与流程</a><a href="#parse">AI 识别策略</a><a href="#title-prompt">标题解析提示词</a><a href="#data-model">数据模型</a><a href="#preferences">筛选与下载</a><a href="#download-sequence">种子添加交互图</a>
-      <a href="#redis-queue">Redis 队列</a><a href="#torrent-sync">状态同步</a><a href="#notification-settings">通知配置</a><a href="#replace">整季替换</a><a href="#design">页面设计</a><a href="#acceptance">验收标准</a><a href="#steps">开发步骤</a><a href="#media-split-steps">数据库基线</a><a href="#redis-queue-steps">队列验收</a><a href="#notification-steps">通知配置开发步骤</a><a href="#active-downloads-steps">下载中列表开发步骤</a>
+      <a href="#changelog">版本记录</a><a href="#scope">范围与流程</a><a href="#parse">AI 识别策略</a><a href="#title-prompt">标题解析提示词</a><a href="#data-model">数据模型</a><a href="#preferences">筛选与下载</a><a href="#variety-candidates">综艺待追更 (v1.7)</a><a href="#download-sequence">种子添加交互图</a>
+      <a href="#redis-queue">Redis 队列</a><a href="#torrent-sync">状态同步</a><a href="#notification-settings">通知配置</a><a href="#replace">整季替换</a><a href="#design">页面设计</a><a href="#acceptance">验收标准</a><a href="#steps">开发步骤</a><a href="#media-split-steps">数据库基线</a><a href="#redis-queue-steps">队列验收</a><a href="#notification-steps">通知配置开发步骤</a><a href="#active-downloads-steps">下载中列表开发步骤</a><a href="#variety-steps">综艺待追更开发步骤 (v1.7)</a>
     </nav>
     <main>
       <section id="changelog">
@@ -125,6 +133,12 @@
               <tr><th scope="col" style="width:10%">版本</th><th scope="col" style="width:14%">变更日期</th><th scope="col" style="width:12%">状态</th><th scope="col">变更摘要与影响范围</th></tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.7</code></th>
+                <td>2026-12-29</td>
+                <td>已实现</td>
+                <td>新增「综艺按需追更与候选收录」能力（零改表、零迁移）：复用 <code>rss_media.type</code>（新增 <code>variety</code>）、<code>rss_media.status</code>（新增 <code>candidate</code> 待追更）与 <code>rss_downloads.status</code>（新增 <code>candidate</code> 待追更候选）；配置新增「新综艺处理策略」（<code>varietyMode</code>，默认「收录待追更」）；「下载记录」不新开页签，顶部类型筛选扩展为 <code>全部 | 剧集 | 综艺 | 电影</code>，支持青色「综艺」标签、「待追更」状态、一键「追更」（直接将全部已收录期数转为 <code>pending</code> 入队并持续自动追更，复用整季替换与 <code>mixed_dir</code> 清理闭环）、屏蔽及手动删除（不做自动过期清理）；详情抽屉复用 <code>items</code> 展示「已收录候选」与快捷追更入口。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.6</code></th>
                 <td>2026-12-29</td>
@@ -239,19 +253,20 @@
 先区分标题的几个部分：不同 PT 站点的开头分类前缀格式各异，例如 [电视剧]、[电影]、[综艺]、[Movies/电影]、[Movie]、[华语电影]、[TV Series/海外剧集(分集）]、[TV Shows/综艺] 等，也可能没有分类前缀；主体常为「原片名 + 季/集号（剧集）或年份 + 技术规格 + 压制组」；后方括号常含中文片名、译名、集数和技术说明。原名可以有韩文、日文、标点和数字，说明里也可能嵌套括号。体积、发布者、演员、导演、类型、广告、字幕、帧率和来源平台不能充当片名、集号或技术编码。
 
 一、确定媒体类型、作品和分集
-1. mediaType：根据分类前缀语义与标题主体结构综合判断，仅可填 "series"、"movie" 或 null。
-   - 剧集、电视剧、短剧、综艺填 "series"。
+1. mediaType：根据分类前缀语义与标题主体结构综合判断，仅可填 "series"、"variety"、"movie" 或 null（v1.7 新增 "variety"）。
+   - 电视剧、剧集、短剧、动画剧集填 "series"。
+   - 分类前缀明确指向综艺（如含「综艺」「TV Shows/综艺」「真人秀」「脱口秀」「访谈」「晚会」等），或标题/说明明确具备综艺节目形态（如「真人秀」「脱口秀」「音乐竞技」「选秀」「晚会」「访谈」「第xx期」）且无电影冲突时，填 "variety"。
    - 分类前缀明确指向电影（如含「电影」「Movie」「Movies」「Film」等）且无季/集/期号冲突，或无分类前缀且主体仅为「片名 + 四位发行年份（或跨年起止年份区间）+ 技术规格」、完全没有季号/集号/期号/「全x集」/「剧集」等特征的单部影片或带明确跨年起止年份区间的多部电影合集（如 SAW.1-8.2004-2017），填 "movie"。
    - 前缀与主体矛盾（例如前缀标为「电影」但主体含 S01E01 或全12集，或前缀标为「电视剧」却无任何季集证据）、无明确起止年份区间的多部电影合集（如「指环王三部曲 1080p」）、同年多部电影合集（起止同年）、音乐/体育/软件/游戏/特典/PV/预告/花絮/样片或无法判断类型时，填 null 或对应类型并标为 needs_review。
 2. name：优先取说明中并列、明确指向作品的英文译名，其次取发布段中的英文片名。保留原始拼写、大小写、撇号、连字符和重音符号。跳过演员英文名、平台和不明确的缩写。有明确英文名时使用英文名；仅有汉语拼音、韩文、日文或无法确认时填 null，不翻译也不自行转写。例：「Yunchu's Vengeance」保留，「Huang Cheng Gui An」和「Mu Hou Zhi Yan」是拼音，填 null。
 3. nameZh：取第一个明确的中文片名，跳过「韩剧:」「短剧:」等分类前缀以及前置的韩文、日文或英文原名。斜杠、竖线后的其他译名不拼入结果。保留片名自身的数字、简繁写法和标点，例如「碰撞搜查线2：愤怒之路」和「好，我们离婚吧」。片名中的 2 不自动解释为季号。没有明确中文名填 null。
-4. seasonNumber：mediaType 为 "movie" 时必须填 null。mediaType 为 "series" 时返回规范的两位数字季号字符串（多季用半角逗号升序分隔）：S01、Season 1、第 1 季等单季返回 "01"（普通单季剧集缺少季号时默认 "01"，明确标记 S00 时返回 "00"）；多季完整合集如 S01-S02、S01-S03、全2季返回逗号分隔字符串如 "01,02"、"01,02,03"。同一季的中英文标记要一致；季号冲突或跨季分集片段（如 S01E09-S02E02）填 null 并标记待确认。集号、期号、中文片名尾数和技术数字不当作季号。
+4. seasonNumber：mediaType 为 "movie" 时必须填 null。mediaType 为 "series" 或 "variety" 时返回规范的两位数字季号字符串（多季用半角逗号升序分隔）：S01、Season 1、第 1 季等单季返回 "01"（普通单季剧集/综艺缺少季号时默认 "01"，明确标记 S00 时返回 "00"）；多季完整合集如 S01-S02、S01-S03、全2季返回逗号分隔字符串如 "01,02"、"01,02,03"。同一季的中英文标记要一致；季号冲突或跨季分集片段（如 S01E09-S02E02）填 null 并标记待确认。集号、期号、中文片名尾数和技术数字不当作季号。
 5. releaseYear：返回字符串或 null，只提取标题明确标记的作品发行年份。
-   - 剧集与单部电影：优先确认发布段中片名或季集信息之后、规格之前的四位年份字符串，例如「S01 2025 1080p」或「Without Remorse 2026 2160p」取 "2025" / "2026"。
+   - 剧集、综艺与单部电影：优先确认发布段中片名或季集信息之后、规格之前的四位年份字符串，例如「S01 2025 1080p」或「Without Remorse 2026 2160p」取 "2025" / "2026"。
    - 电影合集：当标题明确标有跨年起止年份区间（如「2004-2017」「1997~2003」且起始年严格小于结束年）时，返回半角逗号分隔的起止年份字符串如 "2004,2017"；不得凭常识补全中间年份。
    - 缺失年份、多个年份冲突（非电影合集起止区间）或电影合集起止同一年时填 null 并必须标记 parseStatus 为 "needs_review"；不把片名中的数字、集号、版本、分辨率或文件大小当成年份。
-6. episodes：mediaType 为 "movie" 时必须填 ""。剧集时 S01E07、S01E17-E24、S01E04E06、S01E04-E06E08、EP07、E07、第7集、第04、06集、第01至05集均按明确集号处理。区间含首尾，离散编号只保留列出的集；合并同一写法内的连续段与离散集，按数字排序去重，用半角逗号连接。每集至少两位，不带 E，三位及以上保留。两处给出的实际集号不一致时返回空字符串并说明冲突。综艺有「第15-16集(第09期)」时取集号 15,16；只有明确期号且无集号时可用期号，例如「第09期」取 09。上下篇没有数字时不推集号；「第08集上/下」只取 08。短剧和综艺也遵守同样格式。特典、PV、预告、花絮、样片和其他无法确定为分集、完整一季或单部电影的标题不伪造集号，标记待确认。
-7. isSeasonPackCandidate：mediaType 为 "movie" 时必须为 false。剧集标题明确标注「全集」「全34集」「全季」「完整一季」「全2季」、多季范围（如 S01-S02）或英文「Complete Season」「Season 1 Complete」时为 true。多季合集（如 S01-S02、全2季）必然为完整包，isSeasonPackCandidate 为 true 且 episodes 填空。单有 S01、(合集)、第01-34集、更新至34集、最终话或大结局不能证明完整一季，字段为 false。只有「全34集」总数时 episodes 填空；同时明确给出「第01-34集」等实际区间时才填写集号。标题只是整季候选，不能据此确认种子内的覆盖范围。
+6. episodes：mediaType 为 "movie" 时必须填 ""。剧集与综艺时 S01E07、S01E17-E24、S01E04E06、S01E04-E06E08、EP07、E07、第7集、第04、06集、第01至05集均按明确集号处理。区间含首尾，离散编号只保留列出的集；合并同一写法内的连续段与离散集，按数字排序去重，用半角逗号连接。每集至少两位，不带 E，三位及以上保留。两处给出的实际集号不一致时返回空字符串并说明冲突。综艺有「第15-16集(第09期)」时取集号 15,16；只有明确期号且无集号时可用期号，例如「第09期」取 09。上下篇没有数字时不推集号；「第08集上/下」只取 08。短剧和综艺也遵守同样格式。特典、PV、预告、花絮、样片和其他无法确定为分集、完整一季或单部电影的标题不伪造集号，标记待确认。
+7. isSeasonPackCandidate：mediaType 为 "movie" 时必须为 false。剧集与综艺标题明确标注「全集」「全34集」「全12期」「全季」「完整一季」「全2季」、多季范围（如 S01-S02）或英文「Complete Season」「Season 1 Complete」时为 true。多季合集（如 S01-S02、全2季）必然为完整包，isSeasonPackCandidate 为 true 且 episodes 填空。单有 S01、(合集)、第01-34集、更新至34集、最终话或大结局不能证明完整一季，字段为 false。只有「全34集」总数时 episodes 填空；同时明确给出「第01-34集」等实际区间时才填写集号。标题只是整季候选，不能据此确认种子内的覆盖范围。
 
 二、提取当前版本的技术参数
 8. resolution：取 720p、1080p、2160p、4320p 等明确分辨率，4K 归为 2160p，8K 归为 4320p。同一参数的等价写法合并；两处规格明确冲突且无法判定版本时填 null。60FPS、HFR、HDR、文件体积和「高码」都不是分辨率。
@@ -261,7 +276,7 @@
 12. dynamicRanges：只保留明确标注的动态范围，以数组返回并去重，按首次出现的顺序。HDR、HDR10、HDR10+、HLG、SDR、DV、EDR 分别记录；DV、DoVi、Dolby Vision、杜比视界统一为 DV，EDR 保留原标签，不推断为 HDR。「HDR DV」返回 ["HDR","DV"]，「HDR10+」单独出现不追加 HDR 或 HDR10，DVDRip 不视为 DV。忽略 HFR、60FPS、高码、10bit 和字幕。标题完全未标注时返回 []，不默认 SDR。如果发布段明确标有 HDR/DV 且说明段也明确写 SDR，无法排除冲突时返回 []。
 
 三、填写状态
-13. parseStatus：中文名和英文名至少有一个明确、提取到有效的非空 releaseYear（剧集与单部电影为四位单年份如 "2026"，电影合集为严格递增起止年份如 "2004,2017"），且满足以下其一时为 "parsed"：① mediaType 为 "series"，能确定单一季号与集号/整季候选，或明确为多季完整合集（如 S01-S02、全2季）；② mediaType 为 "movie"，明确为单部电影或带跨年起止年份区间的电影合集，且无季集冲突（seasonNumber 为 null、episodes 为 ""、isSeasonPackCandidate 为 false）。只有英文名时 nameZh 填 null，只有中文名时 name 填 null。两个名称均不明确、缺少明确发行年份、类型冲突、季集证据冲突、跨季分集片段、无年份区间或同年的电影合集、非目标媒体或缺少必要证据时均为 "needs_review"。缺失技术参数本身不妨碍 parsed。
+13. parseStatus：中文名和英文名至少有一个明确、提取到有效的非空 releaseYear（剧集、综艺与单部电影为四位单年份如 "2026"，电影合集为严格递增起止年份如 "2004,2017"），且满足以下其一时为 "parsed"：① mediaType 为 "series" 或 "variety"，能确定单一季号与集号/整季候选，或明确为多季完整合集（如 S01-S02、全2季）；② mediaType 为 "movie"，明确为单部电影或带跨年起止年份区间的电影合集，且无季集冲突（seasonNumber 为 null、episodes 为 ""、isSeasonPackCandidate 为 false）。只有英文名时 nameZh 填 null，只有中文名时 name 填 null。两个名称均不明确、缺少明确发行年份、类型冲突、季集证据冲突、跨季分集片段、无年份区间或同年的电影合集、非目标媒体或缺少必要证据时均为 "needs_review"。缺失技术参数本身不妨碍 parsed。
 14. parseError：parsed 时为 null；needs_review 时用一句简短中文描述具体原因，例如「发布名第17-24集与说明第19-24集不一致」或「标题缺少明确的发行年份」。
 
 JSON 格式示例：{"mediaType":"series","name":"God of Artillery","nameZh":"炮神","seasonNumber":"01","releaseYear":"2015","episodes":"17,18,19,20,21,22,23,24","resolution":"2160p","videoCodec":"H265","audioCodec":"AAC","releaseGroup":"HDSWEB","dynamicRanges":[],"isSeasonPackCandidate":false,"parseStatus":"parsed","parseError":null}
@@ -277,7 +292,8 @@ JSON 格式示例：{"mediaType":"series","name":"God of Artillery","nameZh":"�
 - Yunchu's Vengeance S01 2026 2160p WEB-DL H.265 EDR DDP5.1 2Audios-HHWEB [云初令 | 第06-07集 | 4K 高码+多规格音轨] → 第 06,07 集、DDP、HHWEB、["EDR"]。
 - The Murder of JonBenet Ramsey S01 2026 2160p NF WEB-DL H.265 DV DDP5.1.Atmos-HHWEB [头条背后：琼贝妮·拉姆齐谋杀案 | 全6集 | 4K 杜比视界] → seasonNumber 为 "01"，releaseYear 为 "2026"，整季候选，episodes 为 ""，音频 DDP。
 - 贵妃生存法则 Gui Fei Sheng Cun Fa Ze S01-S02 2023 2160p WEB-DL AAC H265-HDSWEB → mediaType 为 "series"，name 为 null，nameZh 为 "贵妃生存法则"，seasonNumber 为 "01,02"，releaseYear 为 "2023"，episodes 为 ""，isSeasonPackCandidate 为 true，parseStatus 为 parsed。
-- Miss You S01 2026 1080p WEB-DL H.264 AAC2.0-HHWEB [后会友期 | 第15-16集(第09期) | 1080p] → 第 15,16 集、AAC、dynamicRanges 为 []。
+- Miss You S01 2026 1080p WEB-DL H.264 AAC2.0-HHWEB [后会友期 | 第15-16集(第09期) | 1080p] → mediaType 为 "variety"，第 15,16 集、AAC、dynamicRanges 为 []。
+- [TV Shows/综艺]Hello Saturday S01E12 2026 2160p WEB-DL H.265 AAC-HDSWEB [你好，星期六 | 第12期 | 真人秀] → mediaType 为 "variety"，name 为 "Hello Saturday"，nameZh 为 "你好，星期六"，seasonNumber 为 "01"，releaseYear 为 "2026"，episodes 为 "12"，parseStatus 为 parsed。
 - [剧集(合集)]某作品 S01 2026 [第01-12集] → 01 至 12 集，isSeasonPackCandidate 为 false。
 - 某作品 S01E09-S02E02 2026 → 跨季分集片段，seasonNumber 为 null，episodes 为 ""，isSeasonPackCandidate 为 false，parseStatus 为 needs_review。</pre>
 
@@ -345,6 +361,8 @@ JSON 格式示例：{"mediaType":"series","name":"God of Artillery","nameZh":"�
             <thead><tr><th scope="col">字段</th><th scope="col">用途</th><th scope="col">样例数据</th></tr></thead>
             <tbody>
               <tr><th scope="row">媒体标识<code>id</code></th><td>定位同一作品的一季，供下载记录关联和按需查询。</td><td><code>8427522c-5cbe-4085-ac03-06d3e648fafc</code></td></tr>
+              <tr><th scope="row">媒体类型<code>type</code> <span class="ver-badge">v1.7</span></th><td>复用既有 <code>varchar(16)</code> 字段（无需改表），取值为 <code>series</code>（剧集）、<code>variety</code>（综艺，v1.7 新增）或 <code>movie</code>（电影）。<code>rss_media</code> 内的身份匹配、屏蔽、完结重叠与四要素查重按各自 <code>type</code> 独立处理（本次不考虑历史存量 <code>series</code> 综艺的跨类型兼容，待生产部署后另行处理存量数据）；新入库的 <code>variety</code> 追更后继续复用剧集类下载队列、分集 <code>mixed_dir</code>、整季替换与 Jellyfin 剧集库识别流程。</td><td><code>variety</code></td></tr>
+              <tr><th scope="row">保留状态<code>status</code> <span class="ver-badge">v1.7</span></th><td>复用既有 <code>varchar(16)</code> 字段（无需改表），取值为 <code>active</code>（正常/追更中）、<code>keep_forever</code>（永久保留）、<code>cleaned</code>（已清理）、<code>blocked</code>（已屏蔽）或 <code>candidate</code>（待追更，v1.7 新增）。<code>candidate</code> 仅用于尚未触发下载的新综艺，追更后流转为 <code>active</code>。</td><td><code>candidate</code></td></tr>
               <tr><th scope="row">英文名称<code>name</code></th><td>保存明确的英文作品名，供识别、匹配和展示。没有明确英文名时留空，中英文名至少有一项明确。</td><td>Weekend Theater 或 <code>null</code></td></tr>
               <tr><th scope="row">中文名称<code>nameZh</code></th><td>保存明确的中文作品名，供识别、匹配和优先展示。只有英文名时留空。</td><td>周末剧场或 <code>null</code></td></tr>
               <tr><th scope="row">发行年份<code>releaseYear</code></th><td>区分同名作品。无法识别时可空，同名同季存在多个已知年份且当前年份未知时待确认。</td><td><code>2026</code> 或 <code>null</code></td></tr>
@@ -600,7 +618,8 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <tr><th scope="row">动态范围</th><td>选择 <code>DV</code> 时匹配标题明确标注了杜比视界的候选，选择 <code>HDR</code> 时匹配具有独立 HDR 标记的候选。<code>HDR10</code>、<code>HDR10+</code> 和 <code>SDR</code> 各自单独选择。候选有多个标记时，只要命中任意已启用选项即可。</td></tr>
               <tr><th scope="row">入队条件</th><td>上述五类至少启用一个具体值，单独启用动态范围也满足条件。筛选命中、有可用种子地址且对应保存分类可用时，才可入队。开启自动下载可先扫描和识别。</td></tr>
               <tr><th scope="row">屏蔽词</th><td>每行一个词，匹配时只读取字典中已启用的 <code>blockedWord</code>。匹配区分大小写，按字面子串判断。文章标题命中时排除整条候选；文件名命中时跳过该文件。预览展示命中的词。</td></tr>
-              <tr><th scope="row">最低发行年份（v1.2）</th><td>配置 <code>minReleaseYear</code>（整数 <code>1900–2100</code>，默认 <code>1995</code>，留空即 <code>null</code> 表示不限制）与 <code>minReleaseYearApplyToMovies</code>（默认 <code>false</code>）。在标题解析完成后、技术参数匹配前校验：剧集发行年份严格小于阈值时直接标记 <code>filtered</code>（如「发行年份 1986 早于最低发行年份 1995」），不创建 <code>rss_media</code> 也不入队；电影仅在开启「最低年份作用于电影」时校验，跨年电影合集（如 <code>1990,2005</code>）按起始年份比较。后台扫描与只读判定预览共用同一规则；修改保存后自动刷新配置版本以重估当前文章，已有入库记录不受影响。</td></tr>
+              <tr><th scope="row">最低发行年份（v1.2）</th><td>配置 <code>minReleaseYear</code>（整数 <code>1900–2100</code>，默认 <code>1995</code>，留空即 <code>null</code> 表示不限制）与 <code>minReleaseYearApplyToMovies</code>（默认 <code>false</code>）。在标题解析完成后、技术参数匹配前校验：剧集与综艺发行年份严格小于阈值时直接标记 <code>filtered</code>（如「发行年份 1986 早于最低发行年份 1995」），不创建 <code>rss_media</code> 也不入队或收录候选；电影仅在开启「最低年份作用于电影」时校验，跨年电影合集（如 <code>1990,2005</code>）按起始年份比较。后台扫描与只读判定预览共用同一规则；修改保存后自动刷新配置版本以重估当前文章，已有入库记录不受影响。</td></tr>
+              <tr><th scope="row">新综艺处理策略（v1.7）</th><td>配置 <code>varietyMode</code>，可选 <code>candidate</code>（收录待追更，默认）、<code>auto</code>（自动下载）或 <code>ignore</code>（直接忽略）。仅作用于未入库的新综艺及当前为 <code>candidate</code> 状态的综艺；已追更（<code>active</code>/<code>keep_forever</code>）综艺继续自动下载新期或全季，已屏蔽（<code>blocked</code>）综艺继续拦截。详见<a href="#variety-candidates">综艺待追更</a>章节。</td></tr>
               <tr><th scope="row">保存分类</th><td>从 qBittorrent 分类中分别选择「分集分类」和「全集分类」。未设置或不可用的分类会使对应候选暂不入队，该候选的标题仍会被识别。</td></tr>
               <tr><th scope="row">下载优先级</th><td>同一轮扫描有多个版本同时合格时，按后端设定的类别顺序比较各选项的优先级。没有启用值的类别不参与排序。同一集已有排队、下载中或完成的分集时，跳过其他分集版本。</td></tr>
             </tbody>
@@ -678,9 +697,10 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
         <h3>下载队列接口</h3>
         <ul>
           <li><code>GET /api/rss/download/active</code> 纯只读查询本系统托管的活跃下载任务（<code>status</code> 为 <code>pending</code>、<code>submitting</code>、<code>added</code>、<code>downloading</code> 或 <code>needs_review</code>，含手动导入至分集/全集分类的记录，利用现有索引 <code>IX_rss_downloads_status_created_at</code>）。接口关联媒体主副名称与季号、合并 Redis 队列阶段（<code>phase</code>、<code>message</code>、<code>nextAttemptAt</code>），并对有 <code>torrentHash</code> 的任务按归属核对后批量回读 qBittorrent 实时状态（<code>state</code>）、已选文件进度（<code>progress</code>）、已选文件大小（<code>size</code>）、剩余字节（<code>amountLeft</code>）、实时下载速度（<code>dlSpeed</code>）和预计剩余时间（<code>eta</code>，qB 特殊无穷值 <code>8640000</code> 转为 <code>null</code>）。同时返回汇总统计（<code>totalCount</code>、<code>downloadingCount</code>、<code>preparingCount</code>、<code>needsReviewCount</code>、<code>totalDlSpeed</code>）与 <code>qbAvailable</code> 标记；qBittorrent 暂不可达时不报错白屏，降级返回数据库与队列信息并置 <code>qbAvailable: false</code>。接口带 <code>Cache-Control: no-store</code>，需管理员会话，仅读不写库、不争抢队列锁。</li>
-          <li><code>GET /api/rss/download/media</code> 只读取媒体表，返回媒体标识、中/英文名称（<code>nameZh</code>、<code>name</code>）、显示名称、发行年份和季号，供下载记录页签使用。</li>
-          <li><code>DELETE /api/rss/download/media/:mediaId</code>（v1.3 新增）在队列咨询锁下彻底删除指定媒体记录：存在 <code>submitting</code> 提交中任务时返回 <code>409</code> 拦截；否则先清理关联无哈希/有哈希下载记录、核对归属后删除 qBittorrent 种子及本地文件并清除 Redis 调度与替换缓存（qBittorrent 不可达或归属/删除失败时保留记录并回写 <code>cleanupNote</code> 返回 <code>deleted: false</code>），全部清理完成后联动删除 Jellyfin 对应媒体（未匹配视为无残留，失败则降级刷新并随响应返回提示）并在事务内移除 <code>rss_media</code> 记录。</li>
-          <li><code>GET /api/rss/download/media/:mediaId/records</code> 在打开某媒体的右侧详情抽屉后调用，按 <code>mediaId</code> 一次返回媒体完整详情（含 <code>rootDir</code>、<code>mixedDir</code>、<code>endedAt</code>、<code>statusUpdatedAt</code>、<code>cleanupNote</code>、清洗后的 <code>descriptionText</code> 纯文本及 <code>descriptionImageCount</code>）以及该媒体的全部关联下载记录（按入队时间倒序返回，通过 <code>type</code> 区分全集、分集与电影）。</li>
+          <li><code>GET /api/rss/download/media</code> 只读取媒体表并一次性聚合候选计数，返回媒体标识、类型（<code>series | variety | movie</code>）、保留状态（含 <code>candidate</code>）、<code>candidateCount</code>（仅待追更媒体为已收录候选条数，其余为 <code>0</code>）、中/英文名称（<code>nameZh</code>、<code>name</code>）、显示名称、发行年份和季号，供下载记录页签使用。</li>
+          <li><code>POST /api/rss/download/media/:mediaId/follow</code>（v1.7 新增）在队列咨询锁与配置行事务锁下将指定 <code>status = 'candidate'</code> 媒体转为 <code>active</code> 追更：校验当前分集/全集保存分类在 qBittorrent 中可用，将该媒体在 <code>rss_downloads</code> 中 <code>status = 'candidate'</code> 的全部记录转为 <code>pending</code>（若含合格 <code>season</code> 候选则仅保留全季记录、删除同季旧 <code>episode</code> 候选并同步更新 <code>isEnded = true</code> / <code>endedAt = now</code>），事务提交后投递 Redis 下载队列。后续新期数及全季包由后台扫描自动追更。</li>
+          <li><code>DELETE /api/rss/download/media/:mediaId</code>（v1.3 新增，v1.7 扩展）在队列咨询锁下彻底删除指定媒体记录：存在 <code>submitting</code> 提交中任务时返回 <code>409</code> 拦截；若媒体为 <code>candidate</code>（无关联种子与 Jellyfin 文件），直接清理关联 <code>candidate</code> 下载记录并移除 <code>rss_media</code>（跳过 Jellyfin 清理）；其余状态先清理关联无哈希/有哈希下载记录、核对归属后删除 qBittorrent 种子及本地文件并清除 Redis 调度与替换缓存（qBittorrent 不可达或归属/删除失败时保留记录并回写 <code>cleanupNote</code> 返回 <code>deleted: false</code>），全部清理完成后联动删除 Jellyfin 对应媒体（未匹配视为无残留，失败则降级刷新并随响应返回提示）并在事务内移除 <code>rss_media</code> 记录。</li>
+          <li><code>GET /api/rss/download/media/:mediaId/records</code> 在打开某媒体的右侧详情抽屉后调用，按 <code>mediaId</code> 一次返回媒体完整详情（含 <code>rootDir</code>、<code>mixedDir</code>、<code>endedAt</code>、<code>statusUpdatedAt</code>、<code>cleanupNote</code>、清洗后的 <code>descriptionText</code> 纯文本及 <code>descriptionImageCount</code>）以及该媒体的关联记录列表（<code>items</code>，按入队/收录时间倒序返回，附 <code>rssLink</code>；待追更媒体下 <code>status = 'candidate'</code> 即代表已收录候选）。</li>
           <li><code>PATCH /api/rss/download/media/:mediaId</code>（v1.6 新增）在队列咨询锁与配置行事务锁下修改单条媒体的四要素（<code>nameZh</code>、<code>name</code>、<code>releaseYear</code>、剧集 <code>seasonNumber</code>）：中英文名称至少填写一项；剧集年份须为四位单年，季号支持 <code>01</code>、<code>01,02</code>、<code>S01-S09</code> 并归一化展开；电影禁止设置季号且年份支持跨年合集区间（如 <code>2004-2017</code> 归一化为 <code>2004,2017</code>）；若与同类型既有记录冲突则返回 <code>409</code> 拦截；仅改数据库四要素，保留既有 <code>rootDir</code>、<code>mixedDir</code> 与关联下载记录不变。</li>
           <li><code>GET /api/rss/download/queue</code> 保留全局最近 100 条记录的查询。详情和队列按哈希及标签核对归属，再回读任务进度。接口返回 <code>status</code> 和 <code>message</code>，页面显示已添加、下载中、已下载完成或异常原因。等待阶段、过程提示及下一次处理时间从 Redis 读取。</li>
           <li><code>DELETE /api/rss/download/queue/:id</code> 供管理员删除全集下载记录，只处理数据库记录和对应的清理状态。正在向 qBittorrent 提交的记录需等待提交结束后再操作。删除最后一条全集记录时同步更新媒体的 <code>isEnded</code>，此前因已有全集而暂缓的文章可在下一轮重新匹配。现有 qBittorrent 种子及文件由管理员另行处理。</li>
@@ -689,6 +709,126 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <li>标签切换会保留任务上的其他标签。订阅名称为空、包含英文逗号或控制字符时，无法原样作为单个 qBittorrent 标签，队列报告失败并等待处理。</li>
           <li>两次实际发送添加请求至少间隔 <code>queueAddIntervalSeconds</code>，失败重试适用同一间隔。API 版本支持停止添加时才提交；已核对支持「收到元数据后停止」的版本可先为磁力链接接收元数据，再进行文件选择。其他版本的磁力任务保持停止等待人工核对。</li>
         </ul>
+      </section>
+
+      <section id="variety-candidates">
+        <h2>综艺按需追更与候选收录 <span class="ver-badge">v1.7</span></h2>
+        <p>针对综艺节目更新频率高、并非每档都需要立即入库、但想看时又不希望逐一去源站翻找资源的痛点，v1.7 引入「先收录候选、按需一键追更」机制：新发现的综艺默认仅保存媒体元数据、RSS 简介及已匹配期数的种子候选，不触发 qBittorrent 下载；用户随时在「下载记录」筛选「综艺」浏览详情，点击「追更」即一次性下载全部已收录期数并自动持续追更新期与全季替换。</p>
+
+        <h3>1. 功能范围与角色权限</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col" style="width:22%">维度</th><th scope="col">规则说明</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">适用角色</th><td>仅系统管理员（沿用现有管理员会话与 <code>X-Media-Workflow-Request: 1</code> 写请求校验）；普通用户不可访问任何 RSS 下载界面或接口。</td></tr>
+              <tr><th scope="row">表结构零变更复用</th><td>不修改任何表结构也不新增表：复用 <code>rss_media.type</code>（扩展 <code>variety</code>）、<code>rss_media.status</code>（扩展 <code>candidate</code>）与 <code>rss_downloads.status</code>（扩展 <code>candidate</code>，列为 <code>varchar(16)</code>）；<code>rss_downloads.type</code> 仍保持 <code>episode | season | movie</code>。</td></tr>
+              <tr><th scope="row">界面归属</th><td>不新增独立页签，保持 5 个页签不变；在「下载记录」顶部类型筛选增加「综艺」选项（<code>全部 | 剧集 | 综艺 | 电影</code>），并在「配置」页签增加「新综艺处理策略」。</td></tr>
+              <tr><th scope="row">存量数据边界</th><td>本次需求<strong>不考虑历史存量数据兼容</strong>（已按 <code>type = 'series'</code> 入库的旧综艺保持原状，不做跨 <code>series</code>/<code>variety</code> 合并兼容）；待本功能部署至生产后，再另行制定方案处理存量数据。</td></tr>
+              <tr><th scope="row">清理策略</th><td>待追更综艺<strong>不做自动过期清理</strong>，由管理员按需「追更」「屏蔽」或「手动删除」。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2. 核心业务规则与状态流转</h3>
+        <ol>
+          <li><strong>类型识别与隔离边界：</strong>AI 标题解析将综艺识别为 <code>mediaType = "variety"</code>，季号、单一年份、集/期号与整季候选判定规则与 <code>series</code> 一致。<code>rss_media</code> 内的身份匹配（<code>resolveRssMedia</code>）、屏蔽校验（<code>matchesBlockedRssMedia</code>）、已完结季重叠校验（<code>hasEndedSeasonOverlap</code>）、本地快速识别（<code>identifyKnownTitle</code>）及详情四要素修改查重（<code>updateMediaMetadata</code>）均按各自 <code>type</code> 独立处理，不为历史存量 <code>series</code> 综艺做跨类型兼容（存量数据待生产部署后另行处理）。新 <code>variety</code> 综艺在追更下载、手动导入（分集/全集分类）与 Jellyfin 剧集库媒体识别反查（<code>findLinkedRssMedia</code> 查询 <code>In(['series', 'variety'])</code>）中正常共享剧集类下载与媒体库链路。</li>
+          <li><strong>扫描阶段分流规则：</strong>文章通过屏蔽词、标题解析、最低发行年份（<code>minReleaseYear</code>）与技术参数偏好后：
+            <ul>
+              <li>若匹配到已有 <code>blocked</code> 媒体：直接拦截跳过。</li>
+              <li>若匹配到已有 <code>active</code> 或 <code>keep_forever</code> 媒体（含已追更综艺）：忽略 <code>varietyMode</code>，按既有下载与去重流程自动入队（新期数或全季包自动下载）。</li>
+              <li>若匹配到已有 <code>cleaned</code> 媒体：沿用既有逻辑（已完结 <code>isEnded = true</code> 直接跳过；不自动复活为 <code>candidate</code>）。</li>
+              <li>若为新发现综艺（<code>mediaType = 'variety'</code> 且无匹配记录）或命中既有 <code>candidate</code> 媒体：
+                <ul>
+                  <li><code>varietyMode = 'candidate'</code>（默认）：复用 <code>planRssDownloads</code> 优先级择优与同集去重，不投递 Redis 也不提交 qBittorrent；事务内创建或复用 <code>rss_media(type = 'variety', status = 'candidate', isEnded = false)</code>（当 <code>description</code> 为空且文章携带有效简介时写入清洗后的简介），并将命中的单期/全季包以 <code>status = 'candidate'</code> 写入 <code>rss_downloads</code>（若已收录该季 <code>season</code> 候选，后续同季单期自动跳过）。</li>
+                  <li><code>varietyMode = 'auto'</code>：对新发现综艺直接创建 <code>active</code> 媒体并按 <code>pending</code> 入队下载（对既有 <code>candidate</code> 媒体仍维持候选收录，等待管理员一键追更）。</li>
+                  <li><code>varietyMode = 'ignore'</code>：标记 <code>filtered</code>（理由「已配置忽略未追更综艺」），不创建媒体也不收录候选。</li>
+                </ul>
+              </li>
+            </ul>
+          </li>
+          <li><strong>一键追更（固定下载全部已收录期数并持续追更）：</strong>管理员点击「追更」并二次确认后，调用 <code>POST /api/rss/download/media/:mediaId/follow</code>（不提供「仅从后续新期开始追更」切换项）。后端在队列锁与事务锁下：
+            <ul>
+              <li>校验当前所需的分集或全集保存分类在 qBittorrent 中可用（不可用时直接返回提示，保持 <code>candidate</code> 状态不变）。</li>
+              <li>将 <code>rss_media.status</code> 由 <code>candidate</code> 更新为 <code>active</code>，清空 <code>statusUpdatedAt</code> 与 <code>cleanupNote</code>。</li>
+              <li>读取该媒体在 <code>rss_downloads</code> 中的全部 <code>status = 'candidate'</code> 记录：若包含 <code>type = 'season'</code> 候选，则仅保留全季记录并更新为 <code>status = 'pending'</code>、同步置 <code>isEnded = true</code> 与 <code>endedAt = now</code>，删除其余同季 <code>episode</code> 候选；若无全季候选，则将全部 <code>episode</code> 候选批量更新为 <code>status = 'pending'</code>。</li>
+              <li>事务提交后立即将晋升为 <code>pending</code> 的下载记录投递 Redis 下载队列。</li>
+              <li>追更生效后，该综艺完全纳入既有生命周期：分集统一落盘至 <code>mixed_dir</code>，收到全季包下载完成通知后自动走 v1.1 <strong>整季替换旧分集与 Jellyfin <code>mixed_dir</code> 清理闭环</strong>，并支持完结保留清理、永久保留、屏蔽、彻底删除及媒体识别简介兜底。</li>
+            </ul>
+          </li>
+          <li><strong>待追更媒体的其他操作约束：</strong>
+            <ul>
+              <li><strong>屏蔽：</strong><code>POST /api/rss/download/media/:mediaId/block</code> 将 <code>candidate</code> 切换为 <code>blocked</code> 并清理其无哈希的 <code>candidate</code> 下载记录（跳过 Jellyfin 清理），后续同作品综艺直接拦截。</li>
+              <li><strong>手动删除：</strong><code>DELETE /api/rss/download/media/:mediaId</code> 清理关联 <code>candidate</code> 下载记录后移除 <code>rss_media</code>（跳过 Jellyfin 清理），不留屏蔽规则（若源 RSS 中仍保留该文章，后续扫描可再次收录）。</li>
+              <li><strong>永久保留开关：</strong><code>candidate</code> 状态禁止调用 <code>PATCH /retention</code> 切换为永久保留（返回 <code>409</code>），界面不展示该按钮。</li>
+              <li><strong>四要素编辑：</strong>支持在详情抽屉内修正 <code>candidate</code> 媒体的中文名、英文名、年份、季号，按同 <code>type</code> 查重。</li>
+            </ul>
+          </li>
+        </ol>
+
+        <h3>3. <code>rss_downloads</code> 复用与隔离边界</h3>
+        <p>直接复用既有 <code>rss_downloads</code> 表（<code>status = 'candidate'</code>），无需新增表与数据库迁移。既有字段（<code>media_id</code>、<code>type</code>、<code>episodes</code>、<code>title</code>、<code>rss_name</code>、<code>rss_link</code>、<code>torrent_url</code> 及索引、<code>reason</code>、<code>created_at</code>）完整覆盖候选存储与抽屉展示需求；与既有链路的隔离边界如下：</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col" style="width:26%">模块 / 查询</th><th scope="col">对 <code>status = 'candidate'</code> 的隔离处理</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Redis 队列补投与执行</th><td>仅处理 <code>runnableRssStatuses = ['pending', 'submitting']</code>，天然忽略 <code>candidate</code>。</td></tr>
+              <tr><th scope="row">「下载中」活跃任务列表</th><td>仅查询 <code>activeRssStatuses = ['pending', 'submitting', 'added', 'downloading', 'needs_review']</code>，天然忽略 <code>candidate</code>。</td></tr>
+              <tr><th scope="row">qBittorrent 回调、同步与整季替换</th><td>按 <code>torrentHash</code> 或 <code>completed</code> 全集触发，<code>candidate</code> 无哈希且未完成，天然隔离；单条 <code>recheck</code> / <code>retry</code> / <code>deleteSeasonRecord</code> 显式拦截 <code>candidate</code>。</td></tr>
+              <tr><th scope="row">全局最近下载记录 <code>GET /queue</code></th><td>查询条件显式排除 <code>status = 'candidate'</code>，避免未追更候选混入全局下载历史。</td></tr>
+              <tr><th scope="row">解除屏蔽 / 删全集重算 <code>isEnded</code></th><td>统计 <code>oldestEnded</code> 时排除 <code>status = 'candidate'</code>，避免候选记录误置完结状态。</td></tr>
+              <tr><th scope="row">媒体列表候选计数 <code>GET /media</code></th><td>仅在存在 <code>status = 'candidate'</code> 媒体时执行一次 <code>GROUP BY media_id</code> 统计 <code>candidateCount</code>，避免 N+1 查询。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>4. 接口约定（v1.7 新增与变更）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col" style="width:28%">接口</th><th scope="col" style="width:14%">变更类型</th><th scope="col">请求 / 响应与校验约定</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>POST /api/rss/download/media/:mediaId/follow</code></th>
+                <td>新增</td>
+                <td>请求体可为空对象 <code>{}</code>。响应 <code>data</code> 返回 <code>{ media, queuedCount, skippedCount }</code>。校验：媒体不存在返回 <code>404</code>；状态非 <code>candidate</code> 返回 <code>409</code>；存在待晋升记录但目标分集/全集分类未配置或在 qBittorrent 不可用时返回 <code>400</code> 且保持 <code>candidate</code> 状态不变；若该媒体候选为空，则直接置 <code>active</code>（<code>queuedCount = 0</code>）等待后续新期自动下载。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/rss/download/media</code></th>
+                <td>扩展</td>
+                <td>列表项 <code>type</code> 新增 <code>variety</code>、<code>status</code> 新增 <code>candidate</code>，并新增 <code>candidateCount: number</code>（通过单次 <code>rss_downloads WHERE status = 'candidate' GROUP BY media_id</code> 聚合查询，非 <code>candidate</code> 返回 <code>0</code>）。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/rss/download/media/:mediaId/records</code></th>
+                <td>扩展</td>
+                <td>复用既有 <code>{ media, items }</code> 结构，单条记录新增 <code>rssLink</code> 字段，且跳过对 <code>status = 'candidate'</code> 记录的 qBittorrent/Redis 查询；前端根据 <code>media.status === 'candidate'</code> 或 <code>item.status === 'candidate'</code> 渲染「已收录候选」视图。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET / PUT /api/rss/download/preferences</code></th>
+                <td>扩展</td>
+                <td>新增 <code>varietyMode: "candidate" | "auto" | "ignore"</code>（默认 <code>"candidate"</code>）；非法枚举值返回参数错误；修改保存后刷新偏好配置版本，使下一轮扫描对当前保留文章重估。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/rss/download/preview</code></th>
+                <td>扩展</td>
+                <td>草稿支持传入 <code>varietyMode</code>；命中待追更规则的条目返回只读状态 <code>candidate</code>，附理由「新综艺收录待追更（暂不下载）」，不写入数据库。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>5. 异常场景与边界处理</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col" style="width:24%">异常 / 边界场景</th><th scope="col">预期处理方式</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">追更时分类未配置或已失效</th><td>启动追更前校验当前候选所需的分集/全集分类在 qBittorrent 中存在且可用；不可用时直接返回明确提示，不修改 <code>rss_media.status</code> 也不清空候选，待管理员修复分类后重试。</td></tr>
+              <tr><th scope="row">追更时自动下载处于关闭态</th><td>允许在自动下载关闭时点击追更：媒体正常转为 <code>active</code>，候选入库为 <code>pending</code> 并投递队列；后台待自动下载开启后再向 qBittorrent 下发，与既有暂停规则一致。</td></tr>
+              <tr><th scope="row">候选中同时存在分集与全季包</th><td>追更时优先将 <code>type = 'season'</code> 候选晋升为 <code>pending</code> 并置 <code>isEnded = true</code>、<code>endedAt = now</code>，同时删除同季旧 <code>episode</code> 候选，避免刚追更就重复下载分集与全季。</td></tr>
+              <tr><th scope="row">同媒体并发重复点击追更</th><td>由 <code>rssDownloadQueueLock</code> 与事务内重读状态串行化；第二次请求因状态已为 <code>active</code> 返回 <code>409</code> 提示「该媒体当前不处于待追更状态」，不会重复入队。</td></tr>
+              <tr><th scope="row">同一期存在多个画质/压制组版本</th><td>扫描收录阶段直接复用 <code>planRssDownloads</code> 按当下技术参数优先级每期保留最优 1 条写入 <code>rss_downloads(status = 'candidate')</code>，与剧集策略一致。</td></tr>
+              <tr><th scope="row">历史存量综艺数据</th><td>本次不做跨 <code>series</code>/<code>variety</code> 兼容与存量迁移；既有 <code>type = 'series'</code> 综艺保持原状运行，待生产上线后再单独制定存量处理方案。</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section id="replace">
@@ -713,11 +853,11 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <li><strong>交互联动与空状态</strong>：点击「查看文件」复用现有文件清单弹窗，点击「重新核对」触发单条复查并刷新列表，点击「查看剧季」直接打开对应剧季的右侧下载记录抽屉；无活跃任务时展示简洁空态提示，可一键切至「下载记录」。</li>
             </ul>
           </li>
-          <li><strong>下载记录。</strong> 显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。「媒体」列采用主副双行展示：中英文名均存在且不一致（忽略首尾空白与大小写）时，主行显示中文名，下方以浅色小号副行展示英文名；仅有中文名时只显示主行不留空副行；仅有英文名时主行直接显示英文名且不重复展示；均缺失时显示 <code>-</code>。行操作统一提供「详情」「永久保留/取消保留」「屏蔽/取消屏蔽」及「删除」（v1.3 新增删除，v1.4 将原「下载记录」入口升级为「详情」并向包含已屏蔽无残留的全部状态行开放；删除成功后从列表移除并自动关闭关联详情抽屉）。点击行内「详情」后从右侧打开详情抽屉，标题同步展示中文主名与英文副名（中英文并存且不一致时显示，其余场景不重复）。抽屉上半区以紧凑信息表展示媒体类型、保留状态、年份、季号、创建/完结/状态变更时间、<code>rootDir</code>（主目录）、<code>mixedDir</code>（分集混合目录，非空时展示），有 <code>cleanupNote</code> 时以告警条完整展示，有 RSS 简介兜底时提供默认折叠的纯文本预览及图片数量标签；下半区为「下载记录（共 N 条）」，单条记录展示入库时间、下载状态、进度和清理结果，展开后在集号/下载方式同行右侧提供「重新核对」（失败记录提供「重试添加」）操作按钮，并在进度条下方内联展示文件清单。关闭抽屉后回到原媒体列表。</li>
+          <li><strong>下载记录。</strong> 显示媒体列表，每部作品每季一行，列出名称、年份、季号和「创建时间」（取 <code>rss_media.createdAt</code>），默认按创建时间倒序排列。顶部筛选栏单行展示搜索框与类型切换（v1.7 扩展为 <code>全部 | 剧集 | 综艺 | 电影</code>），右侧保留「待导入任务」与「刷新」。「媒体」列采用主副双行展示：主行显示片名及类型标签（蓝色 <code>剧集</code>、青色 <code>综艺</code>、紫色 <code>电影</code>，电影合集附橙色 <code>合集</code>），中英文名均存在且不一致（忽略首尾空白与大小写）时，下方以浅色小号副行展示英文名；仅有中文名时只显示主行不留空副行；仅有英文名时主行直接显示英文名且不重复展示；均缺失时显示 <code>-</code>。「保留状态」列对 <code>candidate</code> 状态展示醒目的 <code>待追更</code> 标签（并标注已收录候选数，如 <code>待追更 · 6条</code>）。行操作按状态呈现：常规状态提供「详情」「永久保留/取消保留」「屏蔽/取消屏蔽」及「删除」；<strong>待追更（<code>candidate</code>）行提供「详情」「追更」「屏蔽」「删除」</strong>（不展示「永久保留」），其中「追更」使用简洁气泡确认（直接说明将下载全部已收录候选并持续自动追更新期，不提供仅追后续新期的切换项）。点击行内「详情」后从右侧打开详情抽屉，标题同步展示中文主名与英文副名。抽屉上半区以紧凑信息表展示媒体类型、保留状态、年份、季号、创建/完结/状态变更时间、<code>rootDir</code>（主目录）、<code>mixedDir</code>（分集混合目录，非空时展示），提供「编辑」四要素按钮，有 <code>cleanupNote</code> 时以告警条完整展示，有 RSS 简介兜底时提供默认折叠的纯文本预览及图片数量标签（便于在追更前查看嘉宾与节目介绍）；下半区在 <code>candidate</code> 状态时展示「已收录候选（共 N 条）」清单及标题栏右侧快捷「追更」按钮（含期/集号、原始标题、订阅源外链、命中理由与发布/收录时间），其余状态展示「下载记录（共 N 条）」与内联文件清单。追更成功后自动刷新抽屉并切为下载记录视图。关闭抽屉后回到原媒体列表。</li>
           <li><strong>待导入任务。</strong> 点击入口后查询已在新增时登记、仍待元数据或待核对的手动任务。弹窗显示原分类和原因，并支持按原哈希重新核对。</li>
           <li><strong>媒体参数。</strong> 分辨率、视频编码、音频编码、压制组和动态范围五组同时展开。宽屏并排排列，窄屏依次纵向排列。每组展示全部参数，每项可启用或停用，也可调整优先级，数字越小越优先。后台扫描和本页「识别标题」均可补充字典，新识别项默认停用。「保存参数」一次提交各组的编辑，下一轮只重新匹配 qBittorrent 当前保留的文章。</li>
           <li><strong>通知。</strong> 显示自动配置开关、回调地址、新增和完成通知的实际状态及最近接收时间。每项事件下方以可选中、可折行的纯文本显示实际保存的明文命令。手动模式可编辑地址和事件开关，并单独保存。</li>
-          <li><strong>配置。</strong> 管理屏蔽词、最低发行年份与「同时作用于电影」复选框（v1.2 新增：年份数字框 <code>1900–2100</code> 后紧跟复选框，留空不限制并自动禁用复选框，默认 <code>1995</code> 且仅作用于剧集）、保存分类、扫描间隔、添加间隔和「定时补偿」开关。「定时补偿」说明为「每 60 秒补查漏掉的新增与完成通知」，随配置保存。启停自动下载单独操作。「判定预览」在弹窗中展示两页草稿的只读匹配结果。</li>
+          <li><strong>配置。</strong> 管理屏蔽词、最低发行年份与「同时作用于电影」复选框（v1.2 新增：年份数字框 <code>1900–2100</code> 后紧跟复选框，留空不限制并自动禁用复选框，默认 <code>1995</code> 且仅作用于剧集）、<strong>新综艺处理策略（v1.7 新增：<code>收录待追更（默认）</code> / <code>自动下载</code> / <code>直接忽略</code>，附说明提示已追更综艺不受影响且待追更条目需手动删除）</strong>、保存分类、扫描间隔、添加间隔和「定时补偿」开关。「定时补偿」说明为「每 60 秒补查漏掉的新增与完成通知」，随配置保存。启停自动下载单独操作。「判定预览」在弹窗中展示两页草稿的只读匹配结果（v1.7 新增「待追更」只读状态标签）。</li>
         </ul>
         <p>切换页签保留未保存的编辑。保存参数只提交参数编辑，保存配置沿用已保存的媒体参数。预览合并两页草稿和已保存值。后台下载筛选使用已保存的媒体参数。</p>
         <p>集号按 <code>S01E17</code> 显示，连续集号合并成范围。例如全 200 集显示为 <code>S01E01–200</code>，缺第 57 集时显示 <code>S01E01–56、S01E58–200</code>。入队后尚未核对文件时，有集号显示为「计划集号」，无集号显示「待核对文件」。</p>
@@ -745,16 +885,66 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           <div class="mock-workspace">
             <div class="mock-menu"><span>RSS 管理</span><span class="active">RSS 下载</span></div>
             <div class="mock-body">
-              <div class="row"><strong>RSS 下载</strong><span class="state">自动下载已关闭</span></div>
-              <ul class="tabs" aria-label="桌面 RSS 下载页签"><li>下载中</li><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
-              <div class="mock-panel">
-                <div class="row"><strong>媒体</strong><span>年份 · 季号 · 操作</span></div>
-                <div class="entry row"><span>周末剧场<br><span class="muted">Weekend Theater</span></span><span>2026 · S01 · <span class="action">下载记录</span></span></div>
-                <div class="entry row"><span>周末剧场<br><span class="muted">Weekend Theater</span></span><span>2026 · S02 · <span class="action">下载记录</span></span></div>
+              <div class="row"><strong>RSS 下载</strong><span class="state">自动下载已开启</span></div>
+              <ul class="tabs" aria-label="桌面 RSS 下载记录与综艺筛选页签"><li>下载中 (2)</li><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
+              <div class="mock-split">
+                <div class="mock-panel">
+                  <div class="row">
+                    <span class="actions"><span class="action">🔍 搜索片名/年份/季号</span><span class="action">全部</span><span class="action">剧集</span><span class="action primary">综艺</span><span class="action">电影</span></span>
+                    <span class="actions"><span class="action">待导入任务</span><span class="action">刷新</span></span>
+                  </div>
+                  <div class="entry row">
+                    <span><strong>你好，星期六</strong> <span class="state tag-cyan">综艺</span><br><span class="muted">Hello Saturday · 2026 · S01</span></span>
+                    <span class="actions"><span class="state tag-amber">待追更 · 6条</span><span class="action">详情</span><span class="action primary">追更</span><span class="action">屏蔽</span><span class="action">删除</span></span>
+                  </div>
+                  <div class="entry row">
+                    <span><strong>歌手 2026</strong> <span class="state tag-cyan">综艺</span><br><span class="muted">Singer 2026 · 2026 · S01</span></span>
+                    <span class="actions"><span class="state tag-green">正常</span><span class="action">详情</span><span class="action">永久保留</span><span class="action">屏蔽</span><span class="action">删除</span></span>
+                  </div>
+                  <div class="entry row">
+                    <span><strong>古乐风华录</strong> <span class="state tag-blue">剧集</span><br><span class="muted">The Melody of Love · 2026 · S01</span></span>
+                    <span class="actions"><span class="state tag-green">正常</span><span class="action">详情</span><span class="action">永久保留</span><span class="action">屏蔽</span><span class="action">删除</span></span>
+                  </div>
+                  <div class="entry row">
+                    <span><strong>沙海密藏</strong> <span class="state tag-purple">电影</span><br><span class="muted">2026</span></span>
+                    <span class="actions"><span class="state tag-green">正常</span><span class="action">详情</span><span class="action">永久保留</span><span class="action">屏蔽</span><span class="action">删除</span></span>
+                  </div>
+                </div>
+                <div class="mock-panel">
+                  <div class="row"><span><strong>你好，星期六</strong><br><span class="muted">Hello Saturday</span></span><span class="action">编辑</span></div>
+                  <div class="field"><span>类型 · 状态 · 年份 · 季号</span><br><span class="state tag-cyan">综艺</span> · <span class="state tag-amber">待追更</span> · 2026 · S01</div>
+                  <div class="field"><span>RSS 简介（默认折叠 · 含 2 张图）</span><br><span class="muted">主持：何炅 · 嘉宾：……（展开查看节目介绍与常驻阵容）</span></div>
+                  <div class="entry row"><strong>已收录候选（共 6 条）</strong><span class="action primary">追更（全部 6 条）</span></div>
+                  <div class="entry">
+                    <div class="row"><span><strong>S01E06</strong> <span class="state">分集</span></span><span class="muted">2026-12-28 21:10</span></div>
+                    <p class="muted">Hello.Saturday.S01E06.2026.2160p.H265-HDSWEB · 订阅 A</p>
+                  </div>
+                  <div class="entry">
+                    <div class="row"><span><strong>S01E05</strong> <span class="state">分集</span></span><span class="muted">2026-12-21 21:08</span></div>
+                    <p class="muted">Hello.Saturday.S01E05.2026.2160p.H265-HDSWEB · 订阅 A</p>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-          <figcaption>「下载记录」按媒体和季展示，点击行内按钮从右侧打开抽屉并查询该季记录。</figcaption>
+          <figcaption>v1.7「下载记录」桌面示意：顶部筛选栏支持 <code>全部 | 剧集 | 综艺 | 电影</code>，待追更综艺行展示青色「综艺」标签、「待追更」状态及「详情 / 追更 / 屏蔽 / 删除」操作；右侧详情抽屉同时呈现媒体信息、折叠态 RSS 简介及「已收录候选」与一键追更入口。</figcaption>
+        </figure>
+
+        <figure class="mock">
+          <div class="mock-top"><strong>Z Media Workflow · 配置页签（v1.7 增量）</strong></div>
+          <div class="mock-body">
+            <ul class="tabs" aria-label="桌面配置页签示意"><li>下载中 (2)</li><li>下载记录</li><li>媒体参数</li><li>通知</li><li class="active">配置</li></ul>
+            <div class="mock-panel">
+              <div class="field"><span>最低发行年份</span><br><code>1995</code> &nbsp; ☐ 同时作用于电影</div>
+              <div class="field">
+                <span>新综艺处理策略 <span class="ver-badge">v1.7</span></span><br>
+                <span class="actions" style="margin-top:4px"><span class="action primary">收录待追更（默认）</span><span class="action">自动下载</span><span class="action">直接忽略</span></span>
+                <p class="muted" style="margin:.35rem 0 0">仅对未追更的新综艺生效；已追更综艺继续自动下载新期与全季替换。待追更综艺不做自动清理，需手动删除。</p>
+              </div>
+              <div class="actions"><span class="action primary">保存配置</span><span class="action">判定预览</span><span class="action">关闭自动下载</span></div>
+            </div>
+          </div>
+          <figcaption>v1.7「配置」页签新增「新综艺处理策略」，与「保存配置」和「判定预览」草稿联动。</figcaption>
         </figure>
 
         <h3>手机端</h3>
@@ -777,12 +967,16 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
             <div class="mock-body">
               <ul class="tabs" aria-label="手机下载记录页签"><li>下载中</li><li class="active">下载记录</li><li>媒体参数</li><li>通知</li><li>配置</li></ul>
               <div class="mock-panel">
-                <div class="row"><strong>周末剧场</strong><span class="action">下载记录</span></div>
-                <p class="muted">Weekend Theater · 2026 · S02</p>
-                <div class="entry"><strong>右侧抽屉示例</strong><p>全集 · S02E01–12 · 下载中</p></div>
+                <div class="actions"><span class="action">全部</span><span class="action">剧集</span><span class="action primary">综艺</span><span class="action">电影</span></div>
+                <div class="entry">
+                  <div class="row"><strong>你好，星期六</strong><span class="state tag-amber">待追更 · 6条</span></div>
+                  <p class="muted">Hello Saturday · 2026 · S01</p>
+                  <div class="actions" style="margin-top:4px"><span class="action">详情</span><span class="action primary">追更</span><span class="action">屏蔽</span><span class="action">删除</span></div>
+                </div>
+                <div class="entry"><strong>右侧抽屉示例</strong><p>已收录候选（6 条）· 支持查看简介与一键追更</p></div>
               </div>
             </div>
-            <figcaption>先选择媒体剧季，再查看该季的进度和文件。</figcaption>
+            <figcaption>手机端支持按「综艺」筛选，卡片行内直接追更或进入详情抽屉查看已收录期数。</figcaption>
           </figure>
           <figure class="mock">
             <div class="mock-top"><strong>RSS 下载</strong></div>
@@ -877,6 +1071,9 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
               <tr><th scope="row">最低发行年份过滤（v1.2）</th><td>历史未配置该项时默认回退 <code>1995</code> 且不作用于电影；显式清空保存为 <code>null</code> 后回读仍保持不限制。设定 <code>1995</code> 且未勾选作用于电影时，1986 年老剧集在扫描与预览中均被过滤（理由标明具体年份与阈值），1995 年剧集和 1987 年电影正常放行；开启作用于电影后，1987 年单部电影及 <code>1990–2005</code> 跨年合集（起始年 1990）均被过滤，<code>1995–2005</code> 合集放行；输入越界年份（如 <code>1899</code> 或 <code>2101</code>）返回参数校验错误。</td></tr>
               <tr><th scope="row">下载记录媒体删除（v1.3）</th><td>在「下载记录」主列表对任意状态媒体点击「删除」并确认后，核对归属删除关联 qBittorrent 种子与本地文件、清除 <code>rss_downloads</code> 与 Redis 缓存、联动删除 Jellyfin 对应媒体并彻底移除 <code>rss_media</code>（同时关闭已打开的同媒体抽屉），不保留屏蔽规则；对已屏蔽/已清理且无残留的媒体可直接删表且无误报；存在 <code>submitting</code> 提交中任务时返回 <code>409</code> 拦截不删数据；qBittorrent 不可达或任务删除失败时保留记录并写入 <code>cleanupNote</code> 返回 <code>deleted: false</code> 可重试；qBittorrent 清理成功后若 Jellyfin 异常则降级刷新并完成删表，前端以警告条展示提示。</td></tr>
               <tr><th scope="row">媒体详情抽屉（v1.4 / v1.6）</th><td>「下载记录」全部状态行（含已屏蔽无残留行）及「下载中」行操作统一提供「详情」入口；点击后一次请求 <code>GET /api/rss/download/media/:mediaId/records</code> 即同时渲染上半区媒体基础信息（类型、年份、季号、状态、时间、独占整行的 <code>rootDir</code> 与非空 <code>mixedDir</code>、<code>cleanupNote</code> 告警、折叠态纯文本 RSS 简介及图片计数，不含未转义 HTML）与下半区下载记录列表（含总数统计、刷新、重核及内联文件清单）。v1.6 在「媒体信息」标题右侧提供「编辑」按钮，弹窗修改四要素并校验唯一性与类型约束（剧集不允许年份区间、电影不显示季号），保存后同步更新抽屉标题、详情表与主列表行且不改变已有目录和种子。</td></tr>
+              <tr><th scope="row">综艺识别与候选收录（v1.7）</th><td>默认配置下（<code>varietyMode = 'candidate'</code>），新扫描到的综艺（命中技术参数与最低发行年份）创建 <code>rss_media(type = 'variety', status = 'candidate', isEnded = false)</code>（同步保存清洗后的 RSS 简介），并将期数/全季包以 <code>status = 'candidate'</code> 写入 <code>rss_downloads</code>，不投递 Redis 也不提交 qBittorrent；重复扫描同一条种子不产生重复候选；判定预览只读返回 <code>candidate</code>（待追更）且不写库；切换 <code>varietyMode = 'ignore'</code> 时新综艺被过滤不收录；切换为 <code>auto</code> 时新综艺直接按 <code>pending</code> 入队下载。</td></tr>
+              <tr><th scope="row">综艺一键追更与全季替换闭环（v1.7）</th><td>在「下载记录」筛选「综艺」，待追更行展示青色 <code>综艺</code> 标签、<code>待追更</code> 状态（含候选数）及「详情 / 追更 / 屏蔽 / 删除」（无「永久保留」）；点击「追更」并确认（无「仅追后续」开关）后，媒体转为 <code>active</code>，已收录的 <code>candidate</code> 下载记录晋升为 <code>pending</code> 并投递队列（若含 <code>season</code> 候选则仅保留全季、置 <code>isEnded = true</code> / <code>endedAt = now</code> 并删掉同季旧 <code>episode</code> 候选），后续扫描的新期与全季包自动下载；全季下载完成后正常触发 v1.1 整季替换旧分集与 Jellyfin <code>mixed_dir</code> 清理闭环。</td></tr>
+              <tr><th scope="row">综艺待追更屏蔽、删除与异常边界（v1.7）</th><td>对 <code>candidate</code> 媒体点击「屏蔽」后状态转为 <code>blocked</code> 并清理其 <code>candidate</code> 记录（跳过 Jellyfin 清理），后续同作品不再收录；点击「删除」后清理关联 <code>candidate</code> 记录并移除 <code>rss_media</code>（不留屏蔽规则）；待追更综艺不会因时间推移被自动清理；<code>candidate</code> 媒体尝试开启永久保留返回 <code>409</code>；目标分类失效时点击追更拦截提示且保持 <code>candidate</code>；全局 <code>GET /queue</code> 不返回 <code>candidate</code> 记录，单条 <code>recheck</code>/<code>retry</code>/<code>deleteSeasonRecord</code> 拦截 <code>candidate</code>；新 <code>type = 'variety'</code> 综艺追更后可正常走手动导入（分集/全集分类）与 Jellyfin 剧集库媒体识别反查；详情抽屉下半区正确展示「已收录候选」与快捷追更按钮，追更后自动刷新为下载记录视图。</td></tr>
               <tr><th scope="row">种子地址限制</th><td>检查本系统的出站请求。<code>torrentURL</code> 只作为 qBittorrent 添加参数。RSS 识别使用标题，手动媒体识别使用内容目录名或单文件名，文件清单通过 qBittorrent API 读取。</td></tr>
               <tr><th scope="row">停止添加与选中文件</th><td>A 已覆盖 <code>04,05,06</code>，B 覆盖 <code>05,06,07</code> 时，B 先以停止状态添加。回读文件优先级确认只有第 07 集正片启用后才启动。文件映射不明确或设置未成功时保持停止。预览不会新增任务。</td></tr>
               <tr><th scope="row">分集保存目录统一重命名</th><td>RSS 分集任务收到添加回调/确认哈希后，先读取 <code>rss_media.mixed_dir</code>，为空时基于关联 <code>rss_media</code> 生成 <code>{name_zh}.{name}.S{season}.{release_year}.Mixed</code>（省略空字段并清洗非法字符）并持久化固化；即使后续分集补齐英文名或年份，仍稳定复用已固化的 <code>mixed_dir</code>。在选集前调用 qBittorrent 重命名目录并重新查询种子信息与文件清单，待目录变更生效后再设置文件优先级并启动；同剧季不同压制组/清晰度分集均落入同一目录。重命名被 qBittorrent 明确拒绝（<code>400</code>/<code>409</code>）时降级保留原目录并继续选集启动。</td></tr>
@@ -983,6 +1180,45 @@ curl --max-time 10 -H "Authorization: Bearer CALLBACK_TOKEN" --json "{"event":"c
           </table>
         </div>
         <p class="note">先确认需求文档与拆分步骤，确认后按步骤 1 → 步骤 2 依次交付。</p>
+      </section>
+
+      <section id="variety-steps">
+        <h2>综艺待追更开发步骤 <span class="ver-badge">v1.7</span></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col" style="width:18%">步骤</th><th scope="col">交付内容</th><th scope="col" style="width:28%">验收条件与确认节点</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">步骤 1<br>类型模型、AI 识别与配置策略（零迁移）</th>
+                <td>
+                  1. 复用既有表结构，扩展 <code>RssMediaType</code>（新增 <code>variety</code>）、<code>RssMediaStatus</code>（新增 <code>candidate</code>）与 <code>RssDownloadStatus</code>（新增 <code>candidate</code>）。<br>
+                  2. 更新 AI 标题解析提示词与 <code>RssMediaDeepSeekService</code> 支持识别与校验 <code>variety</code>，更新 <code>identifyKnownTitle</code> 支持按 <code>variety</code> 匹配（<code>series</code> 与 <code>variety</code> 各自独立，不处理存量兼容）。<br>
+                  3. 在 <code>rss.download</code> 全局配置与读写接口中新增 <code>varietyMode</code>（默认 <code>candidate</code>），补充单元测试。
+                </td>
+                <td>通过后端单元测试与构建，交付改动与验证报告，用户确认后进入步骤 2。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 2<br>候选收录、一键追更接口与边界处理</th>
+                <td>
+                  1. 改造 <code>planRssDownloads</code> 与 <code>RssDownloadMatchService</code> 扫描/预览流程：按 <code>varietyMode</code> 将未追更/<code>candidate</code> 综艺以 <code>status = 'candidate'</code> 写入 <code>rss_media</code> 与 <code>rss_downloads</code>（不投递 Redis、不提交 qBittorrent），预览返回只读 <code>candidate</code> 状态；已追更综艺继续自动下载。<br>
+                  2. 新增 <code>POST /api/rss/download/media/:mediaId/follow</code>（锁保护、qBittorrent 分类校验、将 <code>candidate</code> 记录晋升为 <code>pending</code> 并处理全季优先与 <code>isEnded</code>/<code>endedAt</code>、投递 Redis）；扩展 <code>GET /media</code> 聚合 <code>candidateCount</code> 与 <code>GET /media/:mediaId/records</code> 补充 <code>rssLink</code>。<br>
+                  3. 补齐 <code>GET /queue</code>、<code>retry</code>/<code>recheck</code>/<code>deleteSeasonRecord</code>、<code>unblockMedia</code>、<code>updateMediaRetention</code>、<code>blockMedia</code>/<code>deleteMedia</code>、手动导入及 <code>MediaRecognitionService.findLinkedRssMedia</code> 的 <code>candidate</code>/<code>variety</code> 边界处理与完整后端单测。
+                </td>
+                <td>通过全量后端单元测试与构建，覆盖候选去重、一键追更（分集/全季优先）、并发拦截、分类失效拦截、屏蔽/删除、队列隔离与新综艺链路，用户确认后进入步骤 3。</td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 3<br>前端交互改造、文档回写与整体验收</th>
+                <td>
+                  1. 改造「下载记录」顶部类型筛选为 <code>全部 | 剧集 | 综艺 | 电影</code>，媒体列新增青色 <code>综艺</code> 标签，状态列展示 <code>待追更</code> 及候选计数，行操作为 <code>candidate</code> 展示「详情 / 追更（简洁 Popconfirm）/ 屏蔽 / 删除」。<br>
+                  2. 改造右侧「详情」抽屉支持展示「已收录候选（共 N 条）」与快捷「追更」按钮，追更后自动刷新为下载记录视图。<br>
+                  3. 在「配置」页签新增「新综艺处理策略」并与保存/判定预览联动；更新本文档状态为「已实现」。
+                </td>
+                <td>通过 <code>pnpm lint</code>、<code>pnpm build</code>、全量后端单测，并在外部浏览器按验收表逐项核验桌面与移动端交互后交付确认。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">请先审阅本需求文档（v1.7）与三步拆分方案；确认后按步骤 1 → 步骤 2 → 步骤 3 依次开发与验收。</p>
       </section>
     </main>
   </article>

@@ -5,8 +5,9 @@ export const downloadSpecs = [
 ] as const;
 type Spec = typeof downloadSpecs[number][0];
 
-export type MediaLifecycleStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked';
-export type RssMediaType = 'series' | 'movie';
+export type MediaLifecycleStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked' | 'candidate';
+export type RssMediaType = 'series' | 'variety' | 'movie';
+export type RssVarietyMode = 'candidate' | 'auto' | 'ignore';
 export type RssDownloadRecordType = 'episode' | 'season' | 'movie';
 
 export type DownloadConfigForm = {
@@ -20,6 +21,7 @@ export type DownloadConfigForm = {
   excludeExtraVideos?: boolean;
   minReleaseYear?: number | null;
   minReleaseYearApplyToMovies?: boolean;
+  varietyMode?: RssVarietyMode;
   retentionCleanupEnabled?: boolean;
   retentionDays?: number;
   retentionCheckTime?: string;
@@ -79,7 +81,7 @@ export class DownloadRequestError extends Error {
 }
 export type DownloadPreview = {
   feedUid: string; feedName: string; articleId: string; title: string; displayName: string | null;
-  status: 'matched' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
+  status: 'matched' | 'candidate' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
   reason: string; episodes: string; category?: string; fileStatus?: string;
   analysis?: { mediaType?: RssMediaType | null; releaseYear?: string | null; seasonNumber: string | null; episodes: string; resolution: string | null; videoCodec: string | null; audioCodec: string | null;
     releaseGroup: string | null; dynamicRanges: string[]; isSeasonPackCandidate: boolean } | null;
@@ -90,6 +92,13 @@ export type DownloadMedia = {
   releaseYear: string | null; seasonNumber: string; createdAt: string | null;
   isEnded: boolean; endedAt: string | null;
   status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
+  candidateCount?: number;
+};
+
+export type FollowMediaResult = {
+  media: DownloadMediaDetail;
+  queuedCount: number;
+  skippedCount: number;
 };
 
 export type DownloadMediaDetail = DownloadMedia & {
@@ -122,9 +131,10 @@ export type DeleteMediaResult = {
 
 export type DownloadRecord = {
   id: string; displayName: string | null; seasonNumber: string | null; episodes: string; title: string | null; rssName: string | null;
+  rssLink?: string | null;
   type: RssDownloadRecordType; phase: string | null;
   source: 'rss' | 'manual';
-  status: 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
+  status: 'candidate' | 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
   torrentHash: string | null;
   reason: string; message: string | null; downloadProgress: number | null;
   replacement: { kind: 'season' | 'episode'; status: 'waiting' | 'review' | 'verified' | 'retained' | 'deleting' | 'removed' | 'failed';

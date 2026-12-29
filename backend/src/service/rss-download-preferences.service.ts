@@ -31,6 +31,7 @@ export class RssDownloadPreferencesService {
         excludeExtraVideos: saved.excludeExtraVideos ?? defaultRssDownloadSettings.excludeExtraVideos,
         minReleaseYear: saved.minReleaseYear === undefined ? defaultRssDownloadSettings.minReleaseYear : saved.minReleaseYear,
         minReleaseYearApplyToMovies: saved.minReleaseYearApplyToMovies ?? defaultRssDownloadSettings.minReleaseYearApplyToMovies,
+        varietyMode: saved.varietyMode ?? defaultRssDownloadSettings.varietyMode,
         retentionCleanupEnabled: saved.retentionCleanupEnabled ?? defaultRssDownloadSettings.retentionCleanupEnabled,
         retentionDays: saved.retentionDays ?? defaultRssDownloadSettings.retentionDays,
         retentionCheckTime: saved.retentionCheckTime ?? defaultRssDownloadSettings.retentionCheckTime,

@@ -1,6 +1,9 @@
 import type { RssArticle } from './rss.model';
 import type { RssTitleAnalysis, TechnicalCategory } from './rss-media.model';
 
+/** 新发现综艺的处理策略：收录待追更、自动下载或直接忽略。 */
+export type RssVarietyMode = 'candidate' | 'auto' | 'ignore';
+
 /** 保存全局开关、分类和调度间隔。筛选值与屏蔽词保存在技术字典。 */
 export interface RssDownloadSettings {
   enabled: boolean;
@@ -10,6 +13,7 @@ export interface RssDownloadSettings {
   excludeExtraVideos?: boolean;
   minReleaseYear?: number | null;
   minReleaseYearApplyToMovies?: boolean;
+  varietyMode?: RssVarietyMode;
   retentionCleanupEnabled?: boolean;
   retentionDays?: number;
   retentionCheckTime?: string;
@@ -36,7 +40,7 @@ export interface RssDownloadCandidate {
 
 /** 预览和后台扫描共用的判定结果。 */
 export interface RssDownloadDecision extends RssDownloadCandidate {
-  status: 'matched' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
+  status: 'matched' | 'candidate' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
   reason: string;
   category?: string;
   priority?: number[];

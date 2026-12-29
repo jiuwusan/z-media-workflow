@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
-import type { RssDownloadCandidate, RssDownloadDecision, RssDownloadPreferences, RssDownloadSettings } from '../model/rss-download-preferences.model';
+import type { RssDownloadCandidate, RssDownloadDecision, RssDownloadPreferences, RssDownloadSettings, RssVarietyMode } from '../model/rss-download-preferences.model';
 import type { RssMediaRecord } from '../model/rss-media-record.entity';
 import type { RssMedia, RssMediaType } from '../model/rss-media.entity';
 import type { RssItem } from '../model/rss.model';
@@ -16,6 +16,8 @@ export const defaultRetentionCheckTime = '03:00';
 export const defaultMinReleaseYear = 1995;
 export const minAllowedReleaseYear = 1900;
 export const maxAllowedReleaseYear = 2100;
+export const defaultVarietyMode: RssVarietyMode = 'candidate';
+const varietyModes = new Set<RssVarietyMode>(['candidate', 'auto', 'ignore']);
 const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
 const dailyClockPattern = /^([01][0-9]|2[0-3]):([0-5][0-9])$/u;
 
@@ -23,6 +25,7 @@ export const defaultRssDownloadSettings: RssDownloadSettings = {
   enabled: false, scanIntervalMinutes: defaultScanIntervalMinutes, queueAddIntervalSeconds: 10, syncFallbackEnabled: false,
   excludeExtraVideos: true,
   minReleaseYear: defaultMinReleaseYear, minReleaseYearApplyToMovies: false,
+  varietyMode: defaultVarietyMode,
   retentionCleanupEnabled: false, retentionDays: defaultRetentionDays, retentionCheckTime: defaultRetentionCheckTime,
   episodeCategory: null, seasonCategory: null, movieCategory: null,
 };
@@ -115,6 +118,7 @@ export function parseRssDownloadPreferences(value: unknown): RssDownloadPreferen
     : value.minReleaseYear === null
       ? null
       : interval(value.minReleaseYear, minAllowedReleaseYear, maxAllowedReleaseYear, '最低发行年份');
+  const varietyMode = parseVarietyMode(value.varietyMode);
   if (value.retentionCleanupEnabled !== undefined && typeof value.retentionCleanupEnabled !== 'boolean') {
     throw new BadRequestException('完结自动清理开关格式无效');
   }
@@ -126,6 +130,7 @@ export function parseRssDownloadPreferences(value: unknown): RssDownloadPreferen
     excludeExtraVideos: value.excludeExtraVideos !== false,
     minReleaseYear,
     minReleaseYearApplyToMovies: value.minReleaseYearApplyToMovies === true,
+    varietyMode,
     retentionCleanupEnabled: value.retentionCleanupEnabled === true,
     retentionDays: value.retentionDays === undefined
       ? defaultRetentionDays
@@ -149,9 +154,20 @@ export function hasRssTorrent(article: Pick<RssDownloadCandidate['article'], 'to
     && !/[\u0000-\u0020\u007f]/u.test(article.torrentURL) && URL.canParse(article.torrentURL);
 }
 
+/** 校验新综艺处理策略，缺省回退默认的收录待追更模式。 */
+export function parseVarietyMode(value: unknown): RssVarietyMode {
+  if (value === undefined || value === null) return defaultVarietyMode;
+  if (typeof value !== 'string' || !varietyModes.has(value as RssVarietyMode)) {
+    throw new BadRequestException('新综艺处理策略无效');
+  }
+  return value as RssVarietyMode;
+}
+
 /** 规范媒体类型，缺省兼容既有剧集记录与旧版测试数据。 */
 export function rssMediaType(value?: RssMediaType | null): RssMediaType {
-  return value === 'movie' ? 'movie' : 'series';
+  if (value === 'movie') return 'movie';
+  if (value === 'variety') return 'variety';
+  return 'series';
 }
 
 /** 将原标题与当前偏好对比，返回技术命中理由、优先级和目标分类。 */
@@ -176,7 +192,7 @@ export function filterRssCandidate(
     return { ...candidate, status: 'needs_review', reason: analysis.parseError ?? '标题缺少明确的发行年份' };
   }
   if (!isMovie && isMovieCollectionYear(normalizedYear)) {
-    return { ...candidate, status: 'needs_review', reason: '剧集不支持年份区间' };
+    return { ...candidate, status: 'needs_review', reason: `${analysis.mediaType === 'variety' ? '综艺' : '剧集'}不支持年份区间` };
   }
   if (typeof settings.minReleaseYear === 'number' && (!isMovie || settings.minReleaseYearApplyToMovies === true)) {
     const startYear = Number(normalizedYear.split(',')[0]);
@@ -266,10 +282,11 @@ export function resolveRssMedia(media: RssMedia[], analysis: RssTitleAnalysis): 
   return candidates.length > 1 ? 'ambiguous' : candidates[0];
 }
 
-/** 检查同剧集作品是否已有与当前季号存在交集的已完结媒体记录。 */
+/** 检查同类型（剧集或综艺）作品是否已有与当前季号存在交集的已完结媒体记录。 */
 function hasEndedSeasonOverlap(media: RssMedia[], analysis: RssTitleAnalysis): boolean {
-  if (rssMediaType(analysis.mediaType) === 'movie' || analysis.seasonNumber === null) return false;
-  return media.some(row => rssMediaType(row.type) === 'series' && row.isEnded && sameWork(row, analysis)
+  const analysisType = rssMediaType(analysis.mediaType);
+  if (analysisType === 'movie' || analysis.seasonNumber === null) return false;
+  return media.some(row => rssMediaType(row.type) === analysisType && row.isEnded && sameWork(row, analysis)
     && (analysis.releaseYear === null || row.releaseYear === null || row.releaseYear === analysis.releaseYear)
     && seasonsOverlap(row.seasonNumber, analysis.seasonNumber!));
 }
@@ -282,9 +299,10 @@ function compareCandidates(left: RssDownloadDecision, right: RssDownloadDecision
     || left.feed.uid.localeCompare(right.feed.uid) || left.article.id.localeCompare(right.article.id);
 }
 
-/** 按优先级分配未占用集号及唯一电影版本，由调用方决定是否实际入库。 */
+/** 按优先级分配未占用集号、待追更综艺候选及唯一电影版本，由调用方决定是否实际入库。 */
 export function planRssDownloads(
   decisions: RssDownloadDecision[], media: RssMedia[], existing: ExistingDownload[], knownUrls: string[] = [],
+  varietyMode: RssVarietyMode = defaultVarietyMode,
 ) {
   const pending: PendingDownload[] = [];
   const pendingMedia: RssMedia[] = [];
@@ -293,11 +311,16 @@ export function planRssDownloads(
   const identities = media.map(row => ({ ...row, type: rssMediaType(row.type) }));
   const urls = new Set([...knownUrls, ...existing.map(row => row.torrentURL)]);
   const episodesByMedia = new Map<string, Set<string>>();
+  const candidateSeasonMediaIds = new Set<string>();
   const moviesDownloaded = new Set<string>();
   for (const row of existing) {
     if (!row.mediaId || row.status === 'skipped') continue;
     if (row.type === 'movie') {
       moviesDownloaded.add(row.mediaId);
+      continue;
+    }
+    if (row.type === 'season' && row.status === 'candidate') {
+      candidateSeasonMediaIds.add(row.mediaId);
       continue;
     }
     if (row.type !== 'episode') continue;
@@ -374,9 +397,10 @@ export function planRssDownloads(
     if (analysis.seasonNumber === null) continue;
     const normalizedSeason = normalizeSeasons(analysis.seasonNumber);
     if (!normalizedSeason) continue;
+    const mediaType = rssMediaType(analysis.mediaType);
     const normalizedAnalysis: RssTitleAnalysis = {
       ...analysis,
-      mediaType: 'series',
+      mediaType,
       releaseYear: normalizedYear,
       seasonNumber: normalizedSeason,
       isSeasonPackCandidate: analysis.isSeasonPackCandidate || normalizedSeason.includes(','),
@@ -395,21 +419,36 @@ export function planRssDownloads(
       outcomes.set(decision, { ...decision, status: 'deferred', reason: '同一季已有全集下载记录' });
       continue;
     }
+    const isUnfollowedVariety = mediaType === 'variety' && (!identity || identity.status === 'candidate');
+    if (isUnfollowedVariety && varietyMode === 'ignore') {
+      outcomes.set(decision, { ...decision, status: 'filtered', reason: '已配置忽略未追更综艺' });
+      continue;
+    }
+    // 新综艺在 candidate 模式下、或已处于 candidate 状态的综艺（无论当前全局策略），均收录为待追更候选而非直接下发。
+    const collectAsCandidate = isUnfollowedVariety && (identity?.status === 'candidate' || varietyMode === 'candidate');
+    if (collectAsCandidate && identity && candidateSeasonMediaIds.has(identity.id)) {
+      outcomes.set(decision, { ...decision, status: 'deferred', reason: '已收录该季全集候选' });
+      continue;
+    }
     const covered = (identity && episodesByMedia.get(identity.id)) ?? new Set<string>();
     const episodes = normalizedAnalysis.isSeasonPackCandidate
       ? normalizedAnalysis.episodes
       : normalizedAnalysis.episodes.split(',').filter(episode => episode && !covered.has(episode)).join(',');
     if (!normalizedAnalysis.isSeasonPackCandidate && !episodes) {
-      outcomes.set(decision, { ...decision, status: 'duplicate', reason: '本次集号均已有下载记录' });
+      outcomes.set(decision, {
+        ...decision,
+        status: 'duplicate',
+        reason: collectAsCandidate ? '本次集号均已收录' : '本次集号均已有下载记录',
+      });
       continue;
     }
     if (!identity) {
-      identity = { id: randomUUID(), type: 'series', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
+      identity = { id: randomUUID(), type: mediaType, name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
         seasonNumber: normalizedSeason, isEnded: false, createdAt: null, endedAt: null,
-        status: 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null, rootDir: null, description };
+        status: collectAsCandidate ? 'candidate' : 'active', statusUpdatedAt: null, cleanupNote: null, mixedDir: null, rootDir: null, description };
       identities.push(identity);
       pendingMedia.push(identity);
-    } else if (normalizedAnalysis.isSeasonPackCandidate || (!identity.name && normalizedAnalysis.name)
+    } else if ((!collectAsCandidate && normalizedAnalysis.isSeasonPackCandidate) || (!identity.name && normalizedAnalysis.name)
         || (!identity.nameZh && normalizedAnalysis.nameZh) || (identity.releaseYear === null && normalizedAnalysis.releaseYear !== null)
         || (!identity.description && description)) {
       identity.name ??= normalizedAnalysis.name;
@@ -418,20 +457,24 @@ export function planRssDownloads(
       identity.description ??= description;
       updatedMedia.set(identity.id, identity);
     }
-    if (normalizedAnalysis.isSeasonPackCandidate) identity.isEnded = true;
-    else {
+    if (normalizedAnalysis.isSeasonPackCandidate) {
+      if (collectAsCandidate) candidateSeasonMediaIds.add(identity.id);
+      else identity.isEnded = true;
+    } else {
       episodes.split(',').forEach(episode => covered.add(episode));
       episodesByMedia.set(identity.id, covered);
     }
-    const reason = decision.reason + '，未命中屏蔽词，' + (normalizedAnalysis.isSeasonPackCandidate ? '整季候选，待核对文件' : '待下载集号 ' + episodes);
+    const reason = collectAsCandidate
+      ? decision.reason + '，新综艺收录待追更（' + (normalizedAnalysis.isSeasonPackCandidate ? '整季候选' : '期号 ' + episodes) + '）'
+      : decision.reason + '，未命中屏蔽词，' + (normalizedAnalysis.isSeasonPackCandidate ? '整季候选，待核对文件' : '待下载集号 ' + episodes);
     const row: PendingDownload = {
       mediaId: identity.id, type: normalizedAnalysis.isSeasonPackCandidate ? 'season' : 'episode',
       episodes, title: article.title, rssName: feed.name, rssLink: article.link ?? null, torrentURL: article.torrentURL, torrentHash: null,
-      reason, source: 'rss', status: 'pending', message: null, torrentFiles: null,
+      reason, source: 'rss', status: collectAsCandidate ? 'candidate' : 'pending', message: null, torrentFiles: null,
     };
     urls.add(article.torrentURL);
     pending.push(row);
-    outcomes.set(decision, { ...decision, reason, episodes });
+    outcomes.set(decision, { ...decision, status: collectAsCandidate ? 'candidate' : decision.status, reason, episodes });
   }
   const created = new Set(pendingMedia.map(row => row.id));
   return { decisions: decisions.map(decision => outcomes.get(decision) ?? decision), pending, pendingMedia,

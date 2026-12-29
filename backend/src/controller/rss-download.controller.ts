@@ -108,6 +108,14 @@ export class RssDownloadController {
     return this.queue.updateMediaRetention(mediaId, body);
   }
 
+  /** 将待追更综艺转为追更中，批量将已收录候选晋升入队并持续自动追更。 */
+  @Post('media/:mediaId/follow')
+  @Header('Cache-Control', 'no-store')
+  followMedia(@Param('mediaId', ParseUUIDPipe) mediaId: string, @Headers('content-type') contentType: string | undefined) {
+    requireJson(contentType);
+    return this.queue.followMedia(mediaId);
+  }
+
   /** 屏蔽指定剧季并清理其分集/全集任务与记录，已屏蔽存在残留时可重复调用重试。 */
   @Post('media/:mediaId/block')
   @Header('Cache-Control', 'no-store')

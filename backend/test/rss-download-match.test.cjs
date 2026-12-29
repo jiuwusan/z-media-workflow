@@ -725,3 +725,128 @@ test('minReleaseYear preference defaults, explicit null preservation, validation
   assert.equal(filterRssCandidate(oldSeries, options, unlimitedSettings, allCategories).status, 'matched');
   assert.equal(filterRssCandidate(oldMovie, options, unlimitedSettings, allCategories).status, 'matched');
 });
+
+test('varietyMode preferences default to candidate, validate enum values, and isolate variety from series in matching/planning', async () => {
+  assert.equal(parseRssDownloadPreferences(preferences).settings.varietyMode, 'candidate');
+  assert.equal(parseRssDownloadPreferences({ ...preferences, varietyMode: 'auto' }).settings.varietyMode, 'auto');
+  assert.equal(parseRssDownloadPreferences({ ...preferences, varietyMode: 'ignore' }).settings.varietyMode, 'ignore');
+  assert.throws(() => parseRssDownloadPreferences({ ...preferences, varietyMode: 'invalid' }), /新综艺处理策略无效/);
+
+  let saved = { enabled: false, episodeCategory: 'episodes', seasonCategory: 'seasons' };
+  const manager = {
+    getRepository: entity => entity.name === 'SystemConfig'
+      ? { findOne: async () => ({ value: saved }) }
+      : { find: async () => [], save: async () => {} },
+  };
+  const service = new RssDownloadPreferencesService(
+    { update: async (_key, mutate) => { saved = await mutate(saved, manager); } },
+    { transaction: async work => work(manager) },
+    { readDownloadSnapshot: async () => assert.fail('saving should not query qBittorrent') },
+  );
+  assert.equal((await service.read()).varietyMode, 'candidate');
+  assert.equal((await service.save({ ...preferences, selected: {}, blockedWords: '', varietyMode: 'ignore' })).varietyMode, 'ignore');
+  assert.equal((await service.read()).varietyMode, 'ignore');
+
+  // 综艺遵循最低发行年份，且在屏蔽、完结与规划中与剧集严格按 type 隔离。
+  const settings = parseRssDownloadPreferences({ ...preferences, minReleaseYear: 1995 }).settings;
+  const oldVariety = entry('OLD-V', 'a', {
+    mediaType: 'variety', name: 'Old Show', nameZh: '老综艺', releaseYear: '1990', seasonNumber: '01', episodes: '01',
+  });
+  const oldVarietyRes = filterRssCandidate(oldVariety, options, settings, categories);
+  assert.equal(oldVarietyRes.status, 'filtered');
+  assert.equal(oldVarietyRes.reason, '发行年份 1990 早于最低发行年份 1995');
+
+  const varietyCandidate = entry('V1', 'a', {
+    mediaType: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01', episodes: '01',
+  });
+  const varietyDecision = filterRssCandidate(varietyCandidate, options, settings, categories);
+  assert.equal(varietyDecision.status, 'matched');
+
+  const blockedSeries = {
+    id: 'series-blocked', type: 'series', status: 'blocked',
+    name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01', isEnded: false,
+  };
+  assert.equal(matchesBlockedRssMedia(blockedSeries, varietyCandidate.analysis), false);
+  assert.equal(matchesBlockedRssMedia({ ...blockedSeries, type: 'variety' }, varietyCandidate.analysis), true);
+
+  const endedSeries = {
+    id: 'series-ended', type: 'series', status: 'active',
+    name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01', isEnded: true,
+  };
+  // 默认 candidate 模式下，新综艺收录为 candidate 媒体与 candidate 记录，且与同片名已完结剧集隔离。
+  const plannedCandidate = planRssDownloads([varietyDecision], [endedSeries], []);
+  assert.equal(plannedCandidate.pending.length, 1);
+  assert.equal(plannedCandidate.pending[0].status, 'candidate');
+  assert.equal(plannedCandidate.pendingMedia.length, 1);
+  assert.equal(plannedCandidate.pendingMedia[0].type, 'variety');
+  assert.equal(plannedCandidate.pendingMedia[0].status, 'candidate');
+  assert.equal(plannedCandidate.pendingMedia[0].isEnded, false);
+  assert.equal(plannedCandidate.decisions[0].status, 'candidate');
+
+  // auto 模式下，新综艺直接创建 active 媒体并按 pending 入队。
+  const plannedAuto = planRssDownloads([varietyDecision], [endedSeries], [], [], 'auto');
+  assert.equal(plannedAuto.pending[0].status, 'pending');
+  assert.equal(plannedAuto.pendingMedia[0].type, 'variety');
+  assert.equal(plannedAuto.pendingMedia[0].status, 'active');
+  assert.equal(plannedAuto.decisions[0].status, 'matched');
+
+  // ignore 模式下，未追更综艺被直接过滤；但已追更（active）综艺继续自动下载。
+  const plannedIgnore = planRssDownloads([varietyDecision], [], [], [], 'ignore');
+  assert.equal(plannedIgnore.pending.length, 0);
+  assert.equal(plannedIgnore.decisions[0].status, 'filtered');
+  assert.match(plannedIgnore.decisions[0].reason, /忽略未追更综艺/);
+
+  const activeVariety = {
+    id: 'variety-active', type: 'variety', status: 'active',
+    name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01', isEnded: false,
+  };
+  const plannedFollowed = planRssDownloads([varietyDecision], [activeVariety], [], [], 'ignore');
+  assert.equal(plannedFollowed.pending.length, 1);
+  assert.equal(plannedFollowed.pending[0].status, 'pending');
+  assert.equal(plannedFollowed.decisions[0].status, 'matched');
+
+  // 已收录整季候选的待追更综艺，不再重复收录后续单期；且整季候选不提前置 isEnded=true。
+  const seasonVarietyDecision = filterRssCandidate(entry('V-SEASON', 'a', {
+    mediaType: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01', episodes: '', isSeasonPackCandidate: true,
+  }), options, settings, categories);
+  const candidateSeasonPlan = planRssDownloads([varietyDecision, seasonVarietyDecision], [], [], [], 'candidate');
+  assert.equal(candidateSeasonPlan.pending.length, 1);
+  assert.equal(candidateSeasonPlan.pending[0].type, 'season');
+  assert.equal(candidateSeasonPlan.pending[0].status, 'candidate');
+  assert.equal(candidateSeasonPlan.pendingMedia[0].isEnded, false);
+  assert.equal(candidateSeasonPlan.decisions[0].status, 'deferred');
+  assert.equal(candidateSeasonPlan.decisions[1].status, 'candidate');
+});
+
+test('RssDownloadMatchService stores variety candidates without delivering to Redis and previews them read-only', async () => {
+  const delivered = [];
+  const h = matchHarness({ deliver: async urls => { delivered.push(...urls); return new Set(); } });
+  h.settings.varietyMode = 'candidate';
+  const varietyArt = { id: 'V1', title: 'VARIETY_EP1', torrentURL: 'https://example.invalid/V1', description: '<p>嘉宾：张三</p>' };
+  h.items.splice(0, h.items.length, { uid: 'a', name: 'Feed a', articles: [varietyArt] });
+  const originalInspect = h.service.recognition.inspect;
+  h.service.recognition.inspect = async title => title === 'VARIETY_EP1'
+    ? { ...analysis, mediaType: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', seasonNumber: '01', releaseYear: '2026', episodes: '01' }
+    : originalInspect(title);
+
+  // 1. 只读预览返回 candidate 状态且不落库。
+  const previewRes = await h.service.preview();
+  assert.equal(previewRes.items.length, 1);
+  assert.equal(previewRes.items[0].status, 'candidate');
+  assert.equal(previewRes.items[0].fileStatus, undefined);
+  assert.equal(h.mediaRows.length, 0);
+  assert.equal(h.rows.length, 0);
+
+  // 2. 后台扫描写入 rss_media(status='candidate') 与 rss_downloads(status='candidate')，queued=0 且不投递 Redis。
+  const scanRes = await h.service.scan(() => false);
+  assert.equal(scanRes.queued, 0);
+  assert.equal(scanRes.processed, 1);
+  assert.equal(delivered.length, 0);
+  assert.equal(h.mediaRows.length, 1);
+  assert.equal(h.mediaRows[0].type, 'variety');
+  assert.equal(h.mediaRows[0].status, 'candidate');
+  assert.equal(h.mediaRows[0].isEnded, false);
+  assert.equal(h.rows.length, 1);
+  assert.equal(h.rows[0].status, 'candidate');
+  assert.equal(h.rows[0].episodes, '01');
+});

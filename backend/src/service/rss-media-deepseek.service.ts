@@ -27,10 +27,10 @@ function parseAiSeasons(value: unknown): string | null | undefined {
   return normalizeSeasons(value) ?? undefined;
 }
 
-/** 校验媒体类型字段；缺省兼容旧结构，仅允许 series、movie 或 null。 */
+/** 校验媒体类型字段；缺省兼容旧结构，允许 series、variety、movie 或 null。 */
 function parseAiMediaType(value: unknown): RssMediaType | null | undefined {
   if (value === undefined) return 'series';
-  if (value === null || value === 'series' || value === 'movie') return value;
+  if (value === null || value === 'series' || value === 'variety' || value === 'movie') return value;
   return undefined;
 }
 
@@ -60,8 +60,10 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
   if (finalStatus === 'parsed') {
     // 响应字段类型合法但未满足自动入库的业务完整性条件时，降级为 needs_review 而非抛上游服务故障，避免阻塞整源扫描。
     let downgradeReason: string | null = null;
-    if (mediaType === 'series' && movieCollection) {
-      downgradeReason = '剧集不支持跨年年份区间';
+    const isEpisodic = mediaType === 'series' || mediaType === 'variety';
+    const episodicLabel = mediaType === 'variety' ? '综艺' : '剧集';
+    if (isEpisodic && movieCollection) {
+      downgradeReason = `${episodicLabel}不支持跨年年份区间`;
     } else if (!hasName) {
       downgradeReason = '作品名称不明确';
     } else if (!normalizedReleaseYear) {
@@ -70,13 +72,13 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
       if (normalizedSeasons !== null || normalized !== '' || isSeasonPackCandidate) {
         downgradeReason = '电影信息包含季号或集号冲突';
       }
-    } else if (mediaType === 'series') {
+    } else if (isEpisodic) {
       if (normalizedSeasons === null) {
-        downgradeReason = '剧集缺少明确的季号';
+        downgradeReason = `${episodicLabel}缺少明确的季号`;
       } else if (multiSeason && !isSeasonPackCandidate) {
-        downgradeReason = '多季剧集未明确为全集';
+        downgradeReason = `多季${episodicLabel}未明确为全集`;
       } else if (!normalized && !isSeasonPackCandidate) {
-        downgradeReason = '剧集缺少分集号且未明确为全集';
+        downgradeReason = `${episodicLabel}缺少分集号且未明确为全集`;
       }
     } else {
       downgradeReason = '无法确定媒体类型';

@@ -1,9 +1,12 @@
+import type { RssMediaType } from '../model/rss-media.entity';
 import { technicalCategories } from '../model/rss-media.model';
 import type { KnownRssMedia, RssTitleAnalysis, TechnicalCategory, TechnicalOption } from '../model/rss-media.model';
 
-const seasonPack = /全\s*(?:集|季|[0-9一二三四五六七八九十百两]+\s*[集季])/u;
+const seasonPack = /全\s*(?:集|季|[0-9一二三四五六七八九十百两]+\s*[集季期])/u;
 const moviePrefixHint = /电影|movies?|film/iu;
-const nonMoviePrefixHint = /电视剧|剧集|综艺|短剧|韩剧|美剧|日剧|tv\s*series|tv\s*shows|drama|anime|动漫|动画|纪录片|documentar|music|音乐|体育|sport/iu;
+const varietyPrefixHint = /综艺|真人秀|脱口秀/iu;
+const seriesPrefixHint = /电视剧|剧集|短剧|韩剧|美剧|日剧|tv\s*series|drama|anime|动漫|动画|纪录片|documentar/iu;
+const nonMoviePrefixHint = /电视剧|剧集|综艺|真人秀|脱口秀|短剧|韩剧|美剧|日剧|tv\s*series|tv\s*shows|drama|anime|动漫|动画|纪录片|documentar|music|音乐|体育|sport/iu;
 const episodeMarkerHint = /(?<![a-z0-9])(?:S\d{1,3}|Season[\s._-]*\d{1,3}|EP?\d{1,4})(?![a-z0-9])|第\s*[\d零一二三四五六七八九十百两\s,，、\-–—~～至]+\s*[季集期]/iu;
 const signals: Partial<Record<TechnicalCategory, RegExp>> = {
   resolution: /\d{3,4}p|[248]k/gi,
@@ -119,13 +122,19 @@ export function normalizeEpisodes(input: string): string | null {
   return [...episodes].sort((a, b) => a - b).map(episode => String(episode).padStart(2, '0')).join(',');
 }
 
-/** 从明确的英文和中文分集标记取值，存在冲突时交给 AI。 */
-function explicitEpisodes(title: string, release: string): string | null {
+/** 从明确的英文和中文分集标记取值，存在冲突时交给 AI；综艺无集号时回退读取明确期号。 */
+function explicitEpisodes(title: string, release: string, mediaType: RssMediaType): string | null {
   const english = [...release.matchAll(/S\d{1,3}((?:E\d{1,4}(?:\s*[-–~]\s*E?\d{1,4})?)+)(?![a-z0-9])/gi)]
     .map(match => match[1].slice(1).replace(/(?<=\d)E(?=\d)/gi, ','));
   const chinese = [...title.matchAll(/第\s*([\d\s,，、\-–—~～至]+)\s*集/gu)].map(match => match[1]);
-  const results = [...english, ...chinese].map(normalizeEpisodes);
-  return results.length && results[0] && results.every(value => value === results[0]) ? results[0] : null;
+  const primary = [...english, ...chinese];
+  if (primary.length) {
+    const results = primary.map(normalizeEpisodes);
+    return results[0] && results.every(value => value === results[0]) ? results[0] : null;
+  }
+  if (mediaType !== 'variety') return null;
+  const issues = [...title.matchAll(/第\s*([\d\s,，、\-–—~～至]+)\s*期/gu)].map(match => match[1]).map(normalizeEpisodes);
+  return issues.length && issues[0] && issues.every(value => value === issues[0]) ? issues[0] : null;
 }
 
 /** 匹配完整技术标记，避免 HDR10+ 被当成 HDR10 或 DVDRip 被当成 DV。 */
@@ -165,7 +174,7 @@ function matchSpecs(title: string, release: string, options: TechnicalOption[]) 
 
 /** 提取可用于查询媒体候选的类型、年份和季号；跨平台兼容多种分类前缀与无前缀标题。 */
 export function readRssTitleIdentity(title: string): {
-  mediaType: 'series' | 'movie';
+  mediaType: RssMediaType;
   release: string;
   releaseYear: string;
   seasonNumber: string;
@@ -195,10 +204,13 @@ export function readRssTitleIdentity(title: string): {
   const releaseYear = String(years.values().next().value!);
 
   if (seasons.size === 1) {
-    // 电影前缀与季号冲突时不走本地快速识别，交由 AI 核对。
+    // 电影前缀与季号冲突，或前缀同时含综艺与剧集冲突时，交由 AI 核对。
     if (moviePrefixHint.test(leadingTag) && !nonMoviePrefixHint.test(leadingTag)) return null;
+    const isVariety = varietyPrefixHint.test(leadingTag);
+    const isSeries = seriesPrefixHint.test(leadingTag);
+    if (isVariety && isSeries) return null;
     const season = seasons.values().next().value!;
-    return { mediaType: 'series', release, releaseYear, seasonNumber: String(season).padStart(2, '0') };
+    return { mediaType: isVariety ? 'variety' : 'series', release, releaseYear, seasonNumber: String(season).padStart(2, '0') };
   }
   if (seasons.size > 1) return null;
 
@@ -207,7 +219,7 @@ export function readRssTitleIdentity(title: string): {
   return { mediaType: 'movie', release, releaseYear, seasonNumber: '' };
 }
 
-/** 仅在历史媒体身份、分集（剧集）和当前标题的字典参数均可确定时本地识别。 */
+/** 仅在历史媒体身份、分集（剧集/综艺）和当前标题的字典参数均可确定时本地识别。 */
 export function identifyKnownTitle(title: string, media: KnownRssMedia[], options: TechnicalOption[]): RssTitleAnalysis | null {
   const identity = readRssTitleIdentity(title);
   if (!identity) return null;
@@ -219,7 +231,7 @@ export function identifyKnownTitle(title: string, media: KnownRssMedia[], option
   for (const item of media) {
     const itemType = item.type ?? 'series';
     if (itemType !== mediaType || item.releaseYear !== releaseYear) continue;
-    if (mediaType === 'series' && item.seasonNumber !== seasonNumber) continue;
+    if (mediaType !== 'movie' && item.seasonNumber !== seasonNumber) continue;
     const nameZh = item.nameZh?.trim();
     const name = item.name?.trim();
     const englishKey = name?.toLowerCase();
@@ -260,10 +272,10 @@ export function identifyKnownTitle(title: string, media: KnownRssMedia[], option
       parseError: null,
     };
   }
-  const episodes = explicitEpisodes(title, release);
+  const episodes = explicitEpisodes(title, release, mediaType);
   if (!episodes) return null;
   return {
-    mediaType: 'series',
+    mediaType,
     name: item.name,
     nameZh: item.nameZh,
     releaseYear: item.releaseYear,

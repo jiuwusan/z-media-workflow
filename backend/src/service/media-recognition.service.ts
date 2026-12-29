@@ -1276,11 +1276,12 @@ export class MediaRecognitionService {
     if (!topSegment || typeof this.database?.getRepository !== 'function') return null;
     const repo = await this.database.getRepository(RssMedia);
     if (typeof repo?.find !== 'function') return null;
+    const mediaTypes = library.mediaType === 'series' ? (['series', 'variety'] as const) : (['movie'] as const);
     const rows = await repo.find({
-      where: [
-        { type: library.mediaType, mixedDir: topSegment },
-        { type: library.mediaType, rootDir: topSegment },
-      ],
+      where: mediaTypes.flatMap(type => [
+        { type, mixedDir: topSegment },
+        { type, rootDir: topSegment },
+      ]),
     });
     const unique = [...new Map(rows.map(row => [row.id, row])).values()];
     return unique.length === 1 ? unique[0] : null;

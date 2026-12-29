@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common';
-import { In, IsNull } from 'typeorm';
+import { In, IsNull, Not } from 'typeorm';
 import type { Repository } from 'typeorm';
 import type { RssDownloadSettings } from '../model/rss-download-preferences.model';
 import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
@@ -62,7 +62,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
   /** 停止领取，已保存的中间状态由下一次启动恢复。 */
   onApplicationShutdown(): void { this.stopped = true; clearTimeout(this.timer); }
 
-  /** 返回媒体列表，剧集按作品每季一行、电影按部一行，按创建时间倒序排列。 */
+  /** 返回媒体列表，剧集/综艺按作品每季一行、电影按部一行，按创建时间倒序排列，并一次性聚合待追更候选数。 */
   async listMedia() {
     const repository = await this.database.getRepository(RssMedia);
     const rows = await repository.find({
@@ -72,9 +72,116 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       },
       order: { createdAt: 'DESC', nameZh: 'ASC', name: 'ASC', releaseYear: 'ASC', seasonNumber: 'ASC', id: 'ASC' },
     });
+    const candidateIds = rows.filter(row => row.status === 'candidate').map(row => row.id);
+    const candidateCounts = new Map<string, number>();
+    if (candidateIds.length) {
+      const recordRepo = await this.database.getRepository(RssMediaRecord);
+      const grouped = await recordRepo.createQueryBuilder('download')
+        .select('download.mediaId', 'mediaId')
+        .addSelect('COUNT(*)', 'count')
+        .where('download.mediaId IN (:...ids)', { ids: candidateIds })
+        .andWhere('download.status = :status', { status: 'candidate' })
+        .groupBy('download.mediaId')
+        .getRawMany<{ mediaId: string; count: string | number }>();
+      for (const row of grouped) candidateCounts.set(row.mediaId, Number(row.count) || 0);
+    }
     return { items: rows.map(({ id, type, name, nameZh, releaseYear, seasonNumber, createdAt, isEnded, endedAt, status, statusUpdatedAt, cleanupNote }) => ({
       id, type: type ?? 'series', name, nameZh, displayName: nameZh ?? name, releaseYear, seasonNumber, createdAt, isEnded, endedAt, status, statusUpdatedAt, cleanupNote,
+      candidateCount: status === 'candidate' ? (candidateCounts.get(id) ?? 0) : 0,
     })) };
+  }
+
+  /** 将待追更综艺转为追更中，批量将已收录候选晋升为待下载并投递 Redis 队列（若含全季候选则优先全季并清理冗余分集）。 */
+  async followMedia(mediaId: string) {
+    const outcome = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
+      const mediaRepo = await this.database.getRepository(RssMedia);
+      const existingMedia = await mediaRepo.findOneBy({ id: mediaId });
+      if (!existingMedia) throw new NotFoundException('RSS 媒体记录不存在');
+      if (existingMedia.status !== 'candidate') throw new ConflictException('该媒体当前不处于待追更状态');
+
+      const recordRepo = await this.database.getRepository(RssMediaRecord);
+      const previewCandidates = await recordRepo.find({
+        where: { mediaId, status: 'candidate' },
+        order: { createdAt: 'ASC', id: 'ASC' },
+      });
+      if (previewCandidates.length > 0) {
+        const { settings } = await this.preferences.snapshot();
+        const hasSeason = previewCandidates.some(row => row.type === 'season');
+        const targetCategory = hasSeason ? settings.seasonCategory : settings.episodeCategory;
+        const categoryLabel = hasSeason ? '全集' : '分集';
+        if (!targetCategory) {
+          throw new BadRequestException(`未配置${categoryLabel}保存分类，请先在配置页设置后再追更`);
+        }
+        const qb = await this.qbittorrent.connect();
+        const availableCategories = await qb.categories();
+        if (!availableCategories.includes(targetCategory)) {
+          throw new BadRequestException(`qBittorrent 中不存在${categoryLabel}分类「${targetCategory}」，请检查配置后再追更`);
+        }
+      }
+
+      return this.database.transaction(async manager => {
+        await manager.getRepository(SystemConfig).findOne({
+          where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
+        });
+        const txMediaRepo = manager.getRepository(RssMedia);
+        const txDownloads = manager.getRepository(RssMediaRecord);
+        const media = await txMediaRepo.findOneBy({ id: mediaId });
+        if (!media) throw new NotFoundException('RSS 媒体记录不存在');
+        if (media.status !== 'candidate') throw new ConflictException('该媒体当前不处于待追更状态');
+
+        const candidates = await txDownloads.find({
+          where: { mediaId, status: 'candidate' },
+          order: { createdAt: 'ASC', id: 'ASC' },
+        });
+        const seasonCandidates = candidates.filter(row => row.type === 'season');
+        const promoted = seasonCandidates.length > 0
+          ? [seasonCandidates[seasonCandidates.length - 1]]
+          : candidates.filter(row => row.type === 'episode');
+        const promotedIds = new Set(promoted.map(row => row.id));
+        const discardIds = candidates.filter(row => !promotedIds.has(row.id)).map(row => row.id);
+
+        if (discardIds.length > 0) {
+          await txDownloads.delete({ id: In(discardIds) });
+        }
+        const now = new Date();
+        if (promoted.length > 0) {
+          await txDownloads.update({ id: In(promoted.map(row => row.id)), status: 'candidate' }, { status: 'pending' });
+        }
+        const nextIsEnded = seasonCandidates.length > 0 ? true : media.isEnded;
+        // 追更时若立即入队全季候选，以追更时刻作为完结保留起算点，避免候选静置多日后刚追更就被清理。
+        const nextEndedAt = seasonCandidates.length > 0 ? now : media.endedAt;
+        await txMediaRepo.update({ id: mediaId }, {
+          status: 'active',
+          statusUpdatedAt: null,
+          cleanupNote: null,
+          isEnded: nextIsEnded,
+          endedAt: nextEndedAt,
+        });
+        const updatedMedia: RssMedia = {
+          ...media,
+          status: 'active',
+          statusUpdatedAt: null,
+          cleanupNote: null,
+          isEnded: nextIsEnded,
+          endedAt: nextEndedAt,
+        };
+        return {
+          media: this.toMediaDetail(updatedMedia),
+          queuedCount: promoted.length,
+          skippedCount: discardIds.length,
+          urls: promoted.map(row => row.torrentURL).filter((url): url is string => Boolean(url)),
+        };
+      });
+    });
+    if (!outcome) throw new ConflictException('下载队列正在处理，请稍后重试');
+    if (outcome.urls.length > 0) {
+      await this.delivery.deliver(outcome.urls).catch(() => undefined);
+    }
+    return {
+      media: outcome.media,
+      queuedCount: outcome.queuedCount,
+      skippedCount: outcome.skippedCount,
+    };
   }
 
   /** 在 active 与 keep_forever 之间切换单部剧季的永久保留状态。 */
@@ -89,6 +196,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
       if (!media) throw new NotFoundException('RSS 媒体记录不存在');
       if (media.status === 'blocked') throw new ConflictException('已屏蔽的剧季不能设置永久保留');
       if (media.status === 'cleaned') throw new ConflictException('已到期删除的剧季不能设置永久保留');
+      if (media.status === 'candidate') throw new ConflictException('待追更的综艺不能设置永久保留');
       const status: RssMediaStatus = keepForever ? 'keep_forever' : 'active';
       const statusUpdatedAt = keepForever ? new Date() : null;
       await repository.update({ id: mediaId }, { status, statusUpdatedAt, cleanupNote: null });
@@ -111,7 +219,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         if (media.status !== 'blocked') throw new ConflictException('当前剧季未处于屏蔽状态');
         const endRecordType = media.type === 'movie' ? 'movie' : 'season';
         const oldestEnded = await manager.getRepository(RssMediaRecord).findOne({
-          where: { mediaId, type: endRecordType }, select: { createdAt: true }, order: { createdAt: 'ASC' },
+          where: { mediaId, type: endRecordType, status: Not('candidate') }, select: { createdAt: true }, order: { createdAt: 'ASC' },
         });
         const isEnded = Boolean(oldestEnded);
         const endedAt = oldestEnded?.createdAt ?? null;
@@ -193,7 +301,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
           }
         } else {
           if (isMovieCollectionYear(nextReleaseYear)) {
-            throw new BadRequestException('剧集不支持年份区间，请填写四位发行年份');
+            throw new BadRequestException(`${mediaType === 'variety' ? '综艺' : '剧集'}不支持年份区间，请填写四位发行年份`);
           }
           if (typeof body.seasonNumber !== 'string' && typeof body.seasonNumber !== 'number') {
             throw new BadRequestException('季号无效，请使用如 01、01,02 或 S01-S09');
@@ -257,10 +365,11 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     };
   }
 
-  /** 返回全局最近的 100 条下载记录。 */
+  /** 返回全局最近的 100 条正式下载记录（排除未追更的待选候选）。 */
   async list() {
     const repository = await this.database.getRepository(RssMediaRecord);
     return this.readRecordViews(await repository.find({
+      where: { status: Not('candidate') },
       order: { createdAt: 'DESC', id: 'DESC' }, take: 100, relations: { media: true },
     }));
   }
@@ -351,30 +460,33 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     };
   }
 
-  /** 合并 MariaDB 下载状态、Redis 过程提示及上游实时进度。 */
+  /** 合并 MariaDB 下载状态、Redis 过程提示及上游实时进度；待追更候选跳过上游与队列查询。 */
   private async readRecordViews(rows: RssMediaRecord[], media?: RssMedia) {
     if (!rows.length) return { items: [] };
-    const [progress, replacements, schedule] = await Promise.all([
-      this.progress(rows),
-      this.replacements.getMany(rows.map(row => row.id)).catch(() => new Map<string, RssReplacementState>()),
-      Promise.all(rows.map(row => this.delivery.queue.view(row.id).catch(() => undefined))),
+    const activeRows = rows.filter(row => row.status !== 'candidate');
+    const [progress, replacements, scheduleList] = await Promise.all([
+      activeRows.length ? this.progress(activeRows) : Promise.resolve(new Map<string, QBittorrentQueueTorrent>()),
+      activeRows.length ? this.replacements.getMany(activeRows.map(row => row.id)).catch(() => new Map<string, RssReplacementState>()) : Promise.resolve(new Map<string, RssReplacementState>()),
+      activeRows.length ? Promise.all(activeRows.map(row => this.delivery.queue.view(row.id).catch(() => undefined))) : Promise.resolve([]),
     ]);
-    const downloading = rows.filter(row => row.status === 'added'
+    const scheduleById = new Map(activeRows.map((row, idx) => [row.id, scheduleList[idx]]));
+    const downloading = activeRows.filter(row => row.status === 'added'
       && ['downloading', 'forcedDL'].includes(progress.get(row.id)?.state ?? ''));
     if (downloading.length) {
       const repository = await this.database.getRepository(RssMediaRecord);
       await repository.update({ id: In(downloading.map(row => row.id)), status: 'added' }, { status: 'downloading' });
       downloading.forEach(row => { row.status = 'downloading'; });
     }
-    return { items: rows.map((row, index) => {
+    return { items: rows.map(row => {
       const torrent = progress.get(row.id);
+      const schedule = scheduleById.get(row.id);
       const identity = media ?? row.media;
       return {
         id: row.id, mediaId: row.mediaId, type: row.type, name: identity?.name ?? null, nameZh: identity?.nameZh ?? null,
         displayName: identity?.nameZh ?? identity?.name ?? null, seasonNumber: identity?.seasonNumber ?? null,
-        episodes: row.episodes, title: row.title ?? null, rssName: row.rssName, source: row.source, status: row.status, torrentHash: row.torrentHash,
-        phase: schedule[index]?.phase ?? null, reason: row.reason, message: row.message ?? schedule[index]?.message ?? null,
-        nextAttemptAt: schedule[index]?.nextAttemptAt ?? null, downloadProgress: torrent?.progress ?? null,
+        episodes: row.episodes, title: row.title ?? null, rssName: row.rssName, rssLink: row.rssLink ?? null, source: row.source, status: row.status, torrentHash: row.torrentHash,
+        phase: schedule?.phase ?? null, reason: row.reason, message: row.message ?? schedule?.message ?? null,
+        nextAttemptAt: schedule?.nextAttemptAt ?? null, downloadProgress: torrent?.progress ?? null,
         torrentState: torrent?.state ?? null, replacement: replacements.get(row.id) ?? null,
         createdAt: row.createdAt,
       };
@@ -449,10 +561,11 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         const downloads = manager.getRepository(RssMediaRecord);
         const row = await downloads.findOneBy({ id });
         if (!row || (row.type !== 'season' && row.type !== 'movie')) throw new NotFoundException('RSS 全集或电影下载记录不存在');
+        if (row.status === 'candidate') throw new ConflictException('待追更候选记录不能单独删除，请直接追更或删除该媒体');
         if (row.status === 'submitting') throw new ConflictException('任务正在提交，请稍后重试');
         await downloads.delete({ id, type: row.type });
         const oldestEnded = await downloads.findOne({
-          where: { mediaId: row.mediaId, type: row.type }, select: { createdAt: true }, order: { createdAt: 'ASC' },
+          where: { mediaId: row.mediaId, type: row.type, status: Not('candidate') }, select: { createdAt: true }, order: { createdAt: 'ASC' },
         });
         await manager.getRepository(RssMedia).update({ id: row.mediaId }, {
           isEnded: Boolean(oldestEnded), endedAt: oldestEnded?.createdAt ?? null,

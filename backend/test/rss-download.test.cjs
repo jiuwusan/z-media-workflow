@@ -323,6 +323,70 @@ test('DeepSeekService disables thinking except for explicit reasoner models and 
   await assert.rejects(() => flashClient.json('sys', 'usr'), /长度上限被截断/);
 });
 
+test('DeepSeek validates variety mediaType and downgrades incomplete variety payloads', async t => {
+  let content = '';
+  const server = createServer(async (_req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const endpoint = `http://127.0.0.1:${server.address().port}/deepseek/v1`;
+  const service = new RssMediaDeepSeekService(new DeepSeekService({ get: async () => ({ baseUrl: endpoint, apiKey: 'mock-key', defaultModel: 'mock' }) }));
+
+  const varietySample = {
+    mediaType: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026',
+    seasonNumber: '01', episodes: '12', resolution: '2160p', videoCodec: 'H265', audioCodec: 'AAC',
+    releaseGroup: 'HDSWEB', dynamicRanges: [], isSeasonPackCandidate: false, parseStatus: 'parsed', parseError: null,
+  };
+  content = JSON.stringify(varietySample);
+  assert.deepEqual(await service.analyze('[TV Shows/综艺]Hello Saturday S01E12 2026 2160p WEB-DL H.265 AAC-HDSWEB [你好，星期六 | 第12期]'), varietySample);
+
+  const varietyPack = { ...varietySample, episodes: '', isSeasonPackCandidate: true };
+  content = JSON.stringify(varietyPack);
+  assert.deepEqual(await service.analyze('[综艺]Hello Saturday S01 2026 2160p WEB-DL H.265 AAC-HDSWEB [你好，星期六 | 全12期]'), varietyPack);
+
+  content = JSON.stringify({ ...varietySample, seasonNumber: null });
+  const noSeason = await service.analyze('[综艺]Hello Saturday 2026');
+  assert.equal(noSeason.parseStatus, 'needs_review');
+  assert.match(noSeason.parseError, /综艺缺少明确的季号/);
+
+  content = JSON.stringify({ ...varietySample, releaseYear: '2020,2026' });
+  const rangeYear = await service.analyze('[综艺]Hello Saturday 2020-2026');
+  assert.equal(rangeYear.parseStatus, 'needs_review');
+  assert.match(rangeYear.parseError, /综艺不支持跨年年份区间/);
+
+  content = JSON.stringify({ ...varietySample, episodes: '', isSeasonPackCandidate: false });
+  const noEpisodes = await service.analyze('[综艺]Hello Saturday S01 2026');
+  assert.equal(noEpisodes.parseStatus, 'needs_review');
+  assert.match(noEpisodes.parseError, /综艺缺少分集号且未明确为全集/);
+});
+
+test('local recognition supports variety titles with strict series/variety isolation', async () => {
+  const varietyMedia = [
+    { type: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01' },
+    { type: 'series', name: 'Same Title Show', nameZh: '同名节目', releaseYear: '2026', seasonNumber: '01' },
+  ];
+  const { service, calls } = setupRecognition({ media: varietyMedia });
+
+  const byEpisode = await service.inspect('[TV Shows/综艺]Hello Saturday S01E12 2026 2160p WEB-DL H.265 AAC-HDSWEB[你好，星期六 | 第12期]');
+  assert.equal(byEpisode.source, 'local');
+  assert.equal(byEpisode.mediaType, 'variety');
+  assert.equal(byEpisode.episodes, '12');
+
+  const byIssueOnly = await service.inspect('[综艺]Hello Saturday S01 2026 2160p WEB-DL H.265 AAC-HDSWEB[你好，星期六 | 第09期]');
+  assert.equal(byIssueOnly.source, 'local');
+  assert.equal(byIssueOnly.mediaType, 'variety');
+  assert.equal(byIssueOnly.episodes, '09');
+  assert.equal(calls.length, 0);
+
+  // 全12期 整季包回退 AI；series 与 variety 严格隔离，[综艺] 前缀不匹配 type='series'，[电视剧] 前缀不匹配 type='variety'。
+  assert.equal((await service.inspect('[综艺]Hello Saturday S01 2026 2160p WEB-DL H.265 AAC-HDSWEB[你好，星期六 | 全12期]')).source, 'ai');
+  assert.equal((await service.inspect('[综艺]Same Title Show S01E03 2026 2160p WEB-DL H.265 AAC-HDSWEB[同名节目]')).source, 'ai');
+  assert.equal((await service.inspect('[电视剧]Hello Saturday S01E12 2026 2160p WEB-DL H.265 AAC-HDSWEB[你好，星期六]')).source, 'ai');
+  assert.equal(calls.length, 3);
+});
+
 test('RSS scheduler shares a concurrent match run', async () => {
   let calls = 0;
   const scanner = new RssDownloadScanService({}, {

@@ -2,14 +2,14 @@ import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { In, IsNull } from 'typeorm';
 import type { FindOptionsWhere, Repository } from 'typeorm';
-import type { RssDownloadCandidate, RssDownloadDecision, RssDownloadSettings } from '../model/rss-download-preferences.model';
+import type { RssDownloadCandidate, RssDownloadDecision, RssDownloadSettings, RssVarietyMode } from '../model/rss-download-preferences.model';
 import type { RssArticle, RssItem } from '../model/rss.model';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import type { TechnicalOption } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
-import { filterRssCandidate, hasRssTorrent, matchesBlockedRssMedia, parseRssDownloadPreferences, planRssDownloads, resolveRssMedia, rssDownloadFeedId, rssMediaType } from '../util/rss-download-match';
+import { defaultVarietyMode, filterRssCandidate, hasRssTorrent, matchesBlockedRssMedia, parseRssDownloadPreferences, planRssDownloads, resolveRssMedia, rssDownloadFeedId, rssMediaType } from '../util/rss-download-match';
 import { isMovieCollectionYear, parseSeasonList } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { RedisService } from './redis.service';
@@ -96,7 +96,7 @@ export class RssDownloadMatchService {
         this.inspect(feed, article, options, settings, snapshot.categories, true))));
     }
     const [media, downloads] = await Promise.all([this.database.getRepository(RssMedia), this.database.getRepository(RssMediaRecord)]);
-    const plan = await this.plan(decisions, media, downloads);
+    const plan = await this.plan(decisions, media, downloads, settings.varietyMode ?? defaultVarietyMode);
     return { items: plan.decisions.map(decision => ({
       feedUid: decision.feed.uid, feedName: decision.feed.name, articleId: decision.article.id, title: decision.article.title,
       link: decision.article.link ?? null, displayName: decision.analysis?.nameZh ?? decision.analysis?.name ?? null,
@@ -131,7 +131,7 @@ export class RssDownloadMatchService {
       if (!latest?.enabled || latest.revision !== settings.revision || stopped()) return null;
       const media = manager.getRepository(RssMedia);
       const repository = manager.getRepository(RssMediaRecord);
-      const planned = await this.plan(inputs, media, repository);
+      const planned = await this.plan(inputs, media, repository, settings.varietyMode ?? defaultVarietyMode);
       const createdAt = new Date();
       if (planned.pendingMedia.length) {
         await media.insert(planned.pendingMedia.map(row => ({ ...row, createdAt, endedAt: row.isEnded ? createdAt : null })));
@@ -149,8 +149,9 @@ export class RssDownloadMatchService {
       return planned;
     });
     if (!plan) return result;
-    result.queued = plan.pending.length;
-    const urls = [...new Set([...plan.pending.map(row => row.torrentURL), ...plan.decisions.map(deliveryUrl)]
+    const queuedDownloads = plan.pending.filter(row => row.status === 'pending');
+    result.queued = queuedDownloads.length;
+    const urls = [...new Set([...queuedDownloads.map(row => row.torrentURL), ...plan.decisions.map(deliveryUrl)]
       .filter((url): url is string => Boolean(url)))];
     const unconfirmed = await this.delivery.deliver(urls).catch(() => new Set(urls));
     const outcomes = new Map(inputs.map((input, index) => [input, plan.decisions[index]]));
@@ -170,19 +171,24 @@ export class RssDownloadMatchService {
     return result;
   }
 
-  /** 按候选媒体范围查集号或既有电影记录，并单独核对本批种子地址。 */
-  private async plan(decisions: RssDownloadDecision[], mediaRepository: Repository<RssMedia>, downloads: Repository<RssMediaRecord>) {
+  /** 按候选媒体范围查集号、待追更候选或既有电影记录，并单独核对本批种子地址。 */
+  private async plan(
+    decisions: RssDownloadDecision[],
+    mediaRepository: Repository<RssMedia>,
+    downloads: Repository<RssMediaRecord>,
+    varietyMode: RssVarietyMode = defaultVarietyMode,
+  ) {
     const scopes = new Map<string, FindOptionsWhere<RssMedia>>();
     const urls = new Set<string>();
     for (const { status, analysis, article } of decisions) {
       if (status !== 'matched' || !analysis || !article.torrentURL) continue;
       const kind = rssMediaType(analysis.mediaType);
-      if (kind === 'series' && analysis.seasonNumber == null) continue;
+      if (kind !== 'movie' && analysis.seasonNumber == null) continue;
       urls.add(article.torrentURL);
       const { name, nameZh, releaseYear, seasonNumber } = analysis;
       // 含后续季（S02+）时屏蔽拦截忽略年份差异，需按片名加载全部年份记录供 matchesBlockedRssMedia 核对；
       // 电影合集（如 "2004,2017"）与缺年份历史单部电影严格隔离，无需额外加载 IsNull 记录。
-      const hasLaterSeason = kind === 'series' && seasonNumber !== null && parseSeasonList(seasonNumber).some(season => season > 1);
+      const hasLaterSeason = kind !== 'movie' && seasonNumber !== null && parseSeasonList(seasonNumber).some(season => season > 1);
       const years = releaseYear === null || hasLaterSeason
         ? [undefined]
         : isMovieCollectionYear(releaseYear)
@@ -194,7 +200,7 @@ export class RssDownloadMatchService {
         if (nameZh) scopes.set(JSON.stringify([kind, year, 'zh', nameZh]), { ...scope, nameZh });
       }
     }
-    if (!urls.size) return planRssDownloads(decisions, [], []);
+    if (!urls.size) return planRssDownloads(decisions, [], [], [], varietyMode);
     const [media, duplicates] = await Promise.all([
       scopes.size ? mediaRepository.findBy([...scopes.values()]) : [],
       downloads.find({ select: { torrentURL: true }, where: { torrentURL: In([...urls]) } }),
@@ -202,6 +208,7 @@ export class RssDownloadMatchService {
     const duplicateUrls = duplicates.flatMap(row => row.torrentURL ? [row.torrentURL] : []);
     const knownUrls = new Set(duplicateUrls);
     const episodeMediaIds = new Set<string>();
+    const candidateMediaIds = new Set<string>();
     const movieMediaIds = new Set<string>();
     for (const { status, analysis, article } of decisions) {
       if (status !== 'matched' || !analysis || !article.torrentURL || knownUrls.has(article.torrentURL)) continue;
@@ -209,17 +216,19 @@ export class RssDownloadMatchService {
       const identity = resolveRssMedia(media, analysis);
       if (!identity || identity === 'ambiguous' || identity.isEnded) continue;
       if (rssMediaType(analysis.mediaType) === 'movie') movieMediaIds.add(identity.id);
+      else if (identity.status === 'candidate') candidateMediaIds.add(identity.id);
       else if (!analysis.isSeasonPackCandidate) episodeMediaIds.add(identity.id);
     }
     const queries: FindOptionsWhere<RssMediaRecord>[] = [];
     if (episodeMediaIds.size) queries.push({ mediaId: In([...episodeMediaIds]), type: 'episode' });
+    if (candidateMediaIds.size) queries.push({ mediaId: In([...candidateMediaIds]) });
     if (movieMediaIds.size) queries.push({ mediaId: In([...movieMediaIds]), type: 'movie' });
     const rows = queries.length ? await downloads.find({
       select: { id: true, mediaId: true, type: true, episodes: true, torrentURL: true, status: true },
       where: queries.length === 1 ? queries[0] : queries,
     }) : [];
     const states = rows.length ? await this.replacements.getMany(rows.map(row => row.id)).catch(() => undefined) : undefined;
-    return planRssDownloads(decisions, media, rows.filter(row => states?.get(row.id)?.status !== 'removed'), duplicateUrls);
+    return planRssDownloads(decisions, media, rows.filter(row => states?.get(row.id)?.status !== 'removed'), duplicateUrls, varietyMode);
   }
 
   /** 最先检查关键词屏蔽，命中后跳过识别与后续全部步骤；未命中时正式扫描先识别补充字典，预览保持只读。 */

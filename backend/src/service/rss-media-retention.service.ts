@@ -207,6 +207,7 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       }
 
       const wasAlreadyBlocked = media.status === 'blocked';
+      const wasCandidate = media.status === 'candidate';
       const statusUpdatedAt = wasAlreadyBlocked && media.statusUpdatedAt ? media.statusUpdatedAt : now;
       // 锁定配置行先落库 blocked 状态，与并发 RSS 扫描及手动导入事务严格互斥，第一时间阻断再入库。
       await this.database.transaction(async manager => {
@@ -281,10 +282,10 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       const oldestEnded = remaining.find(row => row.type === endRecordType) ?? null;
       const isEnded = Boolean(oldestEnded);
       const endedAt = oldestEnded?.createdAt ?? null;
-      // 无论 qBittorrent 原本是否存在种子，只要无残留删除失败，均执行 Jellyfin 搜索与删除。
-      // 已屏蔽剧季在无新删 qB 任务时重试清理，若 Jellyfin 已无对应条目则视为已清理干净并清空旧提示。
+      // 待追更候选媒体从未落盘至 qBittorrent 与 Jellyfin，无须调用 Jellyfin 清理；其余状态无残留失败时执行清理。
+      const skipJellyfin = wasCandidate && hashed.length === 0;
       const treatMissingAsClean = wasAlreadyBlocked && pathsToRefresh.length === 0;
-      const jellyfinNote = failures.length === 0
+      const jellyfinNote = failures.length === 0 && !skipJellyfin
         ? await this.cleanupJellyfinMedia(media, pathsToRefresh, treatMissingAsClean)
         : null;
       const cleanupNote = truncateNote(failures[0] ?? jellyfinNote);
@@ -390,8 +391,9 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
         };
       }
 
-      // 删除操作下 Jellyfin 未匹配到对应媒体视为已无残留，仅在连接/删除异常或存在歧义时返回提示。
-      const jellyfinNote = truncateNote(await this.cleanupJellyfinMedia(media, pathsToRefresh, true));
+      // 待追更候选媒体从未落盘至 qBittorrent 与 Jellyfin，跳过 Jellyfin 清理直接删库；其余状态未匹配视为无残留。
+      const skipJellyfin = media.status === 'candidate' && hashed.length === 0;
+      const jellyfinNote = skipJellyfin ? null : truncateNote(await this.cleanupJellyfinMedia(media, pathsToRefresh, true));
 
       // 锁定配置行互斥并发 RSS 扫描与手动导入，复查确认无新增关联记录后再删除 rss_media，避免外键冲突。
       const removed = await this.database.transaction(async manager => {

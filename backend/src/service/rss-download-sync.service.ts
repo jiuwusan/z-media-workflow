@@ -12,7 +12,7 @@ import { SystemConfig } from '../model/system-config.entity';
 import type { MediaCompletionJob } from '../model/media-recognition.model';
 import { completionDoneKey, completionDueKey, completionJobsKey, receiveTorrentEvent } from '../util/media-completion-queue';
 import { extractTorrentRootDir } from '../util/rss-download-files';
-import { defaultRssDownloadSettings, matchesBlockedRssMedia, resolveRssMedia } from '../util/rss-download-match';
+import { defaultRssDownloadSettings, matchesBlockedRssMedia, resolveRssMedia, rssMediaType } from '../util/rss-download-match';
 import { isMovieCollectionYear, normalizeReleaseYear } from '../util/rss-media-title';
 import { ownsRssTorrent, rssQueuePhase, rssRecordPages, startedRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
 import { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } from '../util/rss-torrent-sync';
@@ -178,6 +178,7 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       const repository = await this.database.getRepository(RssMediaRecord);
       const row = await repository.findOneBy({ id });
       if (!row) throw new NotFoundException('RSS 下载记录不存在');
+      if (row.status === 'candidate') throw new ConflictException('待追更候选记录尚未提交下载，无需复查');
       const qb = await this.qbittorrent.connect();
       let cleanup: string | undefined;
       if (!row.torrentHash) await this.lookupByTag(repository, row, qb);
@@ -280,7 +281,7 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
     // 且已解析出明确片名、单一年份与季号且无冲突告警，则继续交由下方实际文件清单校验集号。
     const canProceedSeasonPackNeedsReview = isManualSeason
       && analysis.parseStatus === 'needs_review'
-      && analysis.mediaType === 'series'
+      && (analysis.mediaType === 'series' || analysis.mediaType === 'variety')
       && hasName
       && Boolean(normalizedYear && !isMovieCollectionYear(normalizedYear))
       && analysis.seasonNumber !== null
@@ -297,13 +298,13 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       return;
     }
     if (!isMovie && isMovieCollectionYear(normalizedYear)) {
-      await markForReview('剧集不支持年份区间');
+      await markForReview(`${analysis.mediaType === 'variety' ? '综艺' : '剧集'}不支持年份区间`);
       return;
     }
     let normalizedAnalysis = { ...analysis, releaseYear: normalizedYear };
     if (isMovie) {
-      if (normalizedAnalysis.mediaType === 'series' && normalizedAnalysis.seasonNumber !== null) {
-        await markForReview('剧集请放入分集或全集分类');
+      if ((normalizedAnalysis.mediaType === 'series' || normalizedAnalysis.mediaType === 'variety') && normalizedAnalysis.seasonNumber !== null) {
+        await markForReview('剧集或综艺请放入分集或全集分类');
         return;
       }
       const selected = manualMovieSelection(files);
@@ -396,9 +397,10 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       const previous = await downloads.findOneBy({ torrentHash: torrent.hash });
       if (previous) return { id: previous.id };
       const media = manager.getRepository(RssMedia);
+      const manualType = rssMediaType(normalizedAnalysis.mediaType);
       const scopes: FindOptionsWhere<RssMedia>[] = [];
-      if (analysis.name) scopes.push({ type: 'series', name: analysis.name });
-      if (analysis.nameZh) scopes.push({ type: 'series', nameZh: analysis.nameZh });
+      if (analysis.name) scopes.push({ type: manualType, name: analysis.name });
+      if (analysis.nameZh) scopes.push({ type: manualType, nameZh: analysis.nameZh });
       const candidates = scopes.length ? await media.findBy(scopes) : [];
       if (candidates.some(row => matchesBlockedRssMedia(row, normalizedAnalysis))) return { blocked: true as const };
       const identity = resolveRssMedia(candidates, normalizedAnalysis);
@@ -407,7 +409,7 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       const createdAt = new Date();
       const rootDir = whole ? extractTorrentRootDir(files) : null;
       const mediaId = identity?.id ?? (await media.insert({
-        type: 'series', name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
+        type: manualType, name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
         seasonNumber: normalizedAnalysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null, rootDir,
       })).identifiers[0].id;
       if (identity && whole) {

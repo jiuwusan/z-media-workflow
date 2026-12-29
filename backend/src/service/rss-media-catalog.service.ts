@@ -25,7 +25,7 @@ export class RssMediaCatalogService {
     return (await this.database.getRepository(RssMedia)).find({
       where: mediaType === 'movie'
         ? { type: 'movie', releaseYear }
-        : { type: 'series', releaseYear, seasonNumber },
+        : { type: mediaType, releaseYear, seasonNumber },
       select: { type: true, name: true, nameZh: true, releaseYear: true, seasonNumber: true },
     });
   }

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { scheduledTasksRequest } from '../scheduled-tasks/scheduled-tasks-api';
 import type { ScheduledTaskItem, ScheduledTaskOverview } from '../scheduled-tasks/scheduled-tasks-api';
 import { downloadDate, downloadEpisodes, downloadRequest, downloadTime, estimatedCleanupDate, formatBlockedWords, formatDownloadPercent, formatReleaseYear, formatSeasons, isMovieCollectionYear, matchesReleaseYearKeyword, mediaTitleParts, normalizeBlockedWordList, parseBlockedWords } from './rss-download-api';
-import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DeleteMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadMediaDetail, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
+import type { ActiveDownloadItem, ActiveDownloadsResponse, BlockMediaResult, DeleteMediaResult, DownloadConfigForm, DownloadConfigFormValues, DownloadFile, DownloadMedia, DownloadMediaDetail, DownloadOption, DownloadPreferenceInput, DownloadPreferences, DownloadPreview, DownloadRecord, DownloadSources, FollowMediaResult, MediaRetentionResult, UnblockMediaResult } from './rss-download-api';
 import { RssActiveDownloads } from './rss-active-downloads';
 import { parameterKey, parameterPreferences, RssMediaParameters } from './rss-media-parameters';
 import type { ParameterEdits } from './rss-media-parameters';
@@ -15,15 +15,15 @@ import { RssDownloadNotifications } from './rss-download-notifications';
 import styles from './rss-downloads.module.css';
 
 const previewStatus = {
-  matched: '匹配', filtered: '已过滤', blocked: '已屏蔽', needs_review: '待确认', duplicate: '重复',
+  matched: '匹配', candidate: '待追更', filtered: '已过滤', blocked: '已屏蔽', needs_review: '待确认', duplicate: '重复',
   category_unavailable: '分类不可用', deferred: '等待整季', analysis_error: '识别失败',
 };
-const downloadStatus = { pending: '待添加', submitting: '待确认添加', added: '已添加',
+const downloadStatus = { candidate: '待追更', pending: '待添加', submitting: '待确认添加', added: '已添加',
   downloading: '下载中', completed: '已下载完成', needs_review: '待核对', failed: '失败', skipped: '已跳过' };
 const replacementStatus = { waiting: '待核对', review: '需人工核对', verified: '整季已核对', retained: '保留', deleting: '正在清理', removed: '任务已移除', failed: '清理失败' };
 type MediaRecords = { media: DownloadMediaDetail; items: DownloadRecord[]; loading: boolean; error?: string };
 type PendingImport = { torrentHash: string; category: string; type: 'episode' | 'season' | 'movie'; message?: string };
-type MediaTypeFilter = 'all' | 'series' | 'movie';
+type MediaTypeFilter = 'all' | 'series' | 'variety' | 'movie';
 
 /** 提取可展示的错误消息。 */
 function failureMessage(error: unknown): string {
@@ -41,6 +41,7 @@ function downloadConfig(settings: DownloadPreferences): DownloadConfigForm {
     excludeExtraVideos: settings.excludeExtraVideos ?? true,
     minReleaseYear: settings.minReleaseYear === undefined ? 1995 : settings.minReleaseYear,
     minReleaseYearApplyToMovies: settings.minReleaseYearApplyToMovies ?? false,
+    varietyMode: settings.varietyMode ?? 'candidate',
     retentionCleanupEnabled: settings.retentionCleanupEnabled ?? false,
     retentionDays: settings.retentionDays ?? 60,
     retentionCheckTime: settings.retentionCheckTime ?? '03:00',
@@ -376,6 +377,41 @@ export default function RssDownloadPage() {
     }
   }
 
+  /** 将待追更综艺转为追更中，批量将已收录候选晋升入队并持续自动追更。 */
+  async function followMedia(media: DownloadMedia) {
+    setMediaBusyId(media.id);
+    setMediaError('');
+    setMediaNotice(undefined);
+    try {
+      const result = await downloadRequest<FollowMediaResult>('/media/' + media.id + '/follow', 'POST', {});
+      if (result) {
+        setMediaItems(current => current.map(item => item.id === media.id ? {
+          ...item,
+          status: result.media.status,
+          statusUpdatedAt: result.media.statusUpdatedAt,
+          cleanupNote: result.media.cleanupNote,
+          isEnded: result.media.isEnded,
+          endedAt: result.media.endedAt,
+          candidateCount: 0,
+        } : item));
+        if (selectedMedia.current?.id === media.id) {
+          void loadRecords(result.media);
+        }
+        const summary = result.queuedCount > 0
+          ? result.skippedCount > 0
+            ? `已开始追更（已按全季包优先入队 ${result.queuedCount} 条，跳过 ${result.skippedCount} 条冗余分集），后续新期将自动下载`
+            : `已开始追更（已入队 ${result.queuedCount} 条下载任务），后续新期将自动下载`
+          : '已开始追更，后续新期将自动下载';
+        setMediaNotice({ type: 'success', text: summary });
+        void loadActive({ silent: true });
+      }
+    } catch (error) {
+      setMediaError(failureMessage(error));
+    } finally {
+      setMediaBusyId('');
+    }
+  }
+
   /** 切换单部剧季的永久保留状态并就地刷新列表行。 */
   async function toggleRetention(media: DownloadMedia, keepForever: boolean) {
     setMediaBusyId(media.id);
@@ -405,6 +441,7 @@ export default function RssDownloadPage() {
         setMediaItems(current => current.map(item => item.id === media.id ? {
           ...item, status: result.status, statusUpdatedAt: result.statusUpdatedAt,
           isEnded: result.isEnded, endedAt: result.endedAt, cleanupNote: result.cleanupNote,
+          candidateCount: 0,
         } : item));
         if (selectedMedia.current?.id === media.id) {
           if (result.remainingRecords === 0) closeRecords();
@@ -630,7 +667,11 @@ export default function RssDownloadPage() {
     return [
       item.nameZh,
       item.name,
-      itemType === 'movie' ? (isMovieCollectionYear(item.releaseYear) ? '电影合集' : '电影') : formatSeasons(item.seasonNumber),
+      itemType === 'movie'
+        ? (isMovieCollectionYear(item.releaseYear) ? '电影合集' : '电影')
+        : itemType === 'variety'
+          ? '综艺 ' + formatSeasons(item.seasonNumber)
+          : formatSeasons(item.seasonNumber),
     ].some(field => field?.toLowerCase().includes(normalizedMediaKeyword));
   });
   const mediaPageSize = 15;
@@ -714,6 +755,7 @@ export default function RssDownloadPage() {
                   options={[
                     { value: 'all', label: '全部' },
                     { value: 'series', label: '剧集' },
+                    { value: 'variety', label: '综艺' },
                     { value: 'movie', label: '电影' },
                   ]}
                 />
@@ -734,6 +776,7 @@ export default function RssDownloadPage() {
               retentionEnabled={Boolean(settings?.retentionCleanupEnabled)}
               retentionDays={settings?.retentionDays ?? 60}
               showRecords={media => void loadRecords(media)}
+              onFollow={media => void followMedia(media)}
               onToggleRetention={(media, keepForever) => void toggleRetention(media, keepForever)}
               onBlock={media => void blockMedia(media)}
               onUnblock={media => void unblockMedia(media)}
@@ -776,7 +819,7 @@ export default function RssDownloadPage() {
               </div>
               <div className={styles.settingPairs}>
                 <Form.Item label="最低发行年份"
-                  extra="早于该年份的剧集将被自动过滤（默认 1995，留空不限制）；勾选后电影（含跨年合集起始年份）一并过滤。">
+                  extra="早于该年份的剧集与综艺将被自动过滤（默认 1995，留空不限制）；勾选后电影（含跨年合集起始年份）一并过滤。">
                   <div className={styles.inlineYearControl}>
                     <Form.Item name="minReleaseYear" noStyle>
                       <InputNumber min={1900} max={2100} precision={0} placeholder="留空不限制" aria-label="最低发行年份" className={styles.yearInput} />
@@ -786,6 +829,19 @@ export default function RssDownloadPage() {
                     </Form.Item>
                   </div>
                 </Form.Item>
+                <Form.Item name="varietyMode" label="新综艺处理策略"
+                  extra="仅对未追更的新综艺生效；已追更综艺继续自动下载新期与全季替换。待追更综艺不做自动清理，需手动删除。">
+                  <Segmented
+                    aria-label="新综艺处理策略"
+                    options={[
+                      { value: 'candidate', label: '收录待追更' },
+                      { value: 'auto', label: '自动下载' },
+                      { value: 'ignore', label: '直接忽略' },
+                    ]}
+                  />
+                </Form.Item>
+              </div>
+              <div className={styles.settingPairs}>
                 <Form.Item name="excludeExtraVideos" label="过滤预告/花絮/样片" valuePropName="checked"
                   extra="选文件时排除预告、花絮、片花及样片（trailer / sample / extra 等）；关闭后仅按视频扩展名与集号选集。">
                   <Switch />
@@ -861,6 +917,9 @@ export default function RssDownloadPage() {
             onEdit={() => openEditMedia(mediaRecords.media)}
           />
           <RecordList key={mediaRecords.media.id} items={mediaRecords.items} loading={mediaRecords.loading}
+            mediaStatus={mediaRecords.media.status}
+            following={mediaBusyId === mediaRecords.media.id}
+            onFollow={() => void followMedia(mediaRecords.media)}
             retryId={retryId} recheckId={recheckId} refresh={() => void loadRecords(mediaRecords.media)}
             retry={id => void updateRecord(id, 'retry')} recheck={id => void updateRecord(id, 'recheck')} />
         </div>}
@@ -962,6 +1021,19 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays, hideNoteIcon =
     </Tooltip>
   ) : null;
 
+  if (media.status === 'candidate') {
+    const count = media.candidateCount ?? 0;
+    const tip = count > 0
+      ? `已收录 ${count} 条候选资源，点击追更后将全部入队下载并持续追更新期`
+      : '待追更综艺，点击追更后后续新期将自动下载';
+    return (
+      <span className={styles.statusCell}>
+        <Tooltip title={tip}>
+          <Tag color="gold">{!hideNoteIcon && count > 0 ? `待追更 · ${count}条` : '待追更'}</Tag>
+        </Tooltip>
+      </span>
+    );
+  }
   if (media.status === 'blocked') {
     const tip = media.statusUpdatedAt ? '屏蔽时间：' + downloadTime(media.statusUpdatedAt) : '已屏蔽，禁止再入库';
     return (
@@ -1037,7 +1109,9 @@ function MediaDetailSummary({ media, retentionEnabled, retentionDays, onEdit }: 
       label: '媒体类型',
       children: isMovie
         ? <Space size={6}><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</Space>
-        : <Tag color="blue">剧集</Tag>,
+        : media.type === 'variety'
+          ? <Tag color="cyan">综艺</Tag>
+          : <Tag color="blue">剧集</Tag>,
     },
     {
       key: 'status',
@@ -1129,12 +1203,13 @@ function MediaDetailSummary({ media, retentionEnabled, retentionDays, onEdit }: 
   );
 }
 
-/** 展示媒体和剧季，提供保留状态、永久保留切换、一键屏蔽与彻底删除管理。 */
-function MediaList({ items, loading, busyId, page, pageSize, onPageChange, emptyText, retentionEnabled, retentionDays, showRecords, onToggleRetention, onBlock, onUnblock, onDelete }: {
+/** 展示媒体和剧季，提供保留状态、待追更一键追更、永久保留切换、一键屏蔽与彻底删除管理。 */
+function MediaList({ items, loading, busyId, page, pageSize, onPageChange, emptyText, retentionEnabled, retentionDays, showRecords, onFollow, onToggleRetention, onBlock, onUnblock, onDelete }: {
   items: DownloadMedia[]; loading: boolean; busyId: string;
   page: number; pageSize: number; onPageChange: (page: number) => void; emptyText: string;
   retentionEnabled: boolean; retentionDays: number;
   showRecords: (media: DownloadMedia) => void;
+  onFollow: (media: DownloadMedia) => void;
   onToggleRetention: (media: DownloadMedia, keepForever: boolean) => void;
   onBlock: (media: DownloadMedia) => void;
   onUnblock: (media: DownloadMedia) => void;
@@ -1153,7 +1228,9 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
             const isCollection = media.type === 'movie' && isMovieCollectionYear(media.releaseYear);
             const typeTag = media.type === 'movie'
               ? <><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</>
-              : <Tag color="blue">剧集</Tag>;
+              : media.type === 'variety'
+                ? <Tag color="cyan">综艺</Tag>
+                : <Tag color="blue">剧集</Tag>;
             if (!secondary) {
               return (
                 <div className={styles.mediaNameRow}>
@@ -1199,13 +1276,36 @@ function MediaList({ items, loading, busyId, page, pageSize, onPageChange, empty
               : ' ' + formatSeasons(media.seasonNumber));
             const deleteConfirm = (
               <Popconfirm title={'确认删除「' + title + '」？'}
-                description={media.status === 'blocked' || media.status === 'cleaned'
-                  ? '将清理可能残留的 qBittorrent 任务与 Jellyfin 媒体，并彻底删除该条媒体记录（不再保留历史或屏蔽记录）。'
-                  : '将删除关联的 qBittorrent 任务、本地文件、Jellyfin 对应媒体及本系统所有下载记录；不保留屏蔽规则，后续 RSS 若再次出现可能重新入库。'}
+                description={media.status === 'candidate'
+                  ? '将删除该待追更综艺及其已收录的全部候选记录；不保留屏蔽规则，后续 RSS 若再次出现可能重新收录。'
+                  : media.status === 'blocked' || media.status === 'cleaned'
+                    ? '将清理可能残留的 qBittorrent 任务与 Jellyfin 媒体，并彻底删除该条媒体记录（不再保留历史或屏蔽记录）。'
+                    : '将删除关联的 qBittorrent 任务、本地文件、Jellyfin 对应媒体及本系统所有下载记录；不保留屏蔽规则，后续 RSS 若再次出现可能重新入库。'}
                 okText="确认删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => onDelete(media)}>
                 <Button type="link" size="small" danger loading={busy}>删除</Button>
               </Popconfirm>
             );
+            if (media.status === 'candidate') {
+              const count = media.candidateCount ?? 0;
+              return (
+                <div className={styles.mediaActions}>
+                  <Button type="link" size="small" aria-label={title + '详情'} onClick={() => showRecords(media)}>详情</Button>
+                  <Popconfirm title={'确认追更「' + title + '」？'}
+                    description={count > 0
+                      ? `将立即把已收录的 ${count} 条候选全部加入下载队列（含全季包时优先全季），并持续自动追更新期。`
+                      : '将切换为追更状态，后续新出现的期数与全季包将自动下载。'}
+                    okText="确认追更" cancelText="取消" onConfirm={() => onFollow(media)}>
+                    <Button type="link" size="small" loading={busy}>追更</Button>
+                  </Popconfirm>
+                  <Popconfirm title={'确认屏蔽「' + title + '」？'}
+                    description="将清空已收录候选，并按中/英文名、季号和年份禁止后续再收录或入库。"
+                    okText="确认屏蔽" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => onBlock(media)}>
+                    <Button type="link" size="small" danger loading={busy}>屏蔽</Button>
+                  </Popconfirm>
+                  {deleteConfirm}
+                </div>
+              );
+            }
             if (media.status === 'blocked') {
               return (
                 <div className={styles.mediaActions}>
@@ -1263,8 +1363,9 @@ function PreviewList({ items, loading }: { items?: DownloadPreview[]; loading: b
           key:item.articleId,
           label:<span className={styles.entryTitle}>{item.displayName ?? item.title}
             {item.analysis?.mediaType === 'movie' && <Tag color="purple">电影</Tag>}
+            {item.analysis?.mediaType === 'variety' && <Tag color="cyan">综艺</Tag>}
             {item.analysis?.mediaType === 'movie' && isMovieCollectionYear(item.analysis.releaseYear) && <Tag color="orange">合集</Tag>}
-            <Tag color={item.status === 'matched' ? 'green' : undefined}>{previewStatus[item.status]}</Tag></span>,
+            <Tag color={item.status === 'matched' ? 'green' : item.status === 'candidate' ? 'gold' : undefined}>{previewStatus[item.status]}</Tag></span>,
           children:<>
             <p>{item.title}</p><p>{item.feedName} · {item.reason}</p>
             {item.analysis && <p>{[
@@ -1284,11 +1385,13 @@ function PreviewList({ items, loading }: { items?: DownloadPreview[]; loading: b
 
 type InlineFilesState = { loading: boolean; items?: DownloadFile[]; error?: string };
 
-/** 展示队列、下载进度、内联文件清单和整季清理结果；展开单条记录时按需加载文件列表。 */
-function RecordList({ items, loading, retryId, recheckId, refresh, retry, recheck }: {
-  items: DownloadRecord[]; loading: boolean; retryId: string; recheckId: string; refresh: () => void;
+/** 展示队列、下载进度、内联文件清单、待追更候选与整季清理结果；展开单条记录时按需加载文件列表。 */
+function RecordList({ items, loading, mediaStatus, following, onFollow, retryId, recheckId, refresh, retry, recheck }: {
+  items: DownloadRecord[]; loading: boolean; mediaStatus: DownloadMedia['status']; following: boolean; onFollow: () => void;
+  retryId: string; recheckId: string; refresh: () => void;
   retry: (id: string) => void; recheck: (id: string) => void;
 }) {
+  const isCandidateMedia = mediaStatus === 'candidate';
   const [filesMap, setFilesMap] = useState<Record<string, InlineFilesState>>({});
   const expandedIds = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -1341,26 +1444,45 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
     }
   }
 
-  return <section className={styles.detailRecordsSection} aria-label="下载记录列表">
+  return <section className={styles.detailRecordsSection} aria-label={isCandidateMedia ? '已收录候选列表' : '下载记录列表'}>
     <div className={styles.detailRecordsHeader}>
       <h4 className={styles.detailSectionTitle}>
-        下载记录
+        {isCandidateMedia ? '已收录候选' : '下载记录'}
         <span className={styles.detailSectionCount}>共 {items.length} 条</span>
       </h4>
-      <Button size="small" icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>刷新</Button>
+      <Space size={8}>
+        {isCandidateMedia && (
+          <Popconfirm
+            title="确认开始追更？"
+            description={items.length > 0
+              ? `将立即把已收录的 ${items.length} 条候选全部加入下载队列（含全季包时优先全季），并持续自动追更新期。`
+              : '将切换为追更状态，后续新期数与全季包将自动下载。'}
+            okText="确认追更"
+            cancelText="取消"
+            onConfirm={onFollow}
+          >
+            <Button type="primary" size="small" loading={following}>
+              {items.length > 0 ? `追更（全部 ${items.length} 条）` : '追更'}
+            </Button>
+          </Popconfirm>
+        )}
+        <Button size="small" icon={<ReloadOutlined />} onClick={handleRefresh} loading={loading}>刷新</Button>
+      </Space>
     </div>
     <List loading={loading} dataSource={items} rowKey="id" pagination={{pageSize:8,hideOnSinglePage:true,showSizeChanger:false}}
-      locale={{emptyText:'暂无下载记录'}} renderItem={record => {
+      locale={{emptyText: isCandidateMedia ? '暂无已收录候选' : '暂无下载记录'}} renderItem={record => {
         const isMovie = record.type === 'movie';
         const isSeason = record.type === 'season';
         const status = record.status;
+        const isCandidate = status === 'candidate';
         const selectionConfirmed = ['added', 'downloading', 'completed'].includes(status) || record.phase === 'starting';
         const related = items.filter(item => item.replacement?.seasonId === record.id);
-        const canShowFiles = Boolean(record.torrentHash && record.replacement?.status !== 'removed');
+        const canShowFiles = Boolean(!isCandidate && record.torrentHash && record.replacement?.status !== 'removed');
         const fileState = filesMap[record.id];
         const selectedCount = fileState?.items?.filter(file => file.priority > 0).length ?? 0;
-        const canRecheck = record.replacement?.status !== 'removed'
+        const canRecheck = !isCandidate && record.replacement?.status !== 'removed'
           && ['submitting', 'needs_review', 'added', 'downloading', 'completed'].includes(status);
+        const safeRssLink = record.rssLink && /^https?:\/\//i.test(record.rssLink) ? record.rssLink : null;
 
         return <List.Item><Collapse size="small" className={styles.entry} onChange={keys => {
           const open = Array.isArray(keys) ? keys.includes(record.id) : keys === record.id;
@@ -1376,7 +1498,7 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
           key:record.id,
           label:<span className={styles.entryTitle}>{record.displayName ?? record.rssName ?? '手动添加'}
             <Tag color={isMovie ? 'purple' : isSeason ? 'processing' : undefined}>{isMovie ? '电影' : isSeason ? '全集' : '分集'}</Tag>
-            {record.replacement?.status !== 'removed' && <Tag>{downloadStatus[status]}</Tag>}
+            {record.replacement?.status !== 'removed' && <Tag color={isCandidate ? 'gold' : undefined}>{downloadStatus[status]}</Tag>}
             {record.replacement && <Tag color={record.replacement.status === 'verified' ? 'green' : undefined}>{replacementStatus[record.replacement.status]}</Tag>}</span>,
           extra:record.createdAt ? <time className={styles.recordTime} dateTime={record.createdAt}>{downloadTime(record.createdAt)}</time> : undefined,
           children:<div className={styles.entryBody}>
@@ -1386,8 +1508,8 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
                 {isMovie
                   ? <><strong>下载方式</strong> 默认全文件下载</>
                   : record.episodes
-                    ? <><strong>{selectionConfirmed ? '已选集号' : '计划集号'}</strong> {downloadEpisodes(record.seasonNumber, record.episodes)}</>
-                    : '待核对文件'}
+                    ? <><strong>{isCandidate ? '已收录期/集号' : selectionConfirmed ? '已选集号' : '计划集号'}</strong> {downloadEpisodes(record.seasonNumber, record.episodes)}</>
+                    : isSeason ? '整季候选（待核对文件）' : '待核对文件'}
               </span>
               {(status === 'failed' || canRecheck) && (
                 <Space size={6} wrap>
@@ -1396,7 +1518,12 @@ function RecordList({ items, loading, retryId, recheckId, refresh, retry, rechec
                 </Space>
               )}
             </div>
-            <p>{record.source === 'manual' ? '手动添加' : record.rssName}</p>
+            <p>
+              {record.source === 'manual' ? '手动添加' : record.rssName}
+              {safeRssLink && (
+                <> · <a href={safeRssLink} target="_blank" rel="noreferrer">查看源站详情</a></>
+              )}
+            </p>
             {record.reason && <p>{record.reason}</p>}
             {record.message && <Alert type="info" showIcon title={record.message} />}
             {record.replacement && <p>{record.replacement.reason}</p>}

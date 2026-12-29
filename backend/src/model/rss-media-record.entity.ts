@@ -2,7 +2,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn } 
 import { RssMedia } from './rss-media.entity';
 
 export type RssDownloadType = 'episode' | 'season' | 'movie';
-export type RssDownloadStatus = 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
+export type RssDownloadStatus = 'candidate' | 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
 
 /** 保存种子命中、选集和队列状态，关联媒体取得作品和剧季信息。 */
 @Entity('rss_downloads')

@@ -489,7 +489,8 @@ test('deleting the last season record clears the media flag', async () => {
     {id:'second',mediaId:media.id,type:'season',status:'added',createdAt:new Date('2026-12-02T00:00:00Z')},
     {id:'episode',mediaId:media.id,type:'episode',status:'added'},
   ];
-  const matches = (row,criteria) => Object.entries(criteria).every(([key,value])=>row[key]===value);
+  const matches = (row, criteria) => Object.entries(criteria).every(([key, value]) =>
+    value && typeof value === 'object' && value._type === 'not' ? row[key] !== value.value : row[key] === value);
   const downloads = {
     findOneBy: async criteria=>records.find(row=>matches(row,criteria)),
     delete: async criteria=>records.splice(records.findIndex(row=>matches(row,criteria)),1),
@@ -1482,4 +1483,132 @@ test('updateMediaMetadata validates 4 elements, normalizes ranges, rejects dupli
   await assert.rejects(() => service.updateMediaMetadata('missing', {
     nameZh: '不存在', name: null, releaseYear: '2026', seasonNumber: '01',
   }), /媒体记录不存在/);
+});
+
+test('followMedia promotes episode or season candidates to pending, validates categories, and guards retention/delete/list boundaries', async () => {
+  const mediaMap = new Map([
+    ['v-ep', {
+      id: 'v-ep', type: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01',
+      isEnded: false, createdAt: new Date('2026-12-20T00:00:00.000Z'), endedAt: null,
+      status: 'candidate', statusUpdatedAt: null, cleanupNote: null, rootDir: null, mixedDir: null, description: null,
+    }],
+    ['v-season', {
+      id: 'v-season', type: 'variety', name: 'Singer', nameZh: '歌手', releaseYear: '2026', seasonNumber: '01',
+      isEnded: false, createdAt: new Date('2026-12-20T00:00:00.000Z'), endedAt: null,
+      status: 'candidate', statusUpdatedAt: null, cleanupNote: null, rootDir: null, mixedDir: null, description: null,
+    }],
+    ['v-empty', {
+      id: 'v-empty', type: 'variety', name: 'Empty Show', nameZh: '空候选', releaseYear: '2026', seasonNumber: '01',
+      isEnded: false, createdAt: new Date('2026-12-20T00:00:00.000Z'), endedAt: null,
+      status: 'candidate', statusUpdatedAt: null, cleanupNote: null, rootDir: null, mixedDir: null, description: null,
+    }],
+  ]);
+  const downloads = [
+    { id: 'c-ep-1', mediaId: 'v-ep', type: 'episode', episodes: '01', title: 'EP1', rssName: 'FeedA', rssLink: 'https://example.invalid/p1', torrentURL: 'https://example.invalid/1.torrent', torrentHash: null, source: 'rss', status: 'candidate', message: null, reason: 'r1', createdAt: new Date('2026-12-21T00:00:00.000Z') },
+    { id: 'c-ep-2', mediaId: 'v-ep', type: 'episode', episodes: '02', title: 'EP2', rssName: 'FeedA', rssLink: 'https://example.invalid/p2', torrentURL: 'https://example.invalid/2.torrent', torrentHash: null, source: 'rss', status: 'candidate', message: null, reason: 'r2', createdAt: new Date('2026-12-22T00:00:00.000Z') },
+    { id: 'c-s-ep1', mediaId: 'v-season', type: 'episode', episodes: '01', title: 'S-EP1', rssName: 'FeedA', rssLink: null, torrentURL: 'https://example.invalid/s1.torrent', torrentHash: null, source: 'rss', status: 'candidate', message: null, reason: 'r3', createdAt: new Date('2026-12-21T00:00:00.000Z') },
+    { id: 'c-s-pack', mediaId: 'v-season', type: 'season', episodes: '', title: 'S-PACK', rssName: 'FeedA', rssLink: null, torrentURL: 'https://example.invalid/spack.torrent', torrentHash: null, source: 'rss', status: 'candidate', message: null, reason: 'r4', createdAt: new Date('2026-12-25T00:00:00.000Z') },
+  ];
+  let qbCategories = ['episodes', 'seasons'];
+  let prefSettings = { episodeCategory: 'episodes', seasonCategory: 'seasons' };
+  const deliveredUrls = [];
+
+  const matchesWhere = (row, where) => Object.entries(where ?? {}).every(([key, value]) => {
+    if (value && typeof value === 'object' && value._type === 'in') return value.value.includes(row[key]);
+    if (value && typeof value === 'object' && value._type === 'not') return row[key] !== value.value;
+    return row[key] === value;
+  });
+  const mediaRepo = {
+    find: async () => [...mediaMap.values()],
+    findOneBy: async ({ id }) => mediaMap.get(id) ?? null,
+    update: async ({ id }, patch) => { Object.assign(mediaMap.get(id), patch); },
+  };
+  const recordRepo = {
+    find: async ({ where } = {}) => downloads.filter(row => matchesWhere(row, where)),
+    findOneBy: async ({ id }) => downloads.find(row => row.id === id) ?? null,
+    update: async (where, patch) => {
+      downloads.filter(row => matchesWhere(row, where)).forEach(row => Object.assign(row, patch));
+    },
+    delete: async where => {
+      for (let i = downloads.length - 1; i >= 0; i--) {
+        if (matchesWhere(downloads[i], where)) downloads.splice(i, 1);
+      }
+    },
+    createQueryBuilder: () => {
+      const counts = new Map();
+      for (const row of downloads) {
+        if (row.status === 'candidate') counts.set(row.mediaId, (counts.get(row.mediaId) ?? 0) + 1);
+      }
+      return {
+        select: function () { return this; },
+        addSelect: function () { return this; },
+        where: function () { return this; },
+        andWhere: function () { return this; },
+        groupBy: function () { return this; },
+        getRawMany: async () => [...counts.entries()].map(([mediaId, count]) => ({ mediaId, count: String(count) })),
+      };
+    },
+  };
+  const getRepository = entity => entity.name === 'SystemConfig'
+    ? { findOne: async () => ({}) }
+    : entity.name === 'RssMedia' ? mediaRepo : recordRepo;
+  const database = {
+    getRepository: async entity => getRepository(entity),
+    withAdvisoryLock: async (_lock, work) => work(),
+    transaction: async work => work({ getRepository }),
+  };
+  const service = new RssDownloadQueueService(
+    database,
+    {},
+    { snapshot: async () => ({ settings: prefSettings, options: [] }) },
+    { connect: async () => ({ categories: async () => qbCategories, torrents: async () => assert.fail('candidate should not query torrents') }) },
+    { getMany: async () => new Map(), delete: async () => {} },
+    { deliver: async urls => { deliveredUrls.push(...urls); return new Set(); }, queue: { view: async () => undefined, discard: async () => {} } },
+  );
+
+  // 1. listMedia 聚合 candidateCount；list() 排除 candidate；listMediaRecords() 跳过 qB 查进度并带回 rssLink。
+  const listed = await service.listMedia();
+  assert.equal(listed.items.find(item => item.id === 'v-ep').candidateCount, 2);
+  assert.equal(listed.items.find(item => item.id === 'v-season').candidateCount, 2);
+  assert.equal(listed.items.find(item => item.id === 'v-empty').candidateCount, 0);
+  assert.deepEqual((await service.list()).items, []);
+  const detail = await service.listMediaRecords('v-ep');
+  assert.equal(detail.items.length, 2);
+  assert.equal(detail.items[0].rssLink, 'https://example.invalid/p1');
+
+  // 2. candidate 状态不允许设永久保留、不允许单条删全集候选。
+  await assert.rejects(() => service.updateMediaRetention('v-ep', { keepForever: true }), /待追更/);
+  await assert.rejects(() => service.deleteSeasonRecord('c-s-pack'), /待追更候选/);
+
+  // 3. 分类失效时拦截追更，媒体与候选状态保持不变。
+  qbCategories = ['seasons'];
+  await assert.rejects(() => service.followMedia('v-ep'), /分集分类/);
+  assert.equal(mediaMap.get('v-ep').status, 'candidate');
+  assert.equal(downloads.find(row => row.id === 'c-ep-1').status, 'candidate');
+
+  // 4. 分集候选追更：全部晋升为 pending 并投递 Redis；重复追更返回 409。
+  qbCategories = ['episodes', 'seasons'];
+  const followedEp = await service.followMedia('v-ep');
+  assert.equal(followedEp.media.status, 'active');
+  assert.equal(followedEp.queuedCount, 2);
+  assert.equal(followedEp.skippedCount, 0);
+  assert.deepEqual(deliveredUrls, ['https://example.invalid/1.torrent', 'https://example.invalid/2.torrent']);
+  assert.ok(downloads.filter(row => row.mediaId === 'v-ep').every(row => row.status === 'pending'));
+  await assert.rejects(() => service.followMedia('v-ep'), /不处于待追更状态/);
+
+  // 5. 全季候选优先追更：仅保留全季记录并置 isEnded=true / endedAt，删掉旧单期候选。
+  deliveredUrls.length = 0;
+  const followedSeason = await service.followMedia('v-season');
+  assert.equal(followedSeason.media.status, 'active');
+  assert.equal(followedSeason.media.isEnded, true);
+  assert.ok(followedSeason.media.endedAt instanceof Date);
+  assert.equal(followedSeason.queuedCount, 1);
+  assert.equal(followedSeason.skippedCount, 1);
+  assert.deepEqual(deliveredUrls, ['https://example.invalid/spack.torrent']);
+  assert.deepEqual(downloads.filter(row => row.mediaId === 'v-season').map(row => [row.id, row.status]), [['c-s-pack', 'pending']]);
+
+  // 6. 无候选的待追更媒体仍可转为 active 等待后续新期自动下载。
+  const followedEmpty = await service.followMedia('v-empty');
+  assert.equal(followedEmpty.media.status, 'active');
+  assert.equal(followedEmpty.queuedCount, 0);
 });

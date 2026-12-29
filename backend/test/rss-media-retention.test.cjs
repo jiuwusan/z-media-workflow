@@ -864,3 +864,40 @@ test('deleteMedia removes qBittorrent torrents, records, Jellyfin items, and rss
   // 6. 媒体不存在返回 404。
   await assert.rejects(() => h.service.deleteMedia('non-existent'), /不存在/);
 });
+
+test('blockMedia and deleteMedia clean candidate variety records without calling Jellyfin', async () => {
+  const blockH = createHarness({
+    mediaList: [{
+      id: 'v-cand-block', type: 'variety', name: 'Show A', nameZh: '待追更A',
+      releaseYear: '2026', seasonNumber: '01', isEnded: false, endedAt: null,
+      status: 'candidate', statusUpdatedAt: null, cleanupNote: null,
+    }],
+    recordsList: [
+      { id: 'c-1', mediaId: 'v-cand-block', type: 'episode', source: 'rss', status: 'candidate', rssName: 'FeedA', torrentHash: null, createdAt: endedRecent },
+    ],
+    jellyfinState: 'offline',
+  });
+  const blocked = await blockH.service.blockMedia('v-cand-block', now);
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.deletedRecords, 1);
+  assert.equal(blocked.cleanupNote, null);
+  assert.equal(blockH.records.length, 0);
+
+  const deleteH = createHarness({
+    mediaList: [{
+      id: 'v-cand-del', type: 'variety', name: 'Show B', nameZh: '待追更B',
+      releaseYear: '2026', seasonNumber: '01', isEnded: false, endedAt: null,
+      status: 'candidate', statusUpdatedAt: null, cleanupNote: null,
+    }],
+    recordsList: [
+      { id: 'c-2', mediaId: 'v-cand-del', type: 'episode', source: 'rss', status: 'candidate', rssName: 'FeedA', torrentHash: null, createdAt: endedRecent },
+    ],
+    jellyfinState: 'offline',
+  });
+  const deleted = await deleteH.service.deleteMedia('v-cand-del');
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.deletedRecords, 1);
+  assert.equal(deleted.cleanupNote, null);
+  assert.equal(deleteH.media.has('v-cand-del'), false);
+  assert.equal(deleteH.records.length, 0);
+});
