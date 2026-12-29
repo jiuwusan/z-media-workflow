@@ -7,9 +7,9 @@
 .panel > .heading { margin-bottom: 12px; }
 .configPanel { width: 100%; }
 .recordActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 12px; }
-.recordFilters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
-.mediaSearch { width: min(100%, 280px); }
-.recordButtons { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.recordFilters { flex: 1 1 360px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
+.mediaSearch { width: 260px; max-width: 100%; flex: 0 1 260px; }
+.recordButtons { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
 .activeToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 12px; margin-bottom: 14px; }
 .activeSummary { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; font-variant-numeric: tabular-nums; }
 .activeSummary strong { font-size: 14px; color: var(--ink); }
@@ -130,6 +130,6 @@
 }
 @media (max-width: 640px) {
   .settingPairs, .settingTriples { grid-template-columns: minmax(0, 1fr); }
-  .recordFilters { width: 100%; }
-  .mediaSearch { width: 100%; }
+  .recordFilters { flex: 1 1 100%; width: 100%; }
+  .mediaSearch { width: 100%; flex: 1 1 100%; }
 }

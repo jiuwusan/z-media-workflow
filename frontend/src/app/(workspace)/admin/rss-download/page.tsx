@@ -644,7 +644,6 @@ export default function RssDownloadPage() {
                   className={styles.mediaSearch}
                 />
                 <Segmented<MediaTypeFilter>
-                  size="small"
                   aria-label="筛选媒体类型"
                   value={mediaTypeFilter}
                   onChange={value => {
