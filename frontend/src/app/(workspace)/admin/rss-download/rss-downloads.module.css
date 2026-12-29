@@ -80,6 +80,7 @@
 .recordTime { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .statusCell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .statusCell :global(.ant-tag) { margin-inline-end: 0; }
+.statusMeta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .statusNoteIcon { color: #d97706; cursor: help; }
 .mediaActions { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px 6px; }
 .mediaActions :global(.ant-btn-link) { padding-inline: 4px; }

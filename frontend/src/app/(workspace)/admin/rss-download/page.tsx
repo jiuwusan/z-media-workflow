@@ -1029,8 +1029,9 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays, hideNoteIcon =
     return (
       <span className={styles.statusCell}>
         <Tooltip title={tip}>
-          <Tag color="gold">{!hideNoteIcon && count > 0 ? `待追更 · ${count}条` : '待追更'}</Tag>
+          <Tag color="geekblue">待追更</Tag>
         </Tooltip>
+        {!hideNoteIcon && count > 0 && <span className={styles.statusMeta}>{count} 条</span>}
       </span>
     );
   }
@@ -1048,7 +1049,8 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays, hideNoteIcon =
     const tip = media.statusUpdatedAt ? '删除时间：' + downloadTime(media.statusUpdatedAt) : '已完成到期清理';
     return (
       <span className={styles.statusCell}>
-        <Tooltip title={tip}><Tag>{day === '-' ? '已删除' : '已删除 · ' + day}</Tag></Tooltip>
+        <Tooltip title={tip}><Tag>已删除</Tag></Tooltip>
+        {day !== '-' && <span className={styles.statusMeta}>{day}</span>}
         {noteIcon}
       </span>
     );
@@ -1066,8 +1068,9 @@ function MediaStatusTag({ media, retentionEnabled, retentionDays, hideNoteIcon =
       return (
         <span className={styles.statusCell}>
           <Tooltip title={'完结时间：' + downloadTime(media.endedAt) + '，满 ' + retentionDays + ' 天后清理'}>
-            <Tag color="warning">{targetDay ? '待删除 · ' + targetDay : '待删除'}</Tag>
+            <Tag color="warning">待删除</Tag>
           </Tooltip>
+          {targetDay && <span className={styles.statusMeta}>{targetDay}</span>}
           {noteIcon}
         </span>
       );
@@ -1365,7 +1368,7 @@ function PreviewList({ items, loading }: { items?: DownloadPreview[]; loading: b
             {item.analysis?.mediaType === 'movie' && <Tag color="purple">电影</Tag>}
             {item.analysis?.mediaType === 'variety' && <Tag color="cyan">综艺</Tag>}
             {item.analysis?.mediaType === 'movie' && isMovieCollectionYear(item.analysis.releaseYear) && <Tag color="orange">合集</Tag>}
-            <Tag color={item.status === 'matched' ? 'green' : item.status === 'candidate' ? 'gold' : undefined}>{previewStatus[item.status]}</Tag></span>,
+            <Tag color={item.status === 'matched' ? 'green' : item.status === 'candidate' ? 'geekblue' : undefined}>{previewStatus[item.status]}</Tag></span>,
           children:<>
             <p>{item.title}</p><p>{item.feedName} · {item.reason}</p>
             {item.analysis && <p>{[
@@ -1498,7 +1501,7 @@ function RecordList({ items, loading, mediaStatus, following, onFollow, retryId,
           key:record.id,
           label:<span className={styles.entryTitle}>{record.displayName ?? record.rssName ?? '手动添加'}
             <Tag color={isMovie ? 'purple' : isSeason ? 'processing' : undefined}>{isMovie ? '电影' : isSeason ? '全集' : '分集'}</Tag>
-            {record.replacement?.status !== 'removed' && <Tag color={isCandidate ? 'gold' : undefined}>{downloadStatus[status]}</Tag>}
+            {record.replacement?.status !== 'removed' && <Tag color={isCandidate ? 'geekblue' : undefined}>{downloadStatus[status]}</Tag>}
             {record.replacement && <Tag color={record.replacement.status === 'verified' ? 'green' : undefined}>{replacementStatus[record.replacement.status]}</Tag>}</span>,
           extra:record.createdAt ? <time className={styles.recordTime} dateTime={record.createdAt}>{downloadTime(record.createdAt)}</time> : undefined,
           children:<div className={styles.entryBody}>
