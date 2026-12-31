@@ -524,17 +524,17 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
 
     <section className={'surface ' + styles.panel} aria-label="识别记录">
       <div className={styles.recordsHeader}>
-        <h2>识别记录</h2>
+        <Segmented<RecordViewMode>
+          aria-label="识别记录视图"
+          className={styles.viewSwitcher}
+          value={viewMode}
+          onChange={setRecognitionViewMode}
+          options={[
+            { value: 'poster', icon: <AppstoreOutlined aria-hidden="true" />, label: '海报墙' },
+            { value: 'list', icon: <UnorderedListOutlined aria-hidden="true" />, label: '列表' },
+          ]}
+        />
         <div className={styles.recordsToolbar}>
-          <Segmented<RecordViewMode>
-            aria-label="识别记录视图"
-            value={viewMode}
-            onChange={setRecognitionViewMode}
-            options={[
-              { value: 'poster', icon: <AppstoreOutlined aria-hidden="true" />, label: '海报墙' },
-              { value: 'list', icon: <UnorderedListOutlined aria-hidden="true" />, label: '列表' },
-            ]}
-          />
           <Input.Search
             allowClear
             aria-label="搜索识别记录"
