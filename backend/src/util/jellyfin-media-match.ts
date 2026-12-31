@@ -142,6 +142,29 @@ export function extractPathSeasons(relativePath: string): string[] {
   return [...seasons].sort((a, b) => a - b).map(season => String(season).padStart(2, '0'));
 }
 
+/** 核对电影媒体库相对路径是否匹配成人(AV)记录的顶层目录或明确番号（带词边界忽略大小写）。 */
+export function pathMatchesAvCode(relativePath: string, code: string | null, rootDir?: string | null): boolean {
+  const cleanedRel = relativePath.trim().replaceAll('\\', '/').replace(/^\/+/u, '');
+  if (!cleanedRel) return false;
+  const topSegment = cleanedRel.split('/')[0]?.trim();
+  if (rootDir?.trim() && topSegment === rootDir.trim()) return true;
+
+  const normalizedCode = code?.trim().toUpperCase();
+  if (!normalizedCode) return false;
+
+  const fc2Match = /^FC2-PPV-(\d{5,7})$/u.exec(normalizedCode);
+  if (fc2Match) {
+    return new RegExp(`(?<![a-z0-9])FC2[\\s._-]*(?:PPV[\\s._-]*)?${fc2Match[1]}(?![a-z0-9])`, 'iu').test(cleanedRel);
+  }
+
+  const parts = normalizedCode
+    .split('-')
+    .filter(Boolean)
+    .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!parts.length) return false;
+  return new RegExp(`(?<![a-z0-9])${parts.join('[\\s._-]*')}(?![a-z0-9])`, 'iu').test(cleanedRel);
+}
+
 /** 判断两个升序两位季号数组是否完全一致。 */
 export function sameSeasonSet(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);

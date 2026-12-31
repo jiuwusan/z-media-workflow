@@ -126,14 +126,40 @@
 .notificationCommand pre { margin: 6px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .notificationCommand p { margin: 6px 0 0; color: var(--muted); }
 .notificationForm { border-top: 1px solid var(--line); padding-top: 16px; }
+.libraryFilter { width: 176px; flex: 0 1 176px; }
+.rulesToolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin-bottom: 14px; }
+.rulesSummary { font-size: 13px; color: var(--muted); line-height: 1.5; }
+.rulesActions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rulePriorityCell { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.rulePriorityNumber { font-weight: 600; color: var(--ink); min-width: 24px; }
+.ruleOrderButtons { display: inline-flex; align-items: center; gap: 2px; }
+.rulePrimaryCell { display: grid; gap: 4px; min-width: 0; }
+.ruleNameLine { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.ruleSubLine { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.ruleSubLine :global(.ant-tag), .ruleNameLine :global(.ant-tag), .ruleTagsLine :global(.ant-tag) { margin-inline-end: 0; }
+.ruleTagsLine { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.ruleCode { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface-subtle); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--ink); }
+.ruleDrawerForm { display: grid; gap: 14px; min-width: 0; }
+.ruleSection { padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-subtle); }
+.ruleSectionTitle { margin: 0 0 12px; padding-bottom: 8px; border-bottom: 1px dashed var(--line); font-size: 14px; font-weight: 600; color: var(--ink); }
+.ruleSection :global(.ant-form-item:last-child) { margin-bottom: 0; }
+.ruleLabelBar { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ruleLabelLinks { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 400; }
+.specSelectGroups { display: grid; gap: 10px; }
+.specSelectGroup { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); display: grid; gap: 8px; }
+.specSelectHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: var(--ink); }
+.specSelectHead :global(.ant-tag) { margin-inline-end: 0; }
+.specCheckboxList { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.ruleDrawerFooter { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 767px) {
   .panel { padding: 12px; }
   .settingPairs, .settingTriples { column-gap: 8px; }
   .notificationEvents { grid-template-columns: minmax(0, 1fr); }
   .notificationForm .notificationEvents { gap: 0; }
+  .ruleSection { padding: 12px; }
 }
 @media (max-width: 640px) {
   .settingPairs, .settingTriples { grid-template-columns: minmax(0, 1fr); }
   .recordFilters { flex: 1 1 100%; width: 100%; }
-  .mediaSearch { width: 100%; flex: 1 1 100%; }
+  .mediaSearch, .libraryFilter { width: 100%; flex: 1 1 100%; }
 }

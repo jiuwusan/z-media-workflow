@@ -92,8 +92,9 @@ function describeActiveState(item: ActiveDownloadItem): ActiveStateBadge {
   }
 }
 
-/** 组合任务主标题中的媒体年份（电影）或季集标识（剧集）。 */
+/** 组合任务主标题中的媒体年份（电影）或季集标识（剧集）；成人(AV)以番号为主标题无需附加季集。 */
 function taskMetaLabel(item: ActiveDownloadItem): string {
+  if (item.type === 'av') return '';
   if (item.type === 'movie') {
     const year = formatReleaseYear(item.releaseYear);
     return year === '-' ? '' : year;
@@ -205,11 +206,18 @@ export function RssActiveDownloads({
                 const sourceLabel = item.source === 'manual' ? '手动添加' : (item.rssName ?? 'RSS 订阅');
                 const metaLabel = taskMetaLabel(item);
                 const isCollection = item.type === 'movie' && isMovieCollectionYear(item.releaseYear);
-                const typeTag = item.type === 'movie'
-                  ? <><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</>
-                  : item.type === 'season'
-                    ? <Tag color="processing">全集</Tag>
-                    : <Tag>分集</Tag>;
+                const typeTag = item.type === 'av'
+                  ? <Tag color="magenta">成人 (AV)</Tag>
+                  : item.type === 'movie'
+                    ? <><Tag color="purple">电影</Tag>{isCollection && <Tag color="orange">合集</Tag>}</>
+                    : item.type === 'season'
+                      ? <Tag color="processing">全集</Tag>
+                      : <Tag>分集</Tag>;
+                const routeParts = [
+                  item.jellyfinLibraryName ? `库: ${item.jellyfinLibraryName}` : null,
+                  item.qbCategory ? `分类: ${item.qbCategory}` : null,
+                  sourceLabel,
+                ].filter(Boolean).join(' · ');
                 return (
                   <div className={styles.activeTaskCell}>
                     <div className={styles.activeTaskTitleRow}>
@@ -218,7 +226,7 @@ export function RssActiveDownloads({
                       {typeTag}
                     </div>
                     <div className={styles.mediaNameSecondary}>
-                      {item.title ? `${item.title} · ${sourceLabel}` : sourceLabel}
+                      {item.title ? `${item.title} · ${routeParts}` : routeParts}
                     </div>
                   </div>
                 );

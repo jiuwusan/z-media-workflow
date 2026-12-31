@@ -31,11 +31,19 @@ import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { parseEpisodeNumberFromPath } from '../util/episode-number';
 import { extractPathYears, relativeMovieLibraryPath, relativeSeriesLibraryPath } from '../util/jellyfin-media-match';
-import { completionJobsKey, manualDueKey, manualRecognitionMember, mediaRecognitionLibraryLock } from '../util/media-completion-queue';
+import { completedContentPath, libraryForSavePath, relatedMediaPath } from '../util/media-completion-path';
+import {
+  categoryRelocationsKey,
+  completionJobsKey,
+  manualDueKey,
+  manualRecognitionMember,
+  mediaRecognitionLibraryLock,
+} from '../util/media-completion-queue';
+import type { CategoryRelocationRecord } from '../util/media-completion-queue';
 import { downloadRemotePoster } from '../util/rss-description';
 import type { DownloadedPoster } from '../util/rss-description';
 import { isMainTorrentVideo } from '../util/rss-download-files';
-import { hasOwnContentPath } from '../util/rss-download-replacement';
+import { hasOwnContentPath, storageOverlaps } from '../util/rss-download-replacement';
 import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
@@ -906,11 +914,148 @@ export class MediaRecognitionService {
     }
   }
 
+  /** 收尾处理规则修改 qb_category 触发的 Auto TMM 目录迁移：待脱离 moving 后防重叠删除旧 Jellyfin 条目、标记旧识别记录为 removed 并刷新新旧媒体库。 */
+  async reconcileCategoryRelocations(
+    client: JellyfinClient,
+    allLibraries?: RecognitionLibrary[],
+    filterLibraryId?: string,
+  ): Promise<number> {
+    if (!this.qbittorrent || typeof this.redis?.evaluate !== 'function') return 0;
+    const raw = await this.redis.evaluate("return redis.call('HGETALL', KEYS[1])", [categoryRelocationsKey], []);
+    if (!Array.isArray(raw) || raw.length === 0) return 0;
+
+    const records: CategoryRelocationRecord[] = [];
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      const hash = String(raw[i]);
+      try {
+        const parsed = JSON.parse(String(raw[i + 1])) as CategoryRelocationRecord;
+        if (!parsed?.torrentHash) continue;
+        if (filterLibraryId && parsed.oldLibraryId !== filterLibraryId && parsed.newLibraryId !== filterLibraryId) {
+          continue;
+        }
+        records.push({ ...parsed, torrentHash: hash });
+      } catch {
+        await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [categoryRelocationsKey], [hash]).catch(() => undefined);
+      }
+    }
+    if (!records.length) return 0;
+
+    let qb: QBittorrentDownloadClient;
+    let allTorrents: QBittorrentQueueTorrent[];
+    let libraries: RecognitionLibrary[];
+    try {
+      qb = await this.qbittorrent.connect();
+      [allTorrents, libraries] = await Promise.all([
+        qb.torrents(),
+        allLibraries ? Promise.resolve(allLibraries) : (typeof client.libraries === 'function' ? client.libraries() : Promise.resolve([])),
+      ]);
+    } catch {
+      this.logger.warn('分类迁移收尾暂无法读取 qBittorrent 或 Jellyfin 媒体库，保留待下次检查重试');
+      return 0;
+    }
+
+    const itemsByLibraryId = new Map<string, Array<{ id: string; name: string; path: string | null }>>();
+    const loadLibraryItems = async (library: RecognitionLibrary) => {
+      const cached = itemsByLibraryId.get(library.id);
+      if (cached) return cached;
+      const items = library.mediaType === 'movie'
+        ? (typeof client.listMovies === 'function' ? await client.listMovies(library.id) : [])
+        : (typeof client.listSeries === 'function' ? await client.listSeries(library.id) : []);
+      itemsByLibraryId.set(library.id, items);
+      return items;
+    };
+
+    const recordRepo = await this.database.getRepository(MediaRecognitionRecord);
+    const librariesToRefresh = new Set<string>();
+    let cleanedCount = 0;
+
+    for (const rec of records) {
+      const torrent = allTorrents.find(item => item.hash === rec.torrentHash);
+      // 仍在后台搬运中的大文件种子保持在 Redis 中，留待下一轮检查。
+      if (torrent?.state === 'moving') continue;
+
+      const oldCompleted = (completedContentPath(rec.oldSavePath, rec.oldContentPath) ?? rec.oldContentPath).trim();
+      const newCompleted = torrent
+        ? ((torrent.savePath && torrent.contentPath ? completedContentPath(torrent.savePath, torrent.contentPath) : null) ?? torrent.contentPath ?? '').trim()
+        : '';
+
+      // 新旧分类指向同一物理目录、路径未发生实质变化时，直接清除待收尾快照，不动 Jellyfin。
+      if (torrent && oldCompleted && newCompleted && storageOverlaps(oldCompleted, newCompleted)) {
+        await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [categoryRelocationsKey], [rec.torrentHash]);
+        continue;
+      }
+
+      // 若共享同一 .Mixed 旧目录的其他分集种子尚未搬离，暂缓删除旧条目。
+      const stillOccupiedByLiveTorrent = Boolean(oldCompleted) && allTorrents.some(live => {
+        const liveCompleted = ((live.savePath && live.contentPath ? completedContentPath(live.savePath, live.contentPath) : null) ?? live.contentPath ?? '').trim();
+        return Boolean(liveCompleted && storageOverlaps(oldCompleted, liveCompleted));
+      });
+      if (stillOccupiedByLiveTorrent) continue;
+
+      let oldCleanedOk = true;
+      const oldLibrary = libraries.find(item => item.id === rec.oldLibraryId);
+      if (oldLibrary && oldCompleted) {
+        try {
+          const libItems = await loadLibraryItems(oldLibrary);
+          const matches = libItems.filter(item =>
+            item.path
+            && relatedMediaPath(oldCompleted, item.path)
+            && !allTorrents.some(live => live.contentPath && storageOverlaps(item.path!, live.contentPath)));
+          for (const oldItem of matches) {
+            try {
+              await client.deleteItem(oldItem.id);
+            } catch (error) {
+              if (!(error instanceof JellyfinHttpError && error.upstreamStatus === 404)) {
+                oldCleanedOk = false;
+                this.logger.warn(`清理分类迁移后的 Jellyfin 旧条目 ${oldItem.id} 失败，保留待下次检查重试`);
+                continue;
+              }
+            }
+            await recordRepo.update(
+              { jellyfinItemId: oldItem.id },
+              { status: 'removed', message: '规则保存分类变更移动目录，旧路径条目已从 Jellyfin 移除' },
+            ).catch(() => undefined);
+            cleanedCount++;
+          }
+          librariesToRefresh.add(oldLibrary.id);
+        } catch {
+          oldCleanedOk = false;
+          this.logger.warn(`读取媒体库 ${oldLibrary.id} 清理迁移旧条目失败，保留待下次检查重试`);
+        }
+      }
+      if (!oldCleanedOk) continue;
+
+      if (torrent) {
+        if (rec.newLibraryId) librariesToRefresh.add(rec.newLibraryId);
+        const inferredLibrary = torrent.savePath ? libraryForSavePath(libraries, torrent.savePath) : undefined;
+        if (inferredLibrary) librariesToRefresh.add(inferredLibrary.id);
+      }
+
+      await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [categoryRelocationsKey], [rec.torrentHash]);
+    }
+
+    if (librariesToRefresh.size > 0 && typeof client.refreshLibrary === 'function') {
+      for (const libId of librariesToRefresh) {
+        await client.refreshLibrary(libId).catch(() => undefined);
+      }
+      const { refreshWaitSeconds } = await this.settings();
+      if (refreshWaitSeconds > 0) {
+        await new Promise(resolve => setTimeout(resolve, refreshWaitSeconds * 1000));
+      }
+    }
+
+    return cleanedCount;
+  }
+
   /** 正常完成或记录失败，已提交分页位置可以在下一次检查复用。 */
   private async run(library: RecognitionLibrary, client: JellyfinClient, task: RecognitionCheck, focus: JellyfinMedia[] = []) {
     let output: RecognitionCheck;
     const checkStartedAt = new Date();
     try {
+      if (task.trigger === 'manual') {
+        const cleanedRelocations = await this.reconcileCategoryRelocations(client, undefined, library.id).catch(() => 0);
+        task.removed += cleanedRelocations;
+      }
       await this.register(library, task, focus);
       await this.scan(library, client, task);
       await this.recognizePending(library, client, task, focus.map(item => item.id));

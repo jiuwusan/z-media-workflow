@@ -77,6 +77,7 @@ export class QBittorrentDownloadClient {
         progress, ...(size !== undefined ? { size } : {}), ...(amountLeft !== undefined ? { amountLeft } : {}),
         ...(dlSpeed !== undefined ? { dlSpeed } : {}), ...(eta !== undefined ? { eta } : {}),
         ...(typeof item.name === 'string' ? { name: item.name } : {}),
+        ...(typeof item.auto_tmm === 'boolean' ? { autoTmm: item.auto_tmm } : {}),
         contentPath: typeof item.content_path === 'string' ? item.content_path : undefined,
         savePath: typeof item.save_path === 'string' ? item.save_path : undefined,
         downloadPath: typeof item.download_path === 'string' ? item.download_path : undefined };
@@ -192,6 +193,32 @@ export class QBittorrentDownloadClient {
   async stop(hash: string): Promise<void> {
     const response = await this.request('/torrents/stop', new URLSearchParams({ hashes: hash }));
     await response.body?.cancel();
+  }
+
+  /** 批量开启或关闭种子的自动 Torrent 管理（Auto TMM）。 */
+  async setAutoManagement(hashes: string | string[], enable = true): Promise<void> {
+    const list = [...new Set((Array.isArray(hashes) ? hashes : [hashes]).map(hash => hash.trim().toLowerCase()).filter(Boolean))];
+    if (!list.length) return;
+    for (let offset = 0; offset < list.length; offset += 200) {
+      const response = await this.request('/torrents/setAutoManagement', new URLSearchParams({
+        hashes: list.slice(offset, offset + 200).join('|'),
+        enable: enable ? 'true' : 'false',
+      }));
+      await response.body?.cancel();
+    }
+  }
+
+  /** 批量修改种子的 qBittorrent 保存分类（配合 Auto TMM 自动触发保存路径移动）。 */
+  async setCategory(hashes: string | string[], category: string): Promise<void> {
+    const list = [...new Set((Array.isArray(hashes) ? hashes : [hashes]).map(hash => hash.trim().toLowerCase()).filter(Boolean))];
+    if (!list.length) return;
+    for (let offset = 0; offset < list.length; offset += 200) {
+      const response = await this.request('/torrents/setCategory', new URLSearchParams({
+        hashes: list.slice(offset, offset + 200).join('|'),
+        category,
+      }));
+      await response.body?.cancel();
+    }
   }
 
   /** 仅删除已经由替换流程核验过的一个任务和其文件。 */

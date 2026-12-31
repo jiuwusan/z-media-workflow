@@ -62,12 +62,12 @@ export class RssDownloadController {
     return saved;
   }
 
-  /** 使用已保存偏好或提交的临时草稿生成只读预览。 */
+  /** 支持全局启用规则预览、单规则 { ruleId } 预览或未保存草稿 { ruleDraft } 只读预览。 */
   @Post('preview')
   @Header('Cache-Control', 'no-store')
-  preview(@Headers('content-type') contentType: string | undefined, @Body() body?: { preferences?: unknown }) {
+  preview(@Headers('content-type') contentType: string | undefined, @Body() body?: unknown) {
     requireJson(contentType);
-    return this.matches.preview(body?.preferences);
+    return this.matches.preview(body);
   }
 
   /** 返回媒体列表，供下载记录页按作品和季导航。 */

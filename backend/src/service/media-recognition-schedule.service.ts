@@ -124,6 +124,10 @@ export class MediaRecognitionScheduleService implements OnModuleInit, OnApplicat
         return { status: 'succeeded' as const, summary: 'Jellyfin 暂无可巡检的电影库或剧集库' };
       }
 
+      const cleanedRelocations = typeof this.recognition.reconcileCategoryRelocations === 'function'
+        ? await this.recognition.reconcileCategoryRelocations(client, libraries).catch(() => 0)
+        : 0;
+
       let checked = 0;
       let skippedBusy = 0;
       let failedLibs = 0;
@@ -159,6 +163,7 @@ export class MediaRecognitionScheduleService implements OnModuleInit, OnApplicat
         `已识别 ${recognized}`,
         `待重试 ${retry}`,
       ];
+      if (cleanedRelocations > 0) parts.push(`清理迁移旧条目 ${cleanedRelocations}`);
       if (repairedEpisodes > 0) parts.push(`纠正集号 ${repairedEpisodes}`);
       if (skippedBusy > 0) parts.push(`跳过忙碌库 ${skippedBusy}`);
       if (failedLibs > 0) parts.push(`异常库 ${failedLibs}`);

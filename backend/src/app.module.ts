@@ -8,6 +8,7 @@ import { JellyfinSubscriptionController } from './controller/jellyfin-subscripti
 import { MediaRecognitionController } from './controller/media-recognition.controller';
 import { RssDownloadController } from './controller/rss-download.controller';
 import { RssDownloadCallbackController } from './controller/rss-download-callback.controller';
+import { RssDownloadRulesController } from './controller/rss-download-rules.controller';
 import { RssNotificationProbeController } from './controller/rss-notification-probe.controller';
 import { RssMediaController } from './controller/rss-media.controller';
 import { RssController } from './controller/rss.controller';
@@ -36,6 +37,7 @@ import { RedisService } from './service/redis.service';
 import { RssDownloadMatchService } from './service/rss-download-match.service';
 import { RssDownloadPreferencesService } from './service/rss-download-preferences.service';
 import { RssDownloadQueueService } from './service/rss-download-queue.service';
+import { RssDownloadRulesService } from './service/rss-download-rules.service';
 import { RssQueueDeliveryService } from './service/rss-queue-delivery.service';
 import { RssDownloadSyncService } from './service/rss-download-sync.service';
 import { RssNotificationService } from './service/rss-notification.service';
@@ -61,7 +63,7 @@ import { WorkflowNotificationService } from './service/workflow-notification.ser
       manualInitialization: true,
     }),
   ],
-  controllers: [AuthController, HealthController, JellyfinSubscriptionClientController, JellyfinSubscriptionController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssMediaController, RssNotificationProbeController, RssController, ScheduledTasksController, SetupController, SystemConfigController],
+  controllers: [AuthController, HealthController, JellyfinSubscriptionClientController, JellyfinSubscriptionController, MediaRecognitionController, RssDownloadCallbackController, RssDownloadController, RssDownloadRulesController, RssMediaController, RssNotificationProbeController, RssController, ScheduledTasksController, SetupController, SystemConfigController],
   providers: [
     AuthService,
     DatabaseService,
@@ -81,6 +83,7 @@ import { WorkflowNotificationService } from './service/workflow-notification.ser
     RssDownloadMatchService,
     RssDownloadPreferencesService,
     RssDownloadQueueService,
+    RssDownloadRulesService,
     RssQueueDeliveryService,
     RssDownloadSyncService,
     RssNotificationService,

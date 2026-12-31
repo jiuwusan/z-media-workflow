@@ -3,25 +3,76 @@ import { ApiCode, requestApi } from '../../../api-response';
 export const downloadSpecs = [
   ['resolution', '分辨率'], ['videoCodec', '视频编码'], ['audioCodec', '音频编码'], ['releaseGroup', '压制组'], ['dynamicRange', '动态范围'],
 ] as const;
-type Spec = typeof downloadSpecs[number][0];
+export type SpecCategory = typeof downloadSpecs[number][0];
 
 export type MediaLifecycleStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked' | 'candidate';
-export type RssMediaType = 'series' | 'variety' | 'movie';
+export type RssMediaType = 'series' | 'variety' | 'movie' | 'av';
 export type RssVarietyMode = 'candidate' | 'auto' | 'ignore';
-export type RssDownloadRecordType = 'episode' | 'season' | 'movie';
+export type RssDownloadRecordType = 'episode' | 'season' | 'movie' | 'av';
+export type RssRuleLibraryType = 'movie' | 'series';
+
+export type RssRuleFeedRef = {
+  uid: string;
+  name: string;
+};
+
+export type DownloadLibraryOption = {
+  id: string;
+  name: string;
+  mediaType: RssRuleLibraryType;
+};
+
+export type DownloadSources = {
+  feeds: RssRuleFeedRef[];
+  categories: string[];
+  libraries: DownloadLibraryOption[];
+  qbittorrentError: string | null;
+  jellyfinError: string | null;
+};
+
+export type DownloadRuleItem = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sortOrder: number;
+  jellyfinLibraryId: string;
+  jellyfinLibraryName: string;
+  jellyfinLibraryType: RssRuleLibraryType;
+  resourceTypes: RssMediaType[];
+  feeds: RssRuleFeedRef[];
+  qbCategory: string;
+  selectedOptions: Partial<Record<SpecCategory, string[]>>;
+  requiredKeywords: string[];
+  blockedWords: string[];
+  minReleaseYear: number | null;
+  varietyMode: RssVarietyMode;
+  retentionDays: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type DownloadRuleInput = {
+  name: string;
+  enabled: boolean;
+  jellyfinLibraryId: string;
+  jellyfinLibraryName?: string;
+  resourceTypes: RssMediaType[];
+  feeds: RssRuleFeedRef[];
+  qbCategory: string;
+  selectedOptions: Partial<Record<SpecCategory, string[]>>;
+  requiredKeywords: string[];
+  blockedWords: string[];
+  minReleaseYear: number | null;
+  varietyMode: RssVarietyMode;
+  retentionDays: number;
+};
 
 export type DownloadConfigForm = {
   blockedWords: string;
-  episodeCategory: string | null;
-  seasonCategory: string | null;
-  movieCategory?: string | null;
   scanIntervalMinutes: number;
   queueAddIntervalSeconds: number;
   syncFallbackEnabled?: boolean;
   excludeExtraVideos?: boolean;
-  minReleaseYear?: number | null;
-  minReleaseYearApplyToMovies?: boolean;
-  varietyMode?: RssVarietyMode;
   retentionCleanupEnabled?: boolean;
   retentionDays?: number;
   retentionCheckTime?: string;
@@ -31,19 +82,25 @@ export type DownloadConfigFormValues = Omit<DownloadConfigForm, 'blockedWords'> 
   blockedWords: string[];
 };
 
-export type DownloadOption = { category: Spec; value: string; displayName: string; priority: number; enabled: boolean };
+export type DownloadOption = { category: SpecCategory; value: string; displayName: string; priority: number; enabled: boolean };
 
 export type DownloadPreferences = DownloadConfigForm & {
   enabled: boolean;
-  selected: Partial<Record<Spec, string[]>>;
   options: DownloadOption[];
 };
 
-export type DownloadPreferenceInput = Omit<DownloadPreferences, 'options'> & {
+export type DownloadPreferenceInput = {
+  enabled: boolean;
+  scanIntervalMinutes?: number;
+  queueAddIntervalSeconds?: number;
+  syncFallbackEnabled?: boolean;
+  excludeExtraVideos?: boolean;
+  retentionCleanupEnabled?: boolean;
+  retentionDays?: number;
+  retentionCheckTime?: string;
+  blockedWords?: string | string[];
   priorities?: Pick<DownloadOption, 'category' | 'value' | 'priority'>[];
 };
-
-export type DownloadSources = { categories: string[] };
 
 export type DownloadNotificationHook = {
   enabled: boolean;
@@ -80,18 +137,57 @@ export class DownloadRequestError extends Error {
   }
 }
 export type DownloadPreview = {
-  feedUid: string; feedName: string; articleId: string; title: string; displayName: string | null;
+  feedUid: string;
+  feedName: string;
+  articleId: string;
+  title: string;
+  link?: string | null;
+  displayName: string | null;
   status: 'matched' | 'candidate' | 'filtered' | 'blocked' | 'needs_review' | 'duplicate' | 'category_unavailable' | 'deferred' | 'analysis_error';
-  reason: string; episodes: string; category?: string; fileStatus?: string;
-  analysis?: { mediaType?: RssMediaType | null; releaseYear?: string | null; seasonNumber: string | null; episodes: string; resolution: string | null; videoCodec: string | null; audioCodec: string | null;
-    releaseGroup: string | null; dynamicRanges: string[]; isSeasonPackCandidate: boolean } | null;
+  reason: string;
+  episodes: string;
+  category?: string;
+  ruleId?: string | null;
+  ruleName?: string | null;
+  jellyfinLibraryId?: string | null;
+  jellyfinLibraryName?: string | null;
+  fileStatus?: string;
+  analysis?: {
+    mediaType?: RssMediaType | null;
+    name?: string | null;
+    nameZh?: string | null;
+    releaseYear?: string | null;
+    seasonNumber: string | null;
+    episodes: string;
+    resolution: string | null;
+    videoCodec: string | null;
+    audioCodec: string | null;
+    releaseGroup: string | null;
+    dynamicRanges: string[];
+    isSeasonPackCandidate: boolean;
+  } | null;
 };
 
 export type DownloadMedia = {
-  id: string; type?: RssMediaType; name: string | null; nameZh: string | null; displayName: string | null;
-  releaseYear: string | null; seasonNumber: string; createdAt: string | null;
-  isEnded: boolean; endedAt: string | null;
-  status: MediaLifecycleStatus; statusUpdatedAt: string | null; cleanupNote: string | null;
+  id: string;
+  type?: RssMediaType;
+  name: string | null;
+  nameZh: string | null;
+  displayName: string | null;
+  releaseYear: string | null;
+  seasonNumber: string;
+  createdAt: string | null;
+  isEnded: boolean;
+  endedAt: string | null;
+  status: MediaLifecycleStatus;
+  statusUpdatedAt: string | null;
+  cleanupNote: string | null;
+  ruleId?: string | null;
+  ruleName?: string | null;
+  jellyfinLibraryId?: string | null;
+  jellyfinLibraryName?: string | null;
+  qbCategory?: string | null;
+  retentionDays?: number;
   candidateCount?: number;
 };
 
@@ -130,15 +226,33 @@ export type DeleteMediaResult = {
 };
 
 export type DownloadRecord = {
-  id: string; displayName: string | null; seasonNumber: string | null; episodes: string; title: string | null; rssName: string | null;
+  id: string;
+  mediaId?: string;
+  displayName: string | null;
+  seasonNumber: string | null;
+  episodes: string;
+  title: string | null;
+  rssName: string | null;
   rssLink?: string | null;
-  type: RssDownloadRecordType; phase: string | null;
+  ruleId?: string | null;
+  ruleName?: string | null;
+  jellyfinLibraryId?: string | null;
+  jellyfinLibraryName?: string | null;
+  qbCategory?: string | null;
+  type: RssDownloadRecordType;
+  phase: string | null;
   source: 'rss' | 'manual';
   status: 'candidate' | 'pending' | 'submitting' | 'added' | 'downloading' | 'completed' | 'failed' | 'skipped' | 'needs_review';
   torrentHash: string | null;
-  reason: string; message: string | null; downloadProgress: number | null;
-  replacement: { kind: 'season' | 'episode'; status: 'waiting' | 'review' | 'verified' | 'retained' | 'deleting' | 'removed' | 'failed';
-    seasonId?: string; reason: string } | null;
+  reason: string;
+  message: string | null;
+  downloadProgress: number | null;
+  replacement: {
+    kind: 'season' | 'episode';
+    status: 'waiting' | 'review' | 'verified' | 'retained' | 'deleting' | 'removed' | 'failed';
+    seasonId?: string;
+    reason: string;
+  } | null;
   createdAt: string | null;
 };
 
@@ -154,11 +268,17 @@ export type ActiveDownloadItem = {
   id: string;
   mediaId: string;
   type: RssDownloadRecordType;
+  mediaType?: RssMediaType | null;
   name: string | null;
   nameZh: string | null;
   displayName: string | null;
   releaseYear: string | null;
   seasonNumber: string | null;
+  ruleId?: string | null;
+  ruleName?: string | null;
+  jellyfinLibraryId?: string | null;
+  jellyfinLibraryName?: string | null;
+  qbCategory?: string | null;
   episodes: string;
   title: string | null;
   rssName: string | null;

@@ -9,6 +9,7 @@ const { JellyfinSubscriptionVersion } = require('../src/model/jellyfin-subscript
 const { JellyfinSubscription } = require('../src/model/jellyfin-subscription.entity');
 const { JellyfinUser } = require('../src/model/jellyfin-user.entity');
 const { MediaRecognitionRecord } = require('../src/model/media-recognition.entity');
+const { RssDownloadRule } = require('../src/model/rss-download-rule.entity');
 const { RssMedia } = require('../src/model/rss-media.entity');
 const { RssMediaRecord } = require('../src/model/rss-media-record.entity');
 
@@ -41,13 +42,16 @@ test('database baseline initializes new schemas and preserves existing developme
       'AddRssMovieSupport1798171406076',
       'ChangeRssMediaReleaseYearToString1798181473011',
       'AddDescriptionFallback1798191882119',
+      'CreateScheduledTaskRuns1798257504269',
+      'UpgradeRssDownloadMultiRules1798704510591',
     ]);
-    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin, jellyfinSubscriptions, rssMovieSupport, releaseYearString, descriptionFallback] = migrations;
+    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin, jellyfinSubscriptions, rssMovieSupport, releaseYearString, descriptionFallback, scheduledTaskRuns, multiRules] = migrations;
     assert.deepEqual(await source.runMigrations(), []);
     const tables = await source.query('SELECT TABLE_NAME name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');
     assert.deepEqual(tables.map(row => row.name).sort(), [
       'jellyfin_subscription_feedbacks', 'jellyfin_subscription_versions', 'jellyfin_subscriptions', 'jellyfin_users',
-      'media_recognition_records', 'media_technical_options', 'migrations', 'rss_downloads', 'rss_media', 'system_configs',
+      'media_recognition_records', 'media_technical_options', 'migrations', 'rss_download_rules', 'rss_downloads',
+      'rss_media', 'scheduled_task_runs', 'system_configs',
     ]);
 
     const settings = async name => {
@@ -219,7 +223,87 @@ test('database baseline initializes new schemas and preserves existing developme
       metadata: { posterUrl: 'https://img.example/p.jpg', posterStatus: 'failed', posterError: 'timeout', rssMediaId: savedMovie.id },
     });
 
-    // 验证 descriptionFallback 迁移可逆回退并重新升级。
+    // 验证多规则表 rss_download_rules、成人(av)类型、唯一名称约束、ON DELETE SET NULL 外键解绑及迁移回退与重升。
+    const ruleRepo = source.getRepository(RssDownloadRule);
+    const savedAvRule = await ruleRepo.save(ruleRepo.create({
+      name: 'M-Team 中字成人规则',
+      enabled: true,
+      sortOrder: 10,
+      jellyfinLibraryId: '1'.repeat(32),
+      jellyfinLibraryName: '私人电影',
+      jellyfinLibraryType: 'movie',
+      resourceTypes: ['av'],
+      feeds: [{ uid: 'feed-mteam', name: 'M-Team - TP' }],
+      qbCategory: 'adult',
+      selectedOptions: {},
+      requiredKeywords: ['中字'],
+      blockedWords: ['有碼'],
+      minReleaseYear: null,
+      varietyMode: 'candidate',
+      retentionDays: 30,
+    }));
+    await assert.rejects(() => ruleRepo.save(ruleRepo.create({
+      name: 'M-Team 中字成人规则',
+      enabled: false,
+      sortOrder: 20,
+      jellyfinLibraryId: '1'.repeat(32),
+      jellyfinLibraryName: '私人电影',
+      jellyfinLibraryType: 'movie',
+      resourceTypes: ['av'],
+      feeds: [{ uid: 'feed-mteam', name: 'M-Team - TP' }],
+      qbCategory: 'adult',
+      selectedOptions: {},
+      requiredKeywords: [],
+      blockedWords: [],
+      minReleaseYear: null,
+      varietyMode: 'candidate',
+      retentionDays: 30,
+    })));
+    const savedAvMedia = await movieMediaRepo.save(movieMediaRepo.create({
+      type: 'av',
+      name: 'DSOD-151',
+      nameZh: null,
+      releaseYear: null,
+      seasonNumber: '',
+      isEnded: true,
+      ruleId: savedAvRule.id,
+      rootDir: 'DSOD-151',
+    }));
+    const savedAvRecord = await movieRecordRepo.save(movieRecordRepo.create({
+      mediaId: savedAvMedia.id,
+      type: 'av',
+      episodes: '',
+      title: '[AV(無碼)/HD Uncensored]DSOD-151 中文字幕',
+      reason: 'av fixture',
+    }));
+    // 验证 v1.10 精简结构：rss_media 不含冗余媒体库快照列且不建外键，rss_downloads 不含 rule_id / qb_category 冗余列。
+    const redundantCols = await source.query(`
+      SELECT TABLE_NAME tbl, COLUMN_NAME col FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND ((TABLE_NAME = 'rss_media' AND COLUMN_NAME IN ('jellyfin_library_id', 'jellyfin_library_name'))
+          OR (TABLE_NAME = 'rss_downloads' AND COLUMN_NAME IN ('rule_id', 'qb_category')))
+    `);
+    assert.deepEqual(redundantCols, []);
+    const ruleFks = await source.query(`
+      SELECT CONSTRAINT_NAME name FROM information_schema.TABLE_CONSTRAINTS
+      WHERE TABLE_SCHEMA = DATABASE() AND CONSTRAINT_TYPE = 'FOREIGN KEY'
+        AND CONSTRAINT_NAME IN ('FK_rss_media_rule', 'FK_rss_downloads_rule')
+    `);
+    assert.deepEqual(ruleFks, []);
+    const fetchedAvMedia = await movieMediaRepo.findOneByOrFail({ id: savedAvMedia.id });
+    const fetchedAvRecord = await movieRecordRepo.findOneByOrFail({ id: savedAvRecord.id });
+    assert.equal(fetchedAvMedia.ruleId, savedAvRule.id);
+    assert.equal(fetchedAvRecord.type, 'av');
+    await movieRecordRepo.delete({ id: savedAvRecord.id });
+    await movieMediaRepo.delete({ id: savedAvMedia.id });
+    await ruleRepo.delete({ id: savedAvRule.id });
+
+    // 先回退 multiRules 与 scheduledTaskRuns，再验证 descriptionFallback 迁移可逆回退并重新升级。
+    await source.undoLastMigration();
+    assert.deepEqual(await source.query("SHOW TABLES LIKE 'rss_download_rules'"), []);
+    await source.undoLastMigration();
+    assert.deepEqual(await source.query("SHOW TABLES LIKE 'scheduled_task_runs'"), []);
+
     await source.undoLastMigration();
     const extraCol = await source.query(
       "SELECT COLUMN_NAME name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'media_recognition_records' AND COLUMN_NAME = 'extra'",
@@ -235,12 +319,16 @@ test('database baseline initializes new schemas and preserves existing developme
     await source.undoLastMigration();
     const [revertedCollection] = await source.query('SELECT release_year FROM rss_media WHERE id = ?', [savedCollection.id]);
     assert.equal(Number(revertedCollection.release_year), 2004);
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [releaseYearString.name, descriptionFallback.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [
+      releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name,
+    ]);
     assert.equal((await movieMediaRepo.findOneByOrFail({ id: savedCollection.id })).releaseYear, '2004');
 
     await movieRecordRepo.delete({ id: savedMovieRecord.id });
     await movieMediaRepo.delete({ id: savedCollection.id });
     await movieMediaRepo.delete({ id: savedMovie.id });
+    await source.undoLastMigration();
+    await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
     await source.undoLastMigration();
@@ -263,7 +351,10 @@ test('database baseline initializes new schemas and preserves existing developme
              ('disabled_admin', ?, ?, 'admin', 1, 0, 2),
              ('real_admin', ?, ?, 'admin', 0, 0, 3)`,
       ['a'.repeat(64), '1'.repeat(32), 'b'.repeat(64), '2'.repeat(32), 'c'.repeat(64), '3'.repeat(32)]);
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [
+      singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name,
+      descriptionFallback.name, scheduledTaskRuns.name, multiRules.name,
+    ]);
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['users']), []);
     assert.deepEqual(await settings('auth.admin'), {
       username: 'real_admin',
@@ -273,11 +364,7 @@ test('database baseline initializes new schemas and preserves existing developme
     });
 
     // 回退后恢复 users 表中的管理员行并清理 auth.admin
-    await source.undoLastMigration();
-    await source.undoLastMigration();
-    await source.undoLastMigration();
-    await source.undoLastMigration();
-    await source.undoLastMigration();
+    for (let i = 0; i < 7; i++) await source.undoLastMigration();
     assert.equal(await settings('auth.admin'), null);
     const restoredUsers = await source.query('SELECT username, password_hash, password_salt, role, session_version FROM users');
     assert.deepEqual(restoredUsers.map(r => ({ ...r })), [{
@@ -288,7 +375,10 @@ test('database baseline initializes new schemas and preserves existing developme
       session_version: 3,
     }]);
     await source.query('DELETE FROM users');
-    assert.deepEqual((await source.runMigrations()).map(m => m.name), [singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name]);
+    assert.deepEqual((await source.runMigrations()).map(m => m.name), [
+      singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name,
+      descriptionFallback.name, scheduledTaskRuns.name, multiRules.name,
+    ]);
     assert.equal(await settings('auth.admin'), null);
 
     const jellyfinItemId = 'a'.repeat(32);
@@ -324,13 +414,8 @@ test('database baseline initializes new schemas and preserves existing developme
     assert.equal(updatedMedia.status, 'blocked');
     assert.equal(updatedMedia.cleanupNote, '已屏蔽');
 
-    // 回退 descriptionFallback / releaseYearString / rssMovieSupport / jellyfinSubscriptions / singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
-    await source.undoLastMigration();
-    await source.undoLastMigration();
-    await source.undoLastMigration();
-    await source.undoLastMigration();
-    await source.undoLastMigration();
-    await source.undoLastMigration();
+    // 回退 multiRules / scheduledTaskRuns / descriptionFallback / releaseYearString / rssMovieSupport / jellyfinSubscriptions / singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
+    for (let i = 0; i < 8; i++) await source.undoLastMigration();
     const webhookRows = await source.query("SELECT name FROM system_configs WHERE name IN ('integration.feishu', 'integration.dingtalk')");
     assert.deepEqual(webhookRows, []);
 
@@ -352,7 +437,8 @@ test('database baseline initializes new schemas and preserves existing developme
     const [zeroId, twelveId] = [randomUUID(), randomUUID()];
     await source.query("INSERT INTO rss_media (id, name, season_number) VALUES (?, 'Zero', 0), (?, 'Twelve', 12)", [zeroId, twelveId]);
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), [
-      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name,
+      seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name,
+      rssMovieSupport.name, releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name,
     ]);
     const migratedRows = await source.query('SELECT id, type, season_number FROM rss_media WHERE id IN (?, ?, ?)', [savedMedia.id, zeroId, twelveId]);
     const migratedById = new Map(migratedRows.map(row => [row.id, row]));
@@ -364,15 +450,16 @@ test('database baseline initializes new schemas and preserves existing developme
     await mediaRepo.delete({ id: zeroId });
     await mediaRepo.delete({ id: twelveId });
 
-    // 回退全部 12 项非基线迁移并验证基线不可回退
-    for (let i = 0; i < 12; i++) await source.undoLastMigration();
+    // 回退全部 14 项非基线迁移并验证基线不可回退
+    for (let i = 0; i < 14; i++) await source.undoLastMigration();
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['media_recognition_records']), []);
     await assert.rejects(() => source.undoLastMigration(), /基线不可回退/);
 
     // 验证从基线重新完整迁移
     const nonBaseline = [
       mediaRecognition.name, mediaTimestamps.name, mediaStatus.name, seasonList.name,
-      downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name, descriptionFallback.name,
+      downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name,
+      rssMovieSupport.name, releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name,
     ];
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), nonBaseline);
   } finally {

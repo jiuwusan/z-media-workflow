@@ -3,6 +3,18 @@ export const completionDueKey = 'media-recognition:completion:due';
 export const manualDueKey = 'media-recognition:completion:manual-due';
 export const completionHistoryKey = 'media-recognition:completion:history';
 export const completionDoneKey = 'media-recognition:completion:done:';
+export const categoryRelocationsKey = 'media-recognition:category-relocations';
+
+/** 规则修改 qb_category 触发 Auto TMM 目录迁移后，供媒体识别检查统一清理旧条目与刷新新库的快照记录。 */
+export interface CategoryRelocationRecord {
+  torrentHash: string;
+  ruleId: string;
+  oldLibraryId: string;
+  newLibraryId: string;
+  oldSavePath: string;
+  oldContentPath: string;
+  updatedAt: string;
+}
 
 /** 库级任务共用的 Redis 执行锁。 */
 export function mediaRecognitionLibraryLock(libraryId: string): string {

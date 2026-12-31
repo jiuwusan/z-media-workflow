@@ -5,7 +5,7 @@ const { QBittorrentDownloadClient } = require('../src/service/qbittorrent-downlo
 const { RssDownloadQueueService } = require('../src/service/rss-download-queue.service.ts');
 const { RssDownloadSyncService } = require('../src/service/rss-download-sync.service.ts');
 const { episodeSaveDirectoryName, extractTorrentRootDir, planEpisodeDirectoryRename, planSeasonDirectoryRename, planTorrentFiles, hasExpectedFilePriorities } = require('../src/util/rss-download-files.ts');
-const { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } = require('../src/util/rss-torrent-sync.ts');
+const { inferManualTvRecordType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus, resolveManualCategoryRule } = require('../src/util/rss-torrent-sync.ts');
 
 function file(index, name, priority = 1) { return { index, name, priority }; }
 const recordId = 'ae7b923a-1a22-4d47-aa76-cad645773f4a';
@@ -50,7 +50,7 @@ test('selects the overlap when a torrent lists different episodes from its title
 });
 
 async function queueHarness(t) {
-  const settings = { enabled:true, episodeCategory:'episodes', seasonCategory:'seasons', movieCategory:'movies', queueAddIntervalSeconds:10 };
+  const settings = { enabled:true, queueAddIntervalSeconds:10 };
   const torrent = {hash:'a'.repeat(40),tags:'',state:'stoppedDL',category:'episodes',progress:0};
   const files = [file(8,'North.Shore.S01E05.mkv'),file(15,'North.Shore.S01E06.mkv'),file(21,'North.Shore.S01E07.mkv')];
   const requests = [];
@@ -162,7 +162,15 @@ async function queueHarness(t) {
   await new Promise(resolve => mock.listen(0,'127.0.0.1',resolve));
   t.after(() => new Promise(resolve => { mock.closeAllConnections(); mock.close(resolve); }));
   const qb = new QBittorrentDownloadClient('http://127.0.0.1:' + mock.address().port + '/qbt','mock-key');
-  const row = { id:recordId,mediaId:'media',media:{id:'media',name:'North Shore',nameZh:null,seasonNumber:1,releaseYear:null,mixedDir:null},
+  const rule = {
+    id: 'rule-default',
+    name: '默认规则',
+    qbCategory: 'episodes',
+    retentionDays: 60,
+    jellyfinLibraryId: 'a'.repeat(32),
+    jellyfinLibraryName: '剧集',
+  };
+  const row = { id:recordId,mediaId:'media',media:{id:'media',ruleId:rule.id,name:'North Shore',nameZh:null,seasonNumber:1,releaseYear:null,mixedDir:null},
     type:'episode',episodes:'07',rssName:'Feed',source:'rss',
     torrentURL:'https://example.invalid/b.torrent',torrentHash:null,torrentFiles:null,status:'pending',message:null };
   const rows = [row];
@@ -221,8 +229,19 @@ async function queueHarness(t) {
       return { affected: 1 };
     },
   };
+  const ruleRepository = {
+    find: async () => [rule],
+    findOneBy: async ({ id }) => (id === rule.id ? rule : null),
+  };
   const restart = () => new RssDownloadQueueService(
-    {withAdvisoryLock: async (_key,work)=>work(),getRepository:async entity => entity?.name === 'RssMedia' ? mediaRepository : repository},
+    {
+      withAdvisoryLock: async (_key,work)=>work(),
+      getRepository: async entity => entity?.name === 'RssMedia'
+        ? mediaRepository
+        : entity?.name === 'RssDownloadRule'
+          ? ruleRepository
+          : repository,
+    },
     {get:async()=>settings},
     {snapshot:async()=>({settings,options:[]})},
     {connect:async()=>qb},
@@ -240,7 +259,7 @@ async function queueHarness(t) {
     job.due = redisClock.now;
   }
   ready(row);
-  return { queue, restart, row, rows, mediaUpdates, torrent, files, remote, requests, checks, settings, qb, redisClock, jobs,
+  return { queue, restart, rule, row, rows, mediaUpdates, torrent, files, remote, requests, checks, settings, qb, redisClock, jobs,
     next: async (target=row) => {
       ready(target);
       redisClock.now += 5000;
@@ -643,9 +662,13 @@ test('queue skips pending records belonging to blocked media without touching qB
 
 test('manual torrent import refuses blocked media matched by either name with season and compatible year', async () => {
   const hash = 'b'.repeat(40);
-  const manual = new Map([[hash, JSON.stringify({ torrentHash: hash, category: 'episodes', type: 'episode', receivedAt: '2026-12-16T00:00:00.000Z' })]]);
+  const manual = new Map([[hash, JSON.stringify({ torrentHash: hash, category: 'episodes', receivedAt: '2026-12-16T00:00:00.000Z' })]]);
   const inserted = [];
   const blockedMedia = { id: 'blocked-m', name: 'North Shore', nameZh: '北海岸', releaseYear: '2026', seasonNumber: '01,02', status: 'blocked' };
+  const tvRule = {
+    id: 'rule-tv', name: '剧集规则', enabled: true, sortOrder: 10, qbCategory: 'episodes',
+    jellyfinLibraryId: 'a'.repeat(32), jellyfinLibraryName: '剧集', jellyfinLibraryType: 'series', resourceTypes: ['series'],
+  };
   const redis = {
     evaluate: async (script, _keys, args) => {
       if (script.includes('HGET')) return manual.get(args[0]) ?? null;
@@ -656,7 +679,9 @@ test('manual torrent import refuses blocked media matched by either name with se
   };
   const database = {
     withAdvisoryLock: async (_key, work) => work(),
-    getRepository: async () => ({ findBy: async () => [] }),
+    getRepository: async entity => entity?.name === 'RssDownloadRule'
+      ? { find: async () => [tvRule] }
+      : ({ findBy: async () => [] }),
     transaction: async work => work({
       getRepository: entity => {
         if (entity.name === 'SystemConfig') return { findOne: async () => ({}) };
@@ -676,7 +701,7 @@ test('manual torrent import refuses blocked media matched by either name with se
     files: async () => [{ index: 0, name: 'North.Shore.S01E01.mkv', priority: 1, progress: 0.5 }],
   };
   const sync = new RssDownloadSyncService(
-    database, redis, { connect: async () => qb }, { get: async () => ({ episodeCategory: 'episodes', seasonCategory: 'seasons' }) },
+    database, redis, { connect: async () => qb }, { get: async () => ({ excludeExtraVideos: true }) },
     {}, { inspect: async () => ({ mediaType: 'series', name: 'north shore', nameZh: '不同译名', releaseYear: '2026', seasonNumber: '01', episodes: '01', parseStatus: 'parsed', parseError: null }) }, {},
   );
   const result = await sync.onEvent({ event: 'completed', torrentHash: hash });
@@ -690,11 +715,15 @@ test('manual movie import accepts cross-year collections and rejects needs_revie
   const hashPack = 'c'.repeat(40);
   const hashNoYear = 'd'.repeat(40);
   const manual = new Map([
-    [hashPack, JSON.stringify({ torrentHash: hashPack, category: 'movies', type: 'movie', receivedAt: '2026-12-25T00:00:00.000Z' })],
-    [hashNoYear, JSON.stringify({ torrentHash: hashNoYear, category: 'movies', type: 'movie', receivedAt: '2026-12-25T00:00:00.000Z' })],
+    [hashPack, JSON.stringify({ torrentHash: hashPack, category: 'movies', receivedAt: '2026-12-25T00:00:00.000Z' })],
+    [hashNoYear, JSON.stringify({ torrentHash: hashNoYear, category: 'movies', receivedAt: '2026-12-25T00:00:00.000Z' })],
   ]);
   const insertedMedia = [];
   const insertedRecords = [];
+  const movieRule = {
+    id: 'rule-movie', name: '电影规则', enabled: true, sortOrder: 10, qbCategory: 'movies',
+    jellyfinLibraryId: 'b'.repeat(32), jellyfinLibraryName: '电影', jellyfinLibraryType: 'movie', resourceTypes: ['movie'],
+  };
   const redis = {
     evaluate: async (script, _keys, args) => {
       if (script.includes('HGET')) return manual.get(args[0]) ?? null;
@@ -705,7 +734,9 @@ test('manual movie import accepts cross-year collections and rejects needs_revie
   };
   const database = {
     withAdvisoryLock: async (_key, work) => work(),
-    getRepository: async () => ({ findBy: async () => [] }),
+    getRepository: async entity => entity?.name === 'RssDownloadRule'
+      ? { find: async () => [movieRule] }
+      : ({ findBy: async () => [] }),
     transaction: async work => work({
       getRepository: entity => {
         if (entity.name === 'SystemConfig') return { findOne: async () => ({}) };
@@ -861,7 +892,7 @@ test('episode torrent renames root folder first, waits for torrent info confirma
   const h = await queueHarness(t);
   const oldRoot = '家在澳门.Here.We.Belong.S01.2026.1080p.WEB-DL.DDP5.1.H264-Pure@HDSWEB';
   const expectedDir = '家在澳门.Here.We.Belong.S01.2026.Mixed';
-  h.row.media = { id: 'media', name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
+  h.row.media = { id: 'media', ruleId: h.rule.id, name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
   h.row.episodes = '03,04';
   h.torrent.save_path = '/MediasVol3/episodes';
   h.torrent.download_path = '/MediasVol3/incomplete/episodes';
@@ -901,8 +932,9 @@ test('season torrent keeps its original folder when the media is not marked ende
   const h = await queueHarness(t);
   const oldRoot = 'Here.We.Belong.S01.2026.1080p.WEB-DL-HHWEB';
   h.row.type = 'season';
+  h.rule.qbCategory = 'seasons';
   h.row.episodes = '';
-  h.row.media = { id: 'media', name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, isEnded: false };
+  h.row.media = { id: 'media', ruleId: h.rule.id, name: 'Here We Belong', nameZh: '家在澳门', seasonNumber: '01', releaseYear: 2026, isEnded: false };
   h.torrent.category = 'seasons';
   h.torrent.save_path = '/MediasVol3/series';
   h.torrent.content_path = `/MediasVol3/series/${oldRoot}`;
@@ -927,8 +959,9 @@ for (const { name, nameZh, release, oldPrefix, releaseYear } of [
     const oldRoot = oldPrefix + release;
     const newRoot = `${nameZh}.${release}`;
     h.row.type = 'season';
+    h.rule.qbCategory = 'seasons';
     h.row.episodes = '';
-    h.row.media = { id: 'media', name, nameZh, seasonNumber: '01', releaseYear, isEnded: true };
+    h.row.media = { id: 'media', ruleId: h.rule.id, name, nameZh, seasonNumber: '01', releaseYear, isEnded: true };
     h.torrent.category = 'seasons';
     h.torrent.save_path = '/media/series';
     h.torrent.download_path = '/media/incomplete';
@@ -974,7 +1007,7 @@ test('season directory planning is idempotent and skips ambiguous prefixes or fl
 test('episode torrent falls back to original folder and continues file selection when qBittorrent rejects rename with 409', async t => {
   const h = await queueHarness(t);
   const oldRoot = '我推的歌.S01.2026.2160p-HHWEB';
-  h.row.media = { id: 'media', name: null, nameZh: '我推的歌', seasonNumber: '01', releaseYear: 2026 };
+  h.row.media = { id: 'media', ruleId: h.rule.id, name: null, nameZh: '我推的歌', seasonNumber: '01', releaseYear: 2026 };
   h.row.episodes = '05';
   h.torrent.save_path = '/MediasVol3/episodes';
   h.torrent.content_path = `/MediasVol3/episodes/${oldRoot}`;
@@ -994,7 +1027,7 @@ test('persisted rss_media.mixed_dir stays stable for later episodes even after m
   const firstRoot = '我推的歌.S01.2026.2160p-HHWEB';
   const expectedMixedDir = '我推的歌.S01.2026.Mixed';
   // 首条分集入库时仅有中文名，生成并固化 mixed_dir。
-  h.row.media = { id: 'media', name: null, nameZh: '我推的歌', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
+  h.row.media = { id: 'media', ruleId: h.rule.id, name: null, nameZh: '我推的歌', seasonNumber: '01', releaseYear: 2026, mixedDir: null };
   h.row.episodes = '05';
   h.torrent.save_path = '/MediasVol3/episodes';
   h.torrent.content_path = `/MediasVol3/episodes/${firstRoot}`;
@@ -1180,8 +1213,9 @@ test('movie queue downloads all files without filePrio or folder rename and pers
   const h = await queueHarness(t);
   const root = 'Without.Remorse.2026.2160p.WEB-DL.H265-HHWEB';
   h.row.type = 'movie';
+  h.rule.qbCategory = 'movies';
   h.row.episodes = '';
-  h.row.media = { id: 'media', type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', seasonNumber: '', releaseYear: '2026', mixedDir: null, rootDir: null };
+  h.row.media = { id: 'media', ruleId: h.rule.id, type: 'movie', name: 'Without Remorse', nameZh: '无名火之歃血同盟', seasonNumber: '', releaseYear: '2026', mixedDir: null, rootDir: null };
   h.torrent.category = 'movies';
   h.torrent.save_path = '/Medias/movies';
   h.torrent.content_path = `/Medias/movies/${root}`;
@@ -1209,8 +1243,9 @@ test('movie queue downloads all files without filePrio or folder rename and pers
   // 单文件电影不生成 .Mixed 目录也不改名，同样不调用 filePrio，但固化单文件名到 root_dir。
   const single = await queueHarness(t);
   single.row.type = 'movie';
+  single.rule.qbCategory = 'movies';
   single.row.episodes = '';
-  single.row.media = { id: 'media', type: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: '', releaseYear: '2026', mixedDir: null, rootDir: null };
+  single.row.media = { id: 'media', ruleId: single.rule.id, type: 'movie', name: null, nameZh: '幕后之眼', seasonNumber: '', releaseYear: '2026', mixedDir: null, rootDir: null };
   single.torrent.category = 'movies';
   single.torrent.save_path = '/Medias/movies';
   single.torrent.content_path = '/Medias/movies/Mu.Hou.Zhi.Yan.2026.mkv';
@@ -1279,12 +1314,41 @@ test('extractTorrentRootDir returns unique top folder or single filename and nul
   assert.equal(extractTorrentRootDir([]), null);
 });
 
-test('manual movie category helpers resolve category uniquely, keep all enabled files, and detect movie completion', () => {
-  assert.equal(manualDownloadType('movies', 'episodes', 'seasons', 'movies'), 'movie');
-  assert.equal(manualDownloadType('episodes', 'episodes', 'seasons', 'movies'), 'episode');
-  assert.equal(manualDownloadType('seasons', 'episodes', 'seasons', 'movies'), 'season');
-  // 电影分类与分集或全集分类重名时拒绝歧义导入。
-  assert.equal(manualDownloadType('shared', 'shared', 'seasons', 'shared'), undefined);
+test('manual single-category helpers support multi-rule sharing, detect cross-library conflicts, and protect partial episode selection', () => {
+  const rules = [
+    { id: 'r1', name: '剧集A', enabled: true, sortOrder: 10, qbCategory: 'tv', jellyfinLibraryId: 'lib-tv', jellyfinLibraryName: '剧集', jellyfinLibraryType: 'series', resourceTypes: ['series'] },
+    { id: 'r2', name: '剧集B', enabled: true, sortOrder: 20, qbCategory: 'tv', jellyfinLibraryId: 'lib-tv', jellyfinLibraryName: '剧集', jellyfinLibraryType: 'series', resourceTypes: ['series', 'variety'] },
+    { id: 'r3', name: '电影', enabled: true, sortOrder: 30, qbCategory: 'movies', jellyfinLibraryId: 'lib-mv', jellyfinLibraryName: '电影', jellyfinLibraryType: 'movie', resourceTypes: ['movie'] },
+    { id: 'r4', name: '成人', enabled: true, sortOrder: 40, qbCategory: 'adult', jellyfinLibraryId: 'lib-av', jellyfinLibraryName: '私人', jellyfinLibraryType: 'movie', resourceTypes: ['av'] },
+  ];
+  const matchedTv = resolveManualCategoryRule('tv', rules);
+  assert.equal(matchedTv.status, 'matched');
+  assert.equal(matchedTv.family, 'tvshows');
+  assert.equal(matchedTv.rule.id, 'r1');
+
+  assert.equal(resolveManualCategoryRule('movies', rules).family, 'movie');
+  assert.equal(resolveManualCategoryRule('adult', rules).family, 'av');
+  assert.equal(resolveManualCategoryRule('unknown', rules).status, 'ignore');
+
+  const conflicting = resolveManualCategoryRule('shared', [
+    { ...rules[2], qbCategory: 'shared' },
+    { ...rules[3], qbCategory: 'shared' },
+  ]);
+  assert.equal(conflicting.status, 'conflict');
+
+  const partialSeasonFiles = [
+    { index: 0, name: 'Show.S01.Complete/Show.S01E01.mkv', priority: 0, progress: 0 },
+    { index: 1, name: 'Show.S01.Complete/Show.S01E02.mkv', priority: 1, progress: 1 },
+  ];
+  assert.equal(
+    inferManualTvRecordType(partialSeasonFiles, { episodes: '', isSeasonPackCandidate: true, seasonNumber: '01' }, true),
+    'episode',
+  );
+  const fullSeasonFiles = partialSeasonFiles.map(item => ({ ...item, priority: 1 }));
+  assert.equal(
+    inferManualTvRecordType(fullSeasonFiles, { episodes: '', isSeasonPackCandidate: true, seasonNumber: '01' }, true),
+    'season',
+  );
 
   const bdmvFiles = [
     { index: 0, name: 'Movie/BDMV/index.bdmv', priority: 1, progress: 1 },
@@ -1308,13 +1372,17 @@ test('manual season import falls back cleanly for bare or Sxx-only series folder
   const hashRealMovie = '3'.repeat(40);
   const hashConflict = '4'.repeat(40);
   const manual = new Map([
-    [hashBare, JSON.stringify({ torrentHash: hashBare, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
-    [hashS01Only, JSON.stringify({ torrentHash: hashS01Only, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
-    [hashRealMovie, JSON.stringify({ torrentHash: hashRealMovie, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
-    [hashConflict, JSON.stringify({ torrentHash: hashConflict, category: 'series', type: 'season', receivedAt: '2026-12-29T00:00:00.000Z' })],
+    [hashBare, JSON.stringify({ torrentHash: hashBare, category: 'series', receivedAt: '2026-12-29T00:00:00.000Z' })],
+    [hashS01Only, JSON.stringify({ torrentHash: hashS01Only, category: 'series', receivedAt: '2026-12-29T00:00:00.000Z' })],
+    [hashRealMovie, JSON.stringify({ torrentHash: hashRealMovie, category: 'series', receivedAt: '2026-12-29T00:00:00.000Z' })],
+    [hashConflict, JSON.stringify({ torrentHash: hashConflict, category: 'series', receivedAt: '2026-12-29T00:00:00.000Z' })],
   ]);
   const insertedMedia = [];
   const insertedRecords = [];
+  const seriesRule = {
+    id: 'rule-series', name: '剧集规则', enabled: true, sortOrder: 10, qbCategory: 'series',
+    jellyfinLibraryId: 'a'.repeat(32), jellyfinLibraryName: '剧集', jellyfinLibraryType: 'series', resourceTypes: ['series'],
+  };
   let seq = 0;
   const redis = {
     evaluate: async (script, _keys, args) => {
@@ -1326,7 +1394,9 @@ test('manual season import falls back cleanly for bare or Sxx-only series folder
   };
   const database = {
     withAdvisoryLock: async (_key, work) => work(),
-    getRepository: async () => ({ findBy: async () => [] }),
+    getRepository: async entity => entity?.name === 'RssDownloadRule'
+      ? { find: async () => [seriesRule] }
+      : ({ findBy: async () => [] }),
     transaction: async work => work({
       getRepository: entity => {
         if (entity.name === 'SystemConfig') return { findOne: async () => ({}) };
@@ -1403,9 +1473,9 @@ test('manual season import falls back cleanly for bare or Sxx-only series folder
   assert.equal(insertedMedia[1].seasonNumber, '02');
   assert.equal(insertedRecords[1].episodes, '01,02');
 
-  // 3. 真实电影误放入全集分类（文件无分集号）：仍被拦截并提示放入电影分类。
+  // 3. 真实电影误放入剧集分类（文件无分集号）：仍被拦截并提示放入电影规则保存分类。
   await sync.onEvent({ event: 'completed', torrentHash: hashRealMovie });
-  assert.equal(JSON.parse(manual.get(hashRealMovie)).message, '电影请放入电影分类');
+  assert.match(JSON.parse(manual.get(hashRealMovie)).message, /电影请放入电影/);
 
   // 4. 存在明确冲突/不一致告警的 needs_review：不放行，保留待核对。
   await sync.onEvent({ event: 'completed', torrentHash: hashConflict });
@@ -1479,26 +1549,30 @@ test('updateMediaMetadata validates 4 elements, normalizes ranges, rejects dupli
   }), /季号无效/);
   await assert.rejects(() => service.updateMediaMetadata('s1', {
     nameZh: '另一部剧', name: 'Other Show', releaseYear: '2026', seasonNumber: '01',
-  }), /已存在相同名称/);
+  }), /已存在相同/);
   await assert.rejects(() => service.updateMediaMetadata('missing', {
     nameZh: '不存在', name: null, releaseYear: '2026', seasonNumber: '01',
   }), /媒体记录不存在/);
 });
 
 test('followMedia promotes episode or season candidates to pending, validates categories, and guards retention/delete/list boundaries', async () => {
+  const rules = [
+    { id: 'rule-ep', name: '分集规则', qbCategory: 'episodes', retentionDays: 60, jellyfinLibraryId: 'a'.repeat(32), jellyfinLibraryName: '综艺库' },
+    { id: 'rule-season', name: '全集规则', qbCategory: 'seasons', retentionDays: 60, jellyfinLibraryId: 'a'.repeat(32), jellyfinLibraryName: '综艺库' },
+  ];
   const mediaMap = new Map([
     ['v-ep', {
-      id: 'v-ep', type: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01',
+      id: 'v-ep', ruleId: 'rule-ep', type: 'variety', name: 'Hello Saturday', nameZh: '你好，星期六', releaseYear: '2026', seasonNumber: '01',
       isEnded: false, createdAt: new Date('2026-12-20T00:00:00.000Z'), endedAt: null,
       status: 'candidate', statusUpdatedAt: null, cleanupNote: null, rootDir: null, mixedDir: null, description: null,
     }],
     ['v-season', {
-      id: 'v-season', type: 'variety', name: 'Singer', nameZh: '歌手', releaseYear: '2026', seasonNumber: '01',
+      id: 'v-season', ruleId: 'rule-season', type: 'variety', name: 'Singer', nameZh: '歌手', releaseYear: '2026', seasonNumber: '01',
       isEnded: false, createdAt: new Date('2026-12-20T00:00:00.000Z'), endedAt: null,
       status: 'candidate', statusUpdatedAt: null, cleanupNote: null, rootDir: null, mixedDir: null, description: null,
     }],
     ['v-empty', {
-      id: 'v-empty', type: 'variety', name: 'Empty Show', nameZh: '空候选', releaseYear: '2026', seasonNumber: '01',
+      id: 'v-empty', ruleId: 'rule-ep', type: 'variety', name: 'Empty Show', nameZh: '空候选', releaseYear: '2026', seasonNumber: '01',
       isEnded: false, createdAt: new Date('2026-12-20T00:00:00.000Z'), endedAt: null,
       status: 'candidate', statusUpdatedAt: null, cleanupNote: null, rootDir: null, mixedDir: null, description: null,
     }],
@@ -1510,7 +1584,7 @@ test('followMedia promotes episode or season candidates to pending, validates ca
     { id: 'c-s-pack', mediaId: 'v-season', type: 'season', episodes: '', title: 'S-PACK', rssName: 'FeedA', rssLink: null, torrentURL: 'https://example.invalid/spack.torrent', torrentHash: null, source: 'rss', status: 'candidate', message: null, reason: 'r4', createdAt: new Date('2026-12-25T00:00:00.000Z') },
   ];
   let qbCategories = ['episodes', 'seasons'];
-  let prefSettings = { episodeCategory: 'episodes', seasonCategory: 'seasons' };
+  let prefSettings = {};
   const deliveredUrls = [];
 
   const matchesWhere = (row, where) => Object.entries(where ?? {}).every(([key, value]) => {
@@ -1551,7 +1625,9 @@ test('followMedia promotes episode or season candidates to pending, validates ca
   };
   const getRepository = entity => entity.name === 'SystemConfig'
     ? { findOne: async () => ({}) }
-    : entity.name === 'RssMedia' ? mediaRepo : recordRepo;
+    : entity.name === 'RssDownloadRule'
+      ? { find: async () => rules, findOneBy: async ({ id }) => rules.find(r => r.id === id) ?? null }
+      : entity.name === 'RssMedia' ? mediaRepo : recordRepo;
   const database = {
     getRepository: async entity => getRepository(entity),
     withAdvisoryLock: async (_lock, work) => work(),
@@ -1582,7 +1658,7 @@ test('followMedia promotes episode or season candidates to pending, validates ca
 
   // 3. 分类失效时拦截追更，媒体与候选状态保持不变。
   qbCategories = ['seasons'];
-  await assert.rejects(() => service.followMedia('v-ep'), /分集分类/);
+  await assert.rejects(() => service.followMedia('v-ep'), /保存分类「episodes」/);
   assert.equal(mediaMap.get('v-ep').status, 'candidate');
   assert.equal(downloads.find(row => row.id === 'c-ep-1').status, 'candidate');
 

@@ -5,12 +5,13 @@ import { MediaRecognitionRecord } from '../model/media-recognition.entity';
 import type { RssDownloadSettings } from '../model/rss-download-preferences.model';
 import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
 import type { QBittorrentQueueTorrent } from '../model/rss-download-queue.model';
+import { RssDownloadRule } from '../model/rss-download-rule.entity';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
 import { dailyTimeToCron } from '../util/cron';
-import { extractPathSeasons, extractPathYears, jellyfinSearchTerms, pathMatchesMediaName, pathMatchesMediaYear, relativeMovieLibraryPath, relativeSeriesLibraryPath, sameSeasonSet } from '../util/jellyfin-media-match';
+import { extractPathSeasons, extractPathYears, jellyfinSearchTerms, pathMatchesAvCode, pathMatchesMediaName, pathMatchesMediaYear, relativeMovieLibraryPath, relativeSeriesLibraryPath, sameSeasonSet } from '../util/jellyfin-media-match';
 import { libraryForSavePath } from '../util/media-completion-path';
 import { defaultRetentionCheckTime, defaultRetentionDays, defaultRssDownloadSettings, nextDailyCheckTime } from '../util/rss-download-match';
 import { hasOwnContentPath } from '../util/rss-download-replacement';
@@ -137,12 +138,30 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       if (!force && !settings.retentionCleanupEnabled) {
         return { status: 'skipped' as const, summary: '到期自动清理未开启，已跳过' };
       }
-      const retentionDays = settings.retentionDays ?? defaultRetentionDays;
-      const cutoff = new Date(now.getTime() - retentionDays * 86_400_000);
+      const fallbackDays = settings.retentionDays ?? defaultRetentionDays;
+      const ruleDaysById = new Map<string, number>();
+      try {
+        const ruleRepo = await this.database.getRepository(RssDownloadRule);
+        const rules = await ruleRepo.find({ select: { id: true, retentionDays: true } });
+        for (const rule of rules) {
+          if (typeof rule.retentionDays === 'number' && rule.retentionDays >= 1) {
+            ruleDaysById.set(rule.id, rule.retentionDays);
+          }
+        }
+      } catch {
+        // 测试桩未提供规则表仓储时安全回退全局兜底保留天数。
+      }
+      const minRetentionDays = Math.min(fallbackDays, ...ruleDaysById.values());
+      const minCutoff = new Date(now.getTime() - minRetentionDays * 86_400_000);
       const mediaRepo = await this.database.getRepository(RssMedia);
-      const dueList = await mediaRepo.find({
-        where: { status: 'active', isEnded: true, endedAt: LessThanOrEqual(cutoff) },
+      const candidates = await mediaRepo.find({
+        where: { status: 'active', isEnded: true, endedAt: LessThanOrEqual(minCutoff) },
         order: { endedAt: 'ASC', id: 'ASC' },
+      });
+      const dueList = candidates.filter(media => {
+        if (!media.endedAt) return false;
+        const effectiveDays = (media.ruleId ? ruleDaysById.get(media.ruleId) : undefined) ?? fallbackDays;
+        return media.endedAt.getTime() <= now.getTime() - effectiveDays * 86_400_000;
       });
       if (!dueList.length) {
         return { status: 'succeeded' as const, summary: '本轮无到期可清理的完结媒体' };
@@ -278,7 +297,7 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       }
 
       const remaining = await recordRepo.find({ where: { mediaId }, order: { createdAt: 'ASC' } });
-      const endRecordType = media.type === 'movie' ? 'movie' : 'season';
+      const endRecordType = media.type === 'av' ? 'av' : media.type === 'movie' ? 'movie' : 'season';
       const oldestEnded = remaining.find(row => row.type === endRecordType) ?? null;
       const isEnded = Boolean(oldestEnded);
       const endedAt = oldestEnded?.createdAt ?? null;
@@ -375,7 +394,7 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
         }
       }
 
-      const endRecordType = media.type === 'movie' ? 'movie' : 'season';
+      const endRecordType = media.type === 'av' ? 'av' : media.type === 'movie' ? 'movie' : 'season';
       if (failures.length > 0) {
         const remaining = await recordRepo.find({ where: { mediaId }, order: { createdAt: 'ASC' } });
         const oldestEnded = remaining.find(row => row.type === endRecordType) ?? null;
@@ -514,11 +533,33 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       return '无法读取 Jellyfin 媒体库列表';
     }
 
+    let boundLibraryId = '';
+    if (media.ruleId) {
+      try {
+        const ruleRepo = await this.database.getRepository(RssDownloadRule);
+        if (typeof ruleRepo?.findOneBy === 'function') {
+          const rule = await ruleRepo.findOneBy({ id: media.ruleId });
+          boundLibraryId = rule?.jellyfinLibraryId?.trim() ?? '';
+        } else if (typeof ruleRepo?.find === 'function') {
+          const rules = await ruleRepo.find();
+          boundLibraryId = rules.find(item => item.id === media.ruleId)?.jellyfinLibraryId?.trim() ?? '';
+        }
+      } catch {
+        boundLibraryId = '';
+      }
+    }
+    const boundLibraries = boundLibraryId ? libraries.filter(library => library.id === boundLibraryId) : [];
+    // 若媒体已绑定明确目标库且该库仍存在于 Jellyfin，严格限定在该库内检索删除；若该库已被删则按媒体类型降级核对。
+    const scopedLibraries = boundLibraries.length ? boundLibraries : libraries;
+
     const fallbackRefresh = async (reason: string, extraPaths: string[] = []): Promise<string> => {
       const matchedLibraries = new Set<string>();
       for (const path of [...fallbackPaths, ...extraPaths]) {
         const library = libraryForSavePath(libraries, path);
         if (library) matchedLibraries.add(library.id);
+      }
+      if (!matchedLibraries.size && boundLibraries.length && (fallbackPaths.length > 0 || extraPaths.length > 0)) {
+        matchedLibraries.add(boundLibraries[0].id);
       }
       if (!matchedLibraries.size) return reason;
       try {
@@ -545,6 +586,53 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       return null;
     };
 
+    if (media.type === 'av') {
+      const code = media.name?.trim().toUpperCase() ?? '';
+      if (!code) {
+        return fallbackRefresh('成人(AV)记录缺少明确番号，跳过 Jellyfin 自动删除');
+      }
+      let avSearchResults: JellyfinMovieSummary[] = [];
+      try {
+        avSearchResults = await client.searchMovies(code);
+      } catch {
+        return fallbackRefresh('搜索 Jellyfin 成人(AV)条目失败');
+      }
+      const matchAndDeleteAv = async (items: JellyfinMovieSummary[]): Promise<{ handled: boolean; note: string | null }> => {
+        const matches = items.flatMap(item => {
+          const located = relativeMovieLibraryPath(scopedLibraries, item.path);
+          if (!located) return [];
+          if (!pathMatchesAvCode(located.relativePath, code, media.rootDir)) return [];
+          return [{ id: item.id, path: item.path! }];
+        });
+        if (!matches.length) return { handled: false, note: null };
+        return { handled: true, note: await deleteExactMatches(matches) };
+      };
+      const avSearchOutcome = await matchAndDeleteAv(avSearchResults);
+      if (avSearchOutcome.handled) return avSearchOutcome.note;
+
+      const avMovieLibraries = scopedLibraries.filter(library => library.mediaType === 'movie');
+      if (avMovieLibraries.length) {
+        const allMovies: JellyfinMovieSummary[] = [];
+        try {
+          const seen = new Set<string>();
+          for (const library of avMovieLibraries) {
+            for (const item of await client.listMovies(library.id)) {
+              if (seen.has(item.id)) continue;
+              seen.add(item.id);
+              allMovies.push(item);
+            }
+          }
+        } catch {
+          return fallbackRefresh('读取 Jellyfin 电影库条目列表失败');
+        }
+        const avFallbackOutcome = await matchAndDeleteAv(allMovies);
+        if (avFallbackOutcome.handled) return avFallbackOutcome.note;
+      }
+
+      if (treatMissingAsClean) return null;
+      return fallbackRefresh('未在目标 Jellyfin 电影库匹配到对应番号条目');
+    }
+
     if (media.type === 'movie') {
       if (media.releaseYear === null) {
         return fallbackRefresh('电影缺少发行年份，跳过 Jellyfin 自动删除');
@@ -560,7 +648,7 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       }
       const matchAndDeleteMovies = async (items: JellyfinMovieSummary[]): Promise<{ handled: boolean; note: string | null }> => {
         const matches = items.flatMap(item => {
-          const located = relativeMovieLibraryPath(libraries, item.path);
+          const located = relativeMovieLibraryPath(scopedLibraries, item.path);
           if (!located) return [];
           if (!pathMatchesMediaName(located.relativePath, media.name, media.nameZh)) return [];
           if (!pathMatchesMediaYear(located.relativePath, media.releaseYear!)) return [];
@@ -572,7 +660,7 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
       const movieSearchOutcome = await matchAndDeleteMovies(movieSearchResults);
       if (movieSearchOutcome.handled) return movieSearchOutcome.note;
 
-      const movieLibraries = libraries.filter(library => library.mediaType === 'movie');
+      const movieLibraries = scopedLibraries.filter(library => library.mediaType === 'movie');
       if (movieLibraries.length) {
         const allMovies: JellyfinMovieSummary[] = [];
         try {
@@ -617,7 +705,7 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
 
     const matchAndDelete = async (items: JellyfinSeriesSummary[]): Promise<{ handled: boolean; note: string | null }> => {
       const nameCandidates = items.flatMap(item => {
-        const located = relativeSeriesLibraryPath(libraries, item.path);
+        const located = relativeSeriesLibraryPath(scopedLibraries, item.path);
         if (!located) return [];
         if (!pathMatchesMediaName(located.relativePath, media.name, media.nameZh)) return [];
         return [{
@@ -695,8 +783,8 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
     const searchOutcome = await matchAndDelete(searchResults);
     if (searchOutcome.handled) return searchOutcome.note;
 
-    // Jellyfin SearchTerm 仅检索刮削元数据名称（不检索磁盘路径），译名/简繁不同时兜底按剧集库全量路径核对。
-    const seriesLibraries = libraries.filter(library => library.mediaType === 'series');
+    // Jellyfin SearchTerm 仅检索刮削元数据名称（不检索磁盘路径），译名/简繁不同时兜底按目标剧集库全量路径核对。
+    const seriesLibraries = scopedLibraries.filter(library => library.mediaType === 'series');
     if (seriesLibraries.length) {
       let allSeries: JellyfinSeriesSummary[] = [];
       try {
@@ -787,7 +875,11 @@ export class RssMediaRetentionService implements OnModuleInit, OnApplicationBoot
   /** 到期清理的异常按媒体登记，管理员手动屏蔽继续以页面操作结果为准。 */
   private async reportCleanup(media: RssMedia, reason: string) {
     const name = media.nameZh || media.name || media.id;
-    const subject = media.type === 'movie' ? `${name}（电影）` : `${name}（S${media.seasonNumber}）`;
+    const subject = media.type === 'av'
+      ? `${name}（成人AV）`
+      : media.type === 'movie'
+        ? `${name}（电影）`
+        : `${name}（S${media.seasonNumber}）`;
     await this.alerts?.report({ kind: 'retention', id: media.id, subject, reason });
   }
 

@@ -1,7 +1,7 @@
 import { Column, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 
-/** RSS 媒体作品类型：剧集、综艺或电影。 */
-export type RssMediaType = 'series' | 'movie' | 'variety';
+/** RSS 媒体作品类型：剧集、综艺、电影或成人(AV)。 */
+export type RssMediaType = 'series' | 'movie' | 'variety' | 'av';
 
 /** 媒体作品的生命周期状态：正常、永久保留、已到期删除、已屏蔽、待追更（综艺候选）。 */
 export type RssMediaStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked' | 'candidate';
@@ -16,6 +16,7 @@ export type RssMediaStatus = 'active' | 'keep_forever' | 'cleaned' | 'blocked' |
 @Index('IX_rss_media_type_root_dir', ['type', 'rootDir'])
 @Index('IX_rss_media_type_mixed_dir', ['type', 'mixedDir'])
 @Index('IX_rss_media_status_ended', ['status', 'isEnded', 'endedAt'])
+@Index('IX_rss_media_rule_id', ['ruleId'])
 export class RssMedia {
   /** 媒体的 UUID 标识，剧集按季独立、电影按部独立关联下载记录。 */
   @PrimaryGeneratedColumn('uuid')
@@ -76,4 +77,8 @@ export class RssMedia {
   /** 裁剪清洗后的 RSS 文章简介 HTML，供远程刮削无候选或无法确认时兜底提取元数据与海报。 */
   @Column({ type: 'text', nullable: true })
   description!: string | null;
+
+  /** 归属的下载规则 UUID，目标媒体库、qB 保存分类与保留天数统一由该规则实时派生。 */
+  @Column({ name: 'rule_id', type: 'uuid', nullable: true })
+  ruleId!: string | null;
 }

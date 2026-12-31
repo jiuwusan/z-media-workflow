@@ -1,7 +1,7 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import type { RssMediaType } from '../model/rss-media.entity';
 import type { RssTitleAnalysis, TechnicalCategory } from '../model/rss-media.model';
-import { canonicalSpec, isMovieCollectionYear, normalizeEpisodes, normalizeReleaseYear, normalizeSeasons } from '../util/rss-media-title';
+import { canonicalSpec, cleanChineseMediaName, isMovieCollectionYear, normalizeEpisodes, normalizeReleaseYear, normalizeSeasons } from '../util/rss-media-title';
 import { isJsonObject } from '../util/rss-items';
 import { rssMediaSystemPrompt } from '../util/rss-media-prompt';
 import { DeepSeekService } from './deepseek.service';
@@ -53,7 +53,8 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
   }
   const multiSeason = Boolean(normalizedSeasons?.includes(','));
   const movieCollection = isMovieCollectionYear(normalizedReleaseYear);
-  const hasName = Boolean(name || nameZh);
+  const cleanedNameZh = cleanChineseMediaName(nameZh, mediaType);
+  const hasName = Boolean(name || cleanedNameZh);
   let finalStatus: RssTitleAnalysis['parseStatus'] = parseStatus;
   let finalError: string | null = parseError?.trim() ?? null;
 
@@ -96,7 +97,7 @@ function readAnalysis(payload: unknown): RssTitleAnalysis {
   const spec = (category: TechnicalCategory, value: string | null) => value === null ? null : canonicalSpec(category, value);
   return {
     mediaType,
-    name: name?.trim() ?? null, nameZh: nameZh?.trim() ?? null, seasonNumber: normalizedSeasons, releaseYear: normalizedReleaseYear,
+    name: name?.trim() ?? null, nameZh: cleanedNameZh, seasonNumber: normalizedSeasons, releaseYear: normalizedReleaseYear,
     episodes: mediaType === 'movie' || multiSeason ? '' : normalized,
     resolution: spec('resolution', resolution), videoCodec: spec('videoCodec', videoCodec),
     audioCodec: spec('audioCodec', audioCodec), releaseGroup: releaseGroup?.trim() ?? null,

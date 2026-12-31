@@ -1,21 +1,37 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, OnApplicationShutdown, OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnApplicationBootstrap,
+  OnApplicationShutdown,
+  OnModuleInit,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import type { FindOptionsWhere, Repository } from 'typeorm';
+import type { MediaCompletionJob } from '../model/media-recognition.model';
 import type { RssDownloadSettings } from '../model/rss-download-preferences.model';
 import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
 import type { QBittorrentQueueTorrent } from '../model/rss-download-queue.model';
+import { RssDownloadRule } from '../model/rss-download-rule.entity';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
-import type { RssDownloadType } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
-import type { MediaCompletionJob } from '../model/media-recognition.model';
 import { completionDoneKey, completionDueKey, completionJobsKey, receiveTorrentEvent } from '../util/media-completion-queue';
-import { extractTorrentRootDir } from '../util/rss-download-files';
+import { extractTorrentRootDir, isMainTorrentVideo } from '../util/rss-download-files';
 import { defaultRssDownloadSettings, matchesBlockedRssMedia, resolveRssMedia, rssMediaType } from '../util/rss-download-match';
-import { isMovieCollectionYear, normalizeReleaseYear } from '../util/rss-media-title';
+import { isAdultRssItem, isMovieCollectionYear, normalizeReleaseYear } from '../util/rss-media-title';
 import { ownsRssTorrent, rssQueuePhase, rssRecordPages, startedRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
-import { manualDownloadType, manualMovieSelection, manualTorrentSelection, observedTorrentStatus } from '../util/rss-torrent-sync';
+import {
+  inferManualTvRecordType,
+  manualMovieSelection,
+  manualTorrentSelection,
+  observedTorrentStatus,
+  resolveManualCategoryRule,
+} from '../util/rss-torrent-sync';
 import { DatabaseService } from './database.service';
 import { QBittorrentDownloadService } from './qbittorrent-download.service';
 import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
@@ -34,7 +50,7 @@ const eventKey = 'rss-download:callback-inbox';
 const fallbackDelay = 60_000;
 const progressStates = ['added', 'downloading'] as const;
 const queueTag = /^rss-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
-type ManualCandidate = { torrentHash: string; category: string; type: RssDownloadType; receivedAt: string; message?: string };
+type ManualCandidate = { torrentHash: string; category: string; receivedAt: string; message?: string };
 type TorrentEvent = { event: 'added' | 'completed'; torrentHash: string; category?: string; receivedAt?: number };
 
 @Injectable()
@@ -100,8 +116,11 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
     const receivedAt = Date.now();
     const job: MediaCompletionJob | null = event.event === 'completed'
       ? { id: randomUUID(), torrentHash: event.torrentHash, receivedAt, attempts: 0 } : null;
-    await this.redis.evaluate(receiveTorrentEvent, [eventKey, completionJobsKey, completionDueKey, completionDoneKey + event.torrentHash],
-      [event.event + ':' + event.torrentHash, JSON.stringify({ ...event, receivedAt }), job?.torrentHash ?? '', job ? JSON.stringify(job) : '', String(receivedAt)]);
+    await this.redis.evaluate(
+      receiveTorrentEvent,
+      [eventKey, completionJobsKey, completionDueKey, completionDoneKey + event.torrentHash],
+      [event.event + ':' + event.torrentHash, JSON.stringify({ ...event, receivedAt }), job?.torrentHash ?? '', job ? JSON.stringify(job) : '', String(receivedAt)],
+    );
     return { accepted: true };
   }
 
@@ -151,17 +170,18 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
           const existing = queueIds.length === 1 && await repository.findOneBy({ id: queueIds[0] });
           return { accepted: Boolean(existing && await this.bind(repository, existing, torrent)) };
         }
-        const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
-        const type = settings && manualDownloadType(
-          event.category ?? '',
-          settings.episodeCategory,
-          settings.seasonCategory,
-          settings.movieCategory ?? null,
-        );
-        if (type) {
-          const candidate = { torrentHash: torrent.hash, category: event.category!, type, receivedAt: new Date().toISOString() };
-          await this.redis.evaluate("return redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2])",
-            [manualKey], [torrent.hash, JSON.stringify(candidate)]);
+        const category = (event.category ?? '').trim();
+        if (category) {
+          const rules = await this.loadAllRules();
+          const resolved = resolveManualCategoryRule(category, rules);
+          if (resolved.status !== 'ignore') {
+            const candidate: ManualCandidate = { torrentHash: torrent.hash, category, receivedAt: new Date().toISOString() };
+            await this.redis.evaluate(
+              "return redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2])",
+              [manualKey],
+              [torrent.hash, JSON.stringify(candidate)],
+            );
+          }
         }
       }
       const manual = await this.lookupManual(torrent.hash);
@@ -189,8 +209,7 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
           if (row.torrentFiles?.length) await this.delivery.queue.wake(id, rssQueuePhase(row));
           else await this.delivery.queue.scheduleFileCheck(id);
         }
-      }
-      else {
+      } else {
         const [torrent] = await qb.torrents({ hashes: row.torrentHash });
         if (torrent) {
           cleanup = await this.updateProgress(repository, row, qb, torrent);
@@ -207,8 +226,11 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
   /** 提供管理员核对已通过新增分类条件的待导入记录。 */
   async manualPending(): Promise<{ items: ManualCandidate[] }> {
     const entries = await this.redis.evaluate("return redis.call('HVALS', KEYS[1])", [manualKey]) as string[];
-    return { items: entries.map(value => JSON.parse(value) as ManualCandidate)
-      .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)) };
+    return {
+      items: entries
+        .map(value => JSON.parse(value) as ManualCandidate)
+        .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)),
+    };
   }
 
   /** 重新读取已登记的手动任务及文件，未知任务不得借复查导入。 */
@@ -217,13 +239,28 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
     return this.onEvent({ event: 'completed', torrentHash: hash });
   }
 
+  /** 读取当前全部下载规则，供手动添加种子的单 qb_category 分类归属核对。 */
+  private async loadAllRules(): Promise<RssDownloadRule[]> {
+    try {
+      const repo = await this.database.getRepository(RssDownloadRule);
+      return await repo.find({ order: { sortOrder: 'ASC', createdAt: 'ASC', id: 'ASC' } });
+    } catch {
+      return [];
+    }
+  }
+
   /** 用已有绑定、临时标签或订阅标签核对来源，再更新下载状态。 */
-  private async updateProgress(repository: Repository<RssMediaRecord>, row: RssMediaRecord, qb: QBittorrentDownloadClient,
-    torrent: QBittorrentQueueTorrent): Promise<string | undefined> {
+  private async updateProgress(
+    repository: Repository<RssMediaRecord>,
+    row: RssMediaRecord,
+    qb: QBittorrentDownloadClient,
+    torrent: QBittorrentQueueTorrent,
+  ): Promise<string | undefined> {
     if (!startedRssStatuses.includes(row.status) || row.status === 'completed' || !ownsRssTorrent(row, torrent)) return;
     const wanted = row.torrentFiles ?? [];
     const files = torrent.progress === 1 ? await qb.files(torrent.hash) : [];
-    const status = observedTorrentStatus(torrent, files, wanted, row.type === 'movie');
+    const isFullDownload = row.type === 'movie' || row.type === 'av';
+    const status = observedTorrentStatus(torrent, files, wanted, isFullDownload);
     if (status && status !== row.status) await repository.update({ id: row.id, status: row.status }, { status, message: null });
     return status === 'completed' && row.type === 'season' ? row.id : undefined;
   }
@@ -264,47 +301,132 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
     return typeof value === 'string' ? JSON.parse(value) as ManualCandidate : undefined;
   }
 
-  /** 从内容名称和已有文件优先级登记手动任务，保留原有 qBittorrent 设置。 */
+  /** 基于统一单列 qb_category 定位所属规则，自动判别 movie / av / season / episode 并保留原 qBittorrent 文件选择入库。 */
   private async importManual(candidate: ManualCandidate, qb: QBittorrentDownloadClient, torrent: QBittorrentQueueTorrent) {
+    const markForReview = async (message: string) => this.redis.evaluate(
+      "return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])",
+      [manualKey],
+      [torrent.hash, JSON.stringify({ ...candidate, message })],
+    );
+
+    const rules = await this.loadAllRules();
+    const resolved = resolveManualCategoryRule(candidate.category, rules);
+    if (resolved.status === 'ignore') {
+      await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [manualKey], [torrent.hash]);
+      return;
+    }
+    if (resolved.status === 'conflict') {
+      await markForReview(resolved.reason);
+      return;
+    }
+
     const files = await qb.files(torrent.hash);
     if (!files.length) return;
     const title = (files.length === 1 ? files[0].name : torrent.contentPath)?.split(/[/\\]/u).filter(Boolean).at(-1);
     if (!title) return;
+
+    const ensureAutoManagement = async () => {
+      if (torrent.autoTmm !== true && typeof qb.setAutoManagement === 'function') {
+        await qb.setAutoManagement(torrent.hash, true).catch(() => {
+          this.logger.warn(`手动导入任务 ${torrent.hash} 开启自动 Torrent 管理失败`);
+        });
+      }
+    };
+
+    const { family, rule } = resolved;
+
+    if (family === 'av') {
+      // 成人(AV)分类全链路仅使用纯本地正则提取番号，严禁调用 DeepSeek AI。
+      const avAnalysis = await this.recognition.inspect(title, false, undefined, { forceAv: true });
+      const code = avAnalysis.name?.trim().toUpperCase() ?? '';
+      if (avAnalysis.parseStatus !== 'parsed' || !code) {
+        await markForReview(avAnalysis.parseError ?? '成人(AV)任务未提取到明确番号，禁止自动入库');
+        return;
+      }
+      const selected = manualMovieSelection(files);
+      if (!selected) {
+        await markForReview('无法确认成人(AV)任务已选文件');
+        return;
+      }
+      const status = observedTorrentStatus(torrent, files, selected.torrentFiles, true) ?? 'added';
+      const outcome = await this.database.transaction(async manager => {
+        await manager.getRepository(SystemConfig).findOne({
+          where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
+        });
+        const downloads = manager.getRepository(RssMediaRecord);
+        const previous = await downloads.findOneBy({ torrentHash: torrent.hash });
+        if (previous) return { id: previous.id };
+        const media = manager.getRepository(RssMedia);
+        const candidates = await media.findBy({ type: 'av', name: code });
+        if (candidates.some(row => row.status === 'blocked')) return { blocked: true as const };
+        if (candidates.length > 1) return;
+        const identity = candidates[0];
+        const createdAt = new Date();
+        const rootDir = extractTorrentRootDir(files);
+        const mediaId = identity?.id ?? (await media.insert({
+          type: 'av',
+          name: code,
+          nameZh: null,
+          releaseYear: null,
+          seasonNumber: '',
+          isEnded: true,
+          createdAt,
+          endedAt: createdAt,
+          rootDir,
+          ruleId: rule.id,
+        })).identifiers[0].id;
+        if (identity) {
+          const changes: Partial<RssMedia> = {};
+          if (!identity.isEnded) { changes.isEnded = true; changes.endedAt = createdAt; }
+          if (rootDir && identity.rootDir !== rootDir) changes.rootDir = rootDir;
+          if (!identity.ruleId) changes.ruleId = rule.id;
+          if (Object.keys(changes).length) await media.update({ id: mediaId }, changes);
+        }
+        const inserted = await downloads.insert({
+          mediaId,
+          type: 'av',
+          ...selected,
+          title,
+          rssName: null,
+          rssLink: null,
+          torrentURL: null,
+          torrentHash: torrent.hash,
+          reason: `新增时已选择分类 ${candidate.category}（归属规则「${rule.name}」）`,
+          source: 'manual',
+          status,
+          message: null,
+          createdAt,
+        });
+        const id: string = inserted.identifiers[0].id;
+        return { id };
+      });
+      if (outcome && 'blocked' in outcome) { await markForReview('媒体已屏蔽，禁止入库'); return; }
+      if (!outcome?.id) { await markForReview('存在多条相同番号记录'); return; }
+      await ensureAutoManagement();
+      await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [manualKey], [torrent.hash]);
+      return;
+    }
+
+    if (isAdultRssItem(title)) {
+      await markForReview('成人(AV)资源请放入成人规则绑定的保存分类');
+      return;
+    }
+
     const analysis = await this.recognition.inspect(title, false);
-    const markForReview = async (message: string) => this.redis.evaluate("return redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])",
-      [manualKey], [torrent.hash, JSON.stringify({ ...candidate, message })]);
-    const isMovie = candidate.type === 'movie';
-    const isManualSeason = candidate.type === 'season';
     const hasName = Boolean(analysis.name || analysis.nameZh);
     const normalizedYear = normalizeReleaseYear(analysis.releaseYear);
-    // 手动放入全集分类的目录常不含 Complete/全集 字样，若仅因缺少分集号/全集标记被标为 needs_review，
-    // 且已解析出明确片名、单一年份与季号且无冲突告警，则继续交由下方实际文件清单校验集号。
-    const canProceedSeasonPackNeedsReview = isManualSeason
-      && analysis.parseStatus === 'needs_review'
-      && (analysis.mediaType === 'series' || analysis.mediaType === 'variety')
-      && hasName
-      && Boolean(normalizedYear && !isMovieCollectionYear(normalizedYear))
-      && analysis.seasonNumber !== null
-      && analysis.episodes === ''
-      && !analysis.isSeasonPackCandidate
-      && !(analysis.parseError && /冲突|不一致|非目标|不支持/u.test(analysis.parseError));
 
-    if ((analysis.parseStatus !== 'parsed' && !canProceedSeasonPackNeedsReview) || !hasName) {
-      await markForReview(analysis.parseError ?? (isMovie ? '无法从内容名称确认电影片名' : '无法从内容名称确认媒体或季号'));
-      return;
-    }
-    if (!normalizedYear) {
-      await markForReview('标题缺少明确的发行年份，不允许入库');
-      return;
-    }
-    if (!isMovie && isMovieCollectionYear(normalizedYear)) {
-      await markForReview(`${analysis.mediaType === 'variety' ? '综艺' : '剧集'}不支持年份区间`);
-      return;
-    }
-    let normalizedAnalysis = { ...analysis, releaseYear: normalizedYear };
-    if (isMovie) {
-      if ((normalizedAnalysis.mediaType === 'series' || normalizedAnalysis.mediaType === 'variety') && normalizedAnalysis.seasonNumber !== null) {
-        await markForReview('剧集或综艺请放入分集或全集分类');
+    if (family === 'movie') {
+      if (analysis.parseStatus !== 'parsed' || !hasName) {
+        await markForReview(analysis.parseError ?? '无法从内容名称确认电影片名');
+        return;
+      }
+      if (!normalizedYear) {
+        await markForReview('标题缺少明确的发行年份，不允许入库');
+        return;
+      }
+      if ((analysis.mediaType === 'series' || analysis.mediaType === 'variety') && analysis.seasonNumber !== null) {
+        await markForReview('剧集或综艺请放入剧集库规则绑定的保存分类');
         return;
       }
       const selected = manualMovieSelection(files);
@@ -313,7 +435,12 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
         return;
       }
       const movieAnalysis = {
-        ...normalizedAnalysis, mediaType: 'movie' as const, seasonNumber: null, episodes: '', isSeasonPackCandidate: false,
+        ...analysis,
+        mediaType: 'movie' as const,
+        releaseYear: normalizedYear,
+        seasonNumber: null,
+        episodes: '',
+        isSeasonPackCandidate: false,
       };
       const status = observedTorrentStatus(torrent, files, selected.torrentFiles, true) ?? 'added';
       const outcome = await this.database.transaction(async manager => {
@@ -334,60 +461,111 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
         const createdAt = new Date();
         const rootDir = extractTorrentRootDir(files);
         const mediaId = identity?.id ?? (await media.insert({
-          type: 'movie', name: movieAnalysis.name, nameZh: movieAnalysis.nameZh, releaseYear: movieAnalysis.releaseYear,
-          seasonNumber: '', isEnded: true, createdAt, endedAt: createdAt, rootDir,
+          type: 'movie',
+          name: movieAnalysis.name,
+          nameZh: movieAnalysis.nameZh,
+          releaseYear: movieAnalysis.releaseYear,
+          seasonNumber: '',
+          isEnded: true,
+          createdAt,
+          endedAt: createdAt,
+          rootDir,
+          ruleId: rule.id,
         })).identifiers[0].id;
         if (identity) {
           const changes: Partial<RssMedia> = {};
           if (!identity.isEnded) { changes.isEnded = true; changes.endedAt = createdAt; }
           if (rootDir && identity.rootDir !== rootDir) changes.rootDir = rootDir;
+          if (!identity.ruleId) changes.ruleId = rule.id;
           if (Object.keys(changes).length) await media.update({ id: mediaId }, changes);
         }
         const inserted = await downloads.insert({
-          mediaId, type: 'movie', ...selected, title, rssName: null, rssLink: null, torrentURL: null,
-          torrentHash: torrent.hash, reason: '新增时已选择分类 ' + candidate.category, source: 'manual', status, message: null, createdAt,
+          mediaId,
+          type: 'movie',
+          ...selected,
+          title,
+          rssName: null,
+          rssLink: null,
+          torrentURL: null,
+          torrentHash: torrent.hash,
+          reason: `新增时已选择分类 ${candidate.category}（归属规则「${rule.name}」）`,
+          source: 'manual',
+          status,
+          message: null,
+          createdAt,
         });
         const id: string = inserted.identifiers[0].id;
         return { id };
       });
       if (outcome && 'blocked' in outcome) { await markForReview('媒体已屏蔽，禁止入库'); return; }
       if (!outcome?.id) { await markForReview('存在多个相符的电影记录'); return; }
+      await ensureAutoManagement();
       await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [manualKey], [torrent.hash]);
       return;
     }
 
+    // 剧集库规则：在单分类下根据标题特征与文件勾选情况自动区分 season（全集）与 episode（分集）。
     const settings = await this.configs.get<RssDownloadSettings>(rssDownloadConfigName);
     const excludeExtraVideos = settings?.excludeExtraVideos ?? true;
+    const allMainVideos = files.filter(file => isMainTorrentVideo(file.name, excludeExtraVideos));
+    const enabledMainVideos = allMainVideos.filter(file => file.priority > 0);
+    const isPartialSelection = enabledMainVideos.length > 0 && enabledMainVideos.length < allMainVideos.length;
+
+    // 手动放入剧集库分类的整季目录（或整季包部分勾选补集）若仅因缺少分集号/Complete 被标为无冲突 needs_review，继续交由文件清单提取集号。
+    const canProceedSeasonFolderNeedsReview = analysis.parseStatus === 'needs_review'
+      && (analysis.mediaType === 'series' || analysis.mediaType === 'variety')
+      && hasName
+      && Boolean(normalizedYear && !isMovieCollectionYear(normalizedYear))
+      && analysis.seasonNumber !== null
+      && analysis.episodes === ''
+      && !(analysis.parseError && /冲突|不一致|非目标|不支持/u.test(analysis.parseError));
+
+    if ((analysis.parseStatus !== 'parsed' && !canProceedSeasonFolderNeedsReview) || !hasName) {
+      await markForReview(analysis.parseError ?? '无法从内容名称确认媒体或季号');
+      return;
+    }
+    if (!normalizedYear) {
+      await markForReview('标题缺少明确的发行年份，不允许入库');
+      return;
+    }
+    if (isMovieCollectionYear(normalizedYear)) {
+      await markForReview(`${analysis.mediaType === 'variety' ? '综艺' : '剧集'}不支持年份区间`);
+      return;
+    }
+
+    let normalizedAnalysis = { ...analysis, releaseYear: normalizedYear };
     let preselected: ReturnType<typeof manualTorrentSelection>;
     if (normalizedAnalysis.mediaType === 'movie') {
-      // 手动放入全集分类且目录未带 S01/Complete 时，仅当实际视频文件能唯一解析出分集号（排除真实电影误放）才按单季 S01 兜底。
-      if (isManualSeason) {
-        preselected = manualTorrentSelection(files, '01', excludeExtraVideos);
-      }
+      // 目录未带 S01/Complete 被误判为电影时，若内部正片文件均能唯一解析出分集号，则按单季 S01 剧集兜底；真实电影仍提示放错分类。
+      preselected = manualTorrentSelection(files, '01', excludeExtraVideos);
       if (!preselected) {
-        await markForReview('电影请放入电影分类');
+        await markForReview('电影请放入电影规则绑定的保存分类');
         return;
       }
       normalizedAnalysis = {
         ...normalizedAnalysis,
         mediaType: 'series',
         seasonNumber: '01',
-        isSeasonPackCandidate: true,
+        isSeasonPackCandidate: !isPartialSelection && enabledMainVideos.length >= 2,
       };
     }
+
     if (normalizedAnalysis.seasonNumber === null) {
       await markForReview('无法从内容名称确认媒体或季号');
       return;
     }
-    if (normalizedAnalysis.seasonNumber.includes(',') && candidate.type !== 'season') {
-      await markForReview('多季合集请放入全集分类');
+    if (normalizedAnalysis.seasonNumber.includes(',') && isPartialSelection) {
+      await markForReview('多季合集暂不支持部分勾选分集导入，请全选或单季导入');
       return;
     }
+
+    const recordType = inferManualTvRecordType(files, normalizedAnalysis, excludeExtraVideos);
     const selected = preselected ?? manualTorrentSelection(files, normalizedAnalysis.seasonNumber, excludeExtraVideos);
     if (!selected) {
       await markForReview('无法确认所选正片的集号');
       return;
     }
+
     const status = observedTorrentStatus(torrent, files, selected.torrentFiles) ?? 'added';
     const outcome = await this.database.transaction(async manager => {
       await manager.getRepository(SystemConfig).findOne({
@@ -399,36 +577,60 @@ export class RssDownloadSyncService implements OnModuleInit, OnApplicationBootst
       const media = manager.getRepository(RssMedia);
       const manualType = rssMediaType(normalizedAnalysis.mediaType);
       const scopes: FindOptionsWhere<RssMedia>[] = [];
-      if (analysis.name) scopes.push({ type: manualType, name: analysis.name });
-      if (analysis.nameZh) scopes.push({ type: manualType, nameZh: analysis.nameZh });
+      if (normalizedAnalysis.name) scopes.push({ type: manualType, name: normalizedAnalysis.name });
+      if (normalizedAnalysis.nameZh) scopes.push({ type: manualType, nameZh: normalizedAnalysis.nameZh });
       const candidates = scopes.length ? await media.findBy(scopes) : [];
       if (candidates.some(row => matchesBlockedRssMedia(row, normalizedAnalysis))) return { blocked: true as const };
       const identity = resolveRssMedia(candidates, normalizedAnalysis);
       if (identity === 'ambiguous') return;
-      const whole = candidate.type === 'season';
+
+      const whole = recordType === 'season';
       const createdAt = new Date();
       const rootDir = whole ? extractTorrentRootDir(files) : null;
       const mediaId = identity?.id ?? (await media.insert({
-        type: manualType, name: normalizedAnalysis.name, nameZh: normalizedAnalysis.nameZh, releaseYear: normalizedAnalysis.releaseYear,
-        seasonNumber: normalizedAnalysis.seasonNumber!, isEnded: whole, createdAt, endedAt: whole ? createdAt : null, rootDir,
+        type: manualType,
+        name: normalizedAnalysis.name,
+        nameZh: normalizedAnalysis.nameZh,
+        releaseYear: normalizedAnalysis.releaseYear,
+        seasonNumber: normalizedAnalysis.seasonNumber!,
+        isEnded: whole,
+        createdAt,
+        endedAt: whole ? createdAt : null,
+        rootDir,
+        ruleId: rule.id,
       })).identifiers[0].id;
-      if (identity && whole) {
+      if (identity) {
         const changes: Partial<RssMedia> = {};
-        if (!identity.isEnded) { changes.isEnded = true; changes.endedAt = createdAt; }
-        if (rootDir && identity.rootDir !== rootDir) changes.rootDir = rootDir;
+        if (whole) {
+          if (!identity.isEnded) { changes.isEnded = true; changes.endedAt = createdAt; }
+          if (rootDir && identity.rootDir !== rootDir) changes.rootDir = rootDir;
+        }
+        if (!identity.ruleId) changes.ruleId = rule.id;
         if (Object.keys(changes).length) await media.update({ id: mediaId }, changes);
       }
       const inserted = await downloads.insert({
-        mediaId, type: candidate.type, ...selected, title, rssName: null, rssLink: null, torrentURL: null,
-        torrentHash: torrent.hash, reason: '新增时已选择分类 ' + candidate.category, source: 'manual', status, message: null, createdAt,
+        mediaId,
+        type: recordType,
+        ...selected,
+        title,
+        rssName: null,
+        rssLink: null,
+        torrentURL: null,
+        torrentHash: torrent.hash,
+        reason: `新增时已选择分类 ${candidate.category}（归属规则「${rule.name}」）`,
+        source: 'manual',
+        status,
+        message: null,
+        createdAt,
       });
       const id: string = inserted.identifiers[0].id;
       return { id };
     });
     if (outcome && 'blocked' in outcome) { await markForReview('媒体已屏蔽，禁止入库'); return; }
     if (!outcome?.id) { await markForReview('存在多个相符的媒体季'); return; }
+    await ensureAutoManagement();
     await this.redis.evaluate("return redis.call('HDEL', KEYS[1], ARGV[1])", [manualKey], [torrent.hash]);
-    return status === 'completed' && candidate.type === 'season' ? outcome.id : undefined;
+    return status === 'completed' && recordType === 'season' ? outcome.id : undefined;
   }
 
   /** 同一轮补查未绑定的添加请求、已启动的下载与已登记的手动候选。 */

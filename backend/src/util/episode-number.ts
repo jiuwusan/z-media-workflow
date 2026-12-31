@@ -7,11 +7,11 @@ export interface ParsedEpisodeNumber {
   episodeEnd: number | null;
 }
 
-const explicitMultiPattern = /(?:^|[^a-z0-9])S(\d{1,2})E(\d{1,3})(?:-?E(\d{1,3}))?(?=$|[^a-z0-9])/iu;
+const explicitMultiPattern = /(?:^|[^a-z0-9])S(\d{1,2})E(\d{1,3})(?:-(?:S(\d{1,2}))?E(\d{1,3})|E(\d{1,3}))?(?=$|[^a-z0-9])/iu;
 const hyphenMultiPattern = /(?:^|[^a-z0-9])S(\d{1,2})E(\d{1,3})-(\d{1,3})(?=$|[^a-z0-9])/iu;
 const maxHyphenSpan = 10;
 
-/** 从实体分集路径的文件名严格提取 SxxExx（及连号多集）；无法精确匹配时返回 null。 */
+/** 从实体分集路径的文件名严格提取 SxxExx（及连号多集，兼容 E00 先导片与 S01E07-S01E08）；无法精确匹配时返回 null。 */
 export function parseEpisodeNumberFromPath(rawPath: string | null | undefined): ParsedEpisodeNumber | null {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
   const normalized = rawPath.replaceAll('\\', '/');
@@ -23,12 +23,16 @@ export function parseEpisodeNumberFromPath(rawPath: string | null | undefined): 
 
   const season = Number(explicit[1]);
   const episode = Number(explicit[2]);
-  if (!Number.isInteger(season) || season < 0 || season > 99 || !Number.isInteger(episode) || episode < 1 || episode > 999) {
+  if (!Number.isInteger(season) || season < 0 || season > 99 || !Number.isInteger(episode) || episode < 0 || episode > 999) {
+    return null;
+  }
+  if (explicit[3] !== undefined && Number(explicit[3]) !== season) {
     return null;
   }
 
-  if (explicit[3] !== undefined) {
-    const end = Number(explicit[3]);
+  const endRaw = explicit[4] ?? explicit[5];
+  if (endRaw !== undefined) {
+    const end = Number(endRaw);
     if (Number.isInteger(end) && end > episode && end <= 999) {
       return { season, episode, episodeEnd: end };
     }

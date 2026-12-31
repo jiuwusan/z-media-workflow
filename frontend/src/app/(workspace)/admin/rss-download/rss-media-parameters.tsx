@@ -1,12 +1,12 @@
 'use client';
 
 import { SaveOutlined } from '@ant-design/icons';
-import { Button, Empty, InputNumber, Space, Switch, Tag } from 'antd';
+import { Button, Empty, InputNumber, Space, Tag } from 'antd';
 import { downloadSpecs } from './rss-download-api';
 import type { DownloadOption, DownloadPreferenceInput } from './rss-download-api';
 import styles from './rss-downloads.module.css';
 
-type ParameterEdit = { enabled?: boolean; priority?: number | null };
+type ParameterEdit = { priority?: number | null };
 export type ParameterEdits = Record<string, ParameterEdit>;
 
 /** 按类别和值区分技术参数。 */
@@ -14,21 +14,22 @@ export function parameterKey(option: DownloadOption): string {
   return JSON.stringify([option.category, option.value]);
 }
 
-/** 合并参数草稿，供独立保存和只读预览使用。 */
-export function parameterPreferences(options: DownloadOption[], edits: ParameterEdits) {
-  const selected: DownloadPreferenceInput['selected'] = {};
+/** 提取已修改的全局技术参数优先级列表，供全局保存使用。 */
+export function parameterPriorities(
+  options: DownloadOption[],
+  edits: ParameterEdits,
+): NonNullable<DownloadPreferenceInput['priorities']> {
   const priorities: NonNullable<DownloadPreferenceInput['priorities']> = [];
   for (const option of options) {
     const edit = edits[parameterKey(option)];
-    if (edit?.enabled ?? option.enabled) (selected[option.category] ??= []).push(option.value);
     if (edit?.priority != null && edit.priority !== option.priority) {
       priorities.push({ category: option.category, value: option.value, priority: edit.priority });
     }
   }
-  return { selected, priorities };
+  return priorities;
 }
 
-/** 在同一页按类展开字典，支持跨分类编辑并统一保存。 */
+/** 在同一页按类别展示全局技术参数字典，专职维护多版本择优优先级与标题识别收录。 */
 export function RssMediaParameters({ options, edits, saving, onEdit, onSave, onInspect }: {
   options: DownloadOption[];
   edits: ParameterEdits;
@@ -41,11 +42,22 @@ export function RssMediaParameters({ options, edits, saving, onEdit, onSave, onI
   return (
     <>
       <div className={styles.parameterToolbar}>
-        <p>{invalidPriority ? '请填写所有已修改的优先级。' : '数字越小越优先，只有启用的参数参与下载筛选。'}</p>
+        <p>
+          {invalidPriority
+            ? '请填写所有已修改的优先级数值。'
+            : '数字越小越优先，同作品多版本择优统一按此全局优先级比较；各规则允许的参数范围请在「下载规则」中按规则勾选。'}
+        </p>
         <Space wrap>
           <Button onClick={onInspect} disabled={saving}>识别标题</Button>
-          <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={onSave}
-            disabled={invalidPriority || !Object.keys(edits).length}>保存参数</Button>
+          <Button
+            type="primary"
+            icon={<SaveOutlined aria-hidden="true" />}
+            loading={saving}
+            onClick={onSave}
+            disabled={invalidPriority || !Object.keys(edits).length}
+          >
+            保存优先级
+          </Button>
         </Space>
       </div>
       {!options.length ? (
@@ -58,15 +70,12 @@ export function RssMediaParameters({ options, edits, saving, onEdit, onSave, onI
         <div className={styles.parameterGroups}>
           {downloadSpecs.map(([category, label]) => {
             const entries = options.filter(option => option.category === category);
-            const enabledCount = entries.filter(option => edits[parameterKey(option)]?.enabled ?? option.enabled).length;
             return (
               <section key={category} className={styles.parameterGroup} aria-label={label}>
                 <div className={styles.parameterGroupHeader} data-empty={entries.length === 0}>
                   <h3>{label}</h3>
                   {entries.length > 0 ? (
-                    <Tag bordered={false} color={enabledCount > 0 ? 'processing' : 'default'}>
-                      已启用 {enabledCount} / {entries.length}
-                    </Tag>
+                    <Tag color="processing">共 {entries.length} 项</Tag>
                   ) : (
                     <span className={styles.parameterEmpty}>暂无参数</span>
                   )}
@@ -75,20 +84,12 @@ export function RssMediaParameters({ options, edits, saving, onEdit, onSave, onI
                   <div className={styles.parameterItems}>
                     {entries.map(option => {
                       const key = parameterKey(option);
-                      const enabled = edits[key]?.enabled ?? option.enabled;
                       const editedPriority = edits[key]?.priority;
                       const priority = editedPriority === undefined ? option.priority : editedPriority;
                       return (
-                        <div key={key} className={styles.parameterItem} data-enabled={enabled}>
+                        <div key={key} className={styles.parameterItem} data-enabled="true">
                           <span className={styles.parameterName}>{option.displayName}</span>
                           <div className={styles.parameterControls}>
-                            <Switch
-                              size="small"
-                              aria-label={'启用 ' + option.displayName}
-                              disabled={saving}
-                              checked={enabled}
-                              onChange={next => onEdit(option, { enabled: next })}
-                            />
                             <InputNumber
                               size="small"
                               aria-label={option.displayName + ' 的优先级'}

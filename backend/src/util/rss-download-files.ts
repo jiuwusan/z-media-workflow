@@ -1,7 +1,7 @@
 import type { QBittorrentQueueFile, QBittorrentQueueTorrent } from '../model/rss-download-queue.model';
 import type { RssMediaRecord } from '../model/rss-media-record.entity';
 import type { RssMedia } from '../model/rss-media.entity';
-import { isMovieCollectionYear, normalizeEpisodes, normalizeReleaseYear, parseSeasonList } from './rss-media-title';
+import { extractEnglishSeasonEpisodeTokens, isMovieCollectionYear, normalizeEpisodes, normalizeReleaseYear, parseSeasonList } from './rss-media-title';
 
 const maxEpisodeDirLength = 200;
 
@@ -197,12 +197,13 @@ function folderSeason(path: string): number | null {
 export function fileSeasonEpisodes(name: string, seasons: number[]): { season: number; episodes: string[] } | null {
   if (!seasons.length) return null;
   const base = name.split(/[/\\]/u).at(-1)!.replace(video, '');
-  const explicit = [...base.matchAll(/(?<![a-z0-9])S(\d{1,3})(E\d{1,4}(?:\s*[-–~]\s*E?\d{1,4}|E\d{1,4})*)(?![a-z0-9])/gi)];
+  const explicitTokens = extractEnglishSeasonEpisodeTokens(base);
+  if (explicitTokens === null) return null;
 
   let season: number | null = null;
   let fromFolder = false;
-  if (explicit.length) {
-    const explicitSeasons = new Set(explicit.map(match => Number(match[1])));
+  if (explicitTokens.length) {
+    const explicitSeasons = new Set(explicitTokens.map(token => token.season));
     if (explicitSeasons.size !== 1) return null;
     season = explicitSeasons.values().next().value!;
   } else {
@@ -217,7 +218,7 @@ export function fileSeasonEpisodes(name: string, seasons: number[]): { season: n
   if (season === null || !seasons.includes(season)) return null;
 
   const named = [
-    ...explicit.map(match => match[2].slice(1).replace(/(?<=\d)E(?=\d)/gi, ',')),
+    ...explicitTokens.map(token => token.rawEpisodes),
     ...[...base.matchAll(/第\s*([\d\s,，、\-–—~～至]+)\s*[集期]/gu)].map(match => match[1]),
   ];
   if (!named.length) {

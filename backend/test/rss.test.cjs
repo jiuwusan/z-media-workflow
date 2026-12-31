@@ -72,7 +72,7 @@ before(async () => {
         read: async () => ({ enabled: false }), sources: async () => ({ feeds: [], categories: [] }),
         save: async body => body,
       } },
-      { provide: RssDownloadMatchService, useValue: { preview: async preferences => ({ preferences }) } },
+      { provide: RssDownloadMatchService, useValue: { preview: async body => ({ previewRequest: body }) } },
       { provide: RssDownloadQueueService, useValue: { list: async () => ({ items: [] }), listFiles: async () => ({ items: [] }),
         listMedia: async () => ({ items: [{ id: 'media-fixture' }] }), listMediaRecords: async mediaId => ({ items: [{ mediaId }] }),
         updateMediaRetention: async (id, body) => ({ id, status: body.keepForever ? 'keep_forever' : 'active' }),
@@ -182,8 +182,11 @@ test('RSS preferences and preview use administrator and JSON request validation'
   assert.deepEqual((await response.json()).data, { enabled: false });
   const input = { enabled: true };
   assert.deepEqual((await writeRss('download/preferences', 'PUT', input)).data, input);
-  assert.equal((await writeRss('download/preview', 'POST', { preferences: input }, { verified: false })).code, 1403);
-  assert.deepEqual((await writeRss('download/preview', 'POST', { preferences: input })).data, { preferences: input });
+  assert.equal((await writeRss('download/preview', 'POST', { ruleId: 'ae7b923a-1a22-4d47-aa76-cad645773f4a' }, { verified: false })).code, 1403);
+  assert.deepEqual(
+    (await writeRss('download/preview', 'POST', { ruleId: 'ae7b923a-1a22-4d47-aa76-cad645773f4a' })).data,
+    { previewRequest: { ruleId: 'ae7b923a-1a22-4d47-aa76-cad645773f4a' } },
+  );
   const id = 'ae7b923a-1a22-4d47-aa76-cad645773f4a';
   const retryRoute = 'download/queue/' + id + '/retry';
   assert.equal((await writeRss('download/queue/1/retry', 'POST', {})).code, 1400);

@@ -1,27 +1,45 @@
 import { createHash } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
-import { In, IsNull } from 'typeorm';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { In, IsNull, Like } from 'typeorm';
 import type { FindOptionsWhere, Repository } from 'typeorm';
-import type { RssDownloadCandidate, RssDownloadDecision, RssDownloadSettings, RssVarietyMode } from '../model/rss-download-preferences.model';
+import type { RssDownloadCandidate, RssDownloadDecision, RssDownloadSettings } from '../model/rss-download-preferences.model';
+import { RssDownloadRule } from '../model/rss-download-rule.entity';
+import type { RssRuleLibraryType } from '../model/rss-download-rule.model';
 import type { RssArticle, RssItem } from '../model/rss.model';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { rssDownloadConfigName } from '../model/rss-media.model';
 import type { TechnicalOption } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
-import { defaultVarietyMode, filterRssCandidate, hasRssTorrent, matchesBlockedRssMedia, parseRssDownloadPreferences, planRssDownloads, resolveRssMedia, rssDownloadFeedId, rssMediaType } from '../util/rss-download-match';
+import {
+  canonicalTorrentUrl,
+  dynamicTorrentUrlPrefix,
+  evaluateRssCandidateWithRules,
+  hasRssTorrent,
+  matchesBlockedRssMedia,
+  planRssDownloads,
+  preFilterCandidateBeforeInspect,
+  resolveRssMedia,
+  rssDownloadFeedId,
+  rssMediaType,
+  ruleMatchesFeed,
+} from '../util/rss-download-match';
+import type { EvaluableDownloadRule, RuleAffinityMeta } from '../util/rss-download-match';
+import { parseRssDownloadRuleInput, validateRuleAgainstContext } from '../util/rss-download-rule';
+import { isJsonObject } from '../util/rss-items';
 import { isMovieCollectionYear, parseSeasonList } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
+import { JellyfinService } from './jellyfin.service';
 import { RedisService } from './redis.service';
 import { RssDownloadPreferencesService } from './rss-download-preferences.service';
 import { RssMediaRecognitionService } from './rss-media-recognition.service';
-import { RssReplacementCacheService } from './rss-replacement-cache.service';
 import { RssQueueDeliveryService } from './rss-queue-delivery.service';
+import { RssReplacementCacheService } from './rss-replacement-cache.service';
 import { RssService } from './rss.service';
 
-const cursorVersion = 2;
-// 同一订阅源内连续识别异常达到阈值时提前中止本轮，防止上游宕机拖慢扫描，同时避免单篇异常阻塞整源。
+const cursorVersion = 3;
 const maxConsecutiveAnalysisErrors = 3;
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 type Cursor = {
   version: number;
@@ -38,12 +56,13 @@ type FeedBatch = {
   decisions: RssDownloadDecision[];
 };
 
-/** 对标题与种子地址变化重做判定，避免将私有种子地址写入缓存键。 */
-function articleVersion(article: RssArticle): string {
-  return createHash('sha256').update(JSON.stringify([article.id, article.title, article.torrentURL])).digest('base64url');
+/** 对标题与规范化种子地址（剥离动态时间戳/签名）计算稳定指纹，避免动态签名每次刷新失效游标。 */
+export function articleVersion(article: RssArticle): string {
+  const stableUrl = canonicalTorrentUrl(article.torrentURL) ?? article.torrentURL;
+  return createHash('sha256').update(JSON.stringify([article.id, article.title, stableUrl])).digest('base64url');
 }
 
-/** 游标失效或偏好变更后重扫当前快照，队列写入仍按数据库记录去重。 */
+/** 游标失效或规则/偏好版本变更后重扫当前快照，队列写入仍按数据库记录去重。 */
 function readCursor(raw: string | null, revision: string | undefined): Set<string> {
   if (!raw) return new Set();
   try {
@@ -69,7 +88,7 @@ function deliveryUrl({ status, article }: RssDownloadDecision): string | undefin
 
 @Injectable()
 export class RssDownloadMatchService {
-  /** 复用共享连接和识别服务，保持预览与后台扫描的判断一致。 */
+  /** 复用共享连接、多规则仓储和识别服务，保持三种预览模式与后台扫描的判断严格一致。 */
   constructor(
     private readonly preferences: RssDownloadPreferencesService,
     private readonly rss: RssService,
@@ -78,77 +97,125 @@ export class RssDownloadMatchService {
     private readonly redis: RedisService,
     private readonly replacements: RssReplacementCacheService,
     private readonly delivery: RssQueueDeliveryService,
+    @Optional() private readonly jellyfin?: JellyfinService,
   ) {}
 
-  /** 用保存或尚未保存的偏好预览，不写入记录、技术字典和匹配游标。 */
-  async preview(value?: unknown) {
-    const saved = await this.preferences.snapshot();
-    const input = value === undefined ? undefined : parseRssDownloadPreferences(value);
-    const settings = input?.settings ?? saved.settings;
-    const options = input ? this.preferences.applySelection(input, saved.options) : saved.options;
+  /** 支持全局启用规则预览（空或 {}）、已保存单规则（{ ruleId }）预览及未保存草稿（{ ruleDraft }）只读预览。 */
+  async preview(body?: unknown) {
+    const { options } = await this.preferences.snapshot();
+    const { rules, ignoreRuleEnabled } = await this.resolvePreviewRules(body, options);
+    if (!rules.length) return { items: [] };
+
     const snapshot = await this.rss.readDownloadSnapshot();
-    const candidates = snapshot.items.flatMap(feed => feed.articles.map(article => ({ feed, article })));
+    const relevantFeeds = snapshot.items.filter(feed => {
+      const feedRef = { uid: rssDownloadFeedId(feed), name: feed.name };
+      return rules.some(rule => (ignoreRuleEnabled || rule.enabled) && ruleMatchesFeed(rule, feedRef));
+    });
+    const candidates = relevantFeeds.flatMap(feed => feed.articles.map(article => ({ feed, article })));
     if (!candidates.length) return { items: [] };
+
     const decisions: RssDownloadDecision[] = [];
     for (let offset = 0; offset < candidates.length; offset += 4) {
       const batch = candidates.slice(offset, offset + 4);
       decisions.push(...await Promise.all(batch.map(({ feed, article }) =>
-        this.inspect(feed, article, options, settings, snapshot.categories, true))));
+        this.inspect(feed, article, rules, options, snapshot.categories, true, ignoreRuleEnabled))));
     }
-    const [media, downloads] = await Promise.all([this.database.getRepository(RssMedia), this.database.getRepository(RssMediaRecord)]);
-    const plan = await this.plan(decisions, media, downloads, settings.varietyMode ?? defaultVarietyMode);
-    return { items: plan.decisions.map(decision => ({
-      feedUid: decision.feed.uid, feedName: decision.feed.name, articleId: decision.article.id, title: decision.article.title,
-      link: decision.article.link ?? null, displayName: decision.analysis?.nameZh ?? decision.analysis?.name ?? null,
-      analysis: decision.analysis, status: decision.status, reason: decision.reason, category: decision.category,
-      episodes: decision.episodes ?? '', fileStatus: decision.status === 'matched' ? 'pending_verification' : undefined,
-    })) };
+
+    const [media, downloads] = await Promise.all([
+      this.database.getRepository(RssMedia),
+      this.database.getRepository(RssMediaRecord),
+    ]);
+    const plan = await this.plan(decisions, media, downloads, snapshot.categories);
+    return {
+      items: plan.decisions.map(decision => ({
+        feedUid: decision.feed.uid,
+        feedName: decision.feed.name,
+        articleId: decision.article.id,
+        title: decision.article.title,
+        link: decision.article.link ?? null,
+        displayName: decision.analysis?.nameZh ?? decision.analysis?.name ?? null,
+        analysis: decision.analysis,
+        status: decision.status,
+        reason: decision.reason,
+        category: decision.category,
+        ruleId: decision.ruleId ?? null,
+        ruleName: decision.ruleName ?? null,
+        jellyfinLibraryId: decision.jellyfinLibraryId ?? null,
+        jellyfinLibraryName: decision.jellyfinLibraryName ?? null,
+        episodes: decision.episodes ?? '',
+        fileStatus: decision.status === 'matched' ? 'pending_verification' : undefined,
+      })),
+    };
   }
 
-  /** 只在自动下载开启时扫描，入库并提交后推进正式匹配游标。 */
+  /** 只在自动下载开启且存在已启用规则时按需扫描其绑定的订阅源，入库并提交后推进正式匹配游标。 */
   async scan(stopped: () => boolean) {
     const { settings, options } = await this.preferences.snapshot();
     const result = { processed: 0, failed: 0, queued: 0 };
     if (stopped() || !settings.enabled) return result;
+
+    const ruleRepo = await this.database.getRepository(RssDownloadRule);
+    const enabledRules = await ruleRepo.find({
+      where: { enabled: true },
+      order: { sortOrder: 'ASC', createdAt: 'ASC', id: 'ASC' },
+    });
+    if (!enabledRules.length) return result;
+
     const { items, categories } = await this.rss.readDownloadSnapshot();
+    const subscribedFeeds = items.filter(feed => {
+      const feedRef = { uid: rssDownloadFeedId(feed), name: feed.name };
+      return enabledRules.some(rule => ruleMatchesFeed(rule, feedRef));
+    });
+    if (!subscribedFeeds.length) return result;
+
     const batches: FeedBatch[] = [];
-    for (const feed of items) {
+    for (const feed of subscribedFeeds) {
       if (stopped()) return result;
       try {
-        batches.push(await this.readFeed(feed, options, settings, categories, stopped));
+        batches.push(await this.readFeed(feed, enabledRules, options, settings, categories, stopped));
       } catch {
         result.failed++;
       }
     }
+
     const inputs = batches.flatMap(batch => batch.decisions);
     if (stopped() || !inputs.length) return result;
+
     const plan = await this.database.transaction(async manager => {
       const row = await manager.getRepository(SystemConfig).findOne({
         where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
       });
       const latest = row?.value as Partial<RssDownloadSettings> | undefined;
-      // 锁定配置行后重新核对版本，使并发扫描和配置修改与入队互斥。
       if (!latest?.enabled || latest.revision !== settings.revision || stopped()) return null;
+
       const media = manager.getRepository(RssMedia);
       const repository = manager.getRepository(RssMediaRecord);
-      const planned = await this.plan(inputs, media, repository, settings.varietyMode ?? defaultVarietyMode);
+      const txRuleRepo = manager.getRepository(RssDownloadRule);
+      const planned = await this.plan(inputs, media, repository, categories, txRuleRepo);
       const createdAt = new Date();
       if (planned.pendingMedia.length) {
-        await media.insert(planned.pendingMedia.map(row => ({ ...row, createdAt, endedAt: row.isEnded ? createdAt : null })));
+        await media.insert(planned.pendingMedia.map(item => ({ ...item, createdAt, endedAt: item.isEnded ? createdAt : null })));
       }
       if (planned.pending.length) {
-        await repository.insert(planned.pending.map(row => ({ ...row, createdAt })));
+        await repository.insert(planned.pending.map(item => ({ ...item, createdAt })));
       }
       for (const { id, name, nameZh, releaseYear, isEnded, description } of planned.updatedMedia) {
         await media.update({ id }, {
-          name, nameZh, releaseYear, isEnded,
+          name,
+          nameZh,
+          releaseYear,
+          isEnded,
           ...(description ? { description } : {}),
           ...(isEnded ? { endedAt: createdAt } : {}),
         });
       }
+      for (const refreshed of planned.refreshedCandidates) {
+        await repository.update({ id: refreshed.id, status: 'candidate' }, { torrentURL: refreshed.torrentURL });
+      }
       return planned;
     });
     if (!plan) return result;
+
     const queuedDownloads = plan.pending.filter(row => row.status === 'pending');
     result.queued = queuedDownloads.length;
     const urls = [...new Set([...queuedDownloads.map(row => row.torrentURL), ...plan.decisions.map(deliveryUrl)]
@@ -164,30 +231,130 @@ export class RssDownloadMatchService {
       try {
         await this.advance(batch, confirmed, settings.revision);
       } catch {
-        // DB 已提交；下次重扫按已有记录去重，无需回滚其他订阅。
         result.failed++;
       }
     }
     return result;
   }
 
-  /** 按候选媒体范围查集号、待追更候选或既有电影记录，并单独核对本批种子地址。 */
+  /** 解析预览入参：空参取全部启用规则，ruleId 取单条已存规则，ruleDraft 校验未保存草稿规则。 */
+  private async resolvePreviewRules(
+    body: unknown,
+    options: TechnicalOption[],
+  ): Promise<{ rules: EvaluableDownloadRule[]; ignoreRuleEnabled: boolean }> {
+    const ruleRepo = await this.database.getRepository(RssDownloadRule);
+    if (body === undefined || body === null) {
+      const rules = await ruleRepo.find({
+        where: { enabled: true },
+        order: { sortOrder: 'ASC', createdAt: 'ASC', id: 'ASC' },
+      });
+      return { rules, ignoreRuleEnabled: false };
+    }
+    if (!isJsonObject(body)) throw new BadRequestException('预览参数格式无效');
+
+    if (body.ruleId !== undefined && body.ruleDraft !== undefined) {
+      throw new BadRequestException('预览不能同时指定 ruleId 与 ruleDraft');
+    }
+
+    if (body.ruleId !== undefined) {
+      if (typeof body.ruleId !== 'string' || !uuidPattern.test(body.ruleId.trim())) {
+        throw new BadRequestException('预览规则标识无效');
+      }
+      const rule = await ruleRepo.findOneBy({ id: body.ruleId.trim().toLowerCase() });
+      if (!rule) throw new NotFoundException('下载规则不存在');
+      return { rules: [rule], ignoreRuleEnabled: true };
+    }
+
+    if (body.ruleDraft !== undefined) {
+      const parsed = parseRssDownloadRuleInput(body.ruleDraft);
+      const rawDraft = body.ruleDraft as Record<string, unknown>;
+      let libraryType: RssRuleLibraryType | null = rawDraft.jellyfinLibraryType === 'movie' || rawDraft.jellyfinLibraryType === 'series'
+        ? rawDraft.jellyfinLibraryType
+        : null;
+      let libraryName = parsed.jellyfinLibraryName ?? '预览媒体库';
+
+      if (this.jellyfin) {
+        try {
+          const libraries = await (await this.jellyfin.connect()).libraries();
+          const matched = libraries.find(item => item.id === parsed.jellyfinLibraryId);
+          if (!matched) throw new BadRequestException('所选 Jellyfin 媒体库不存在，或不是受支持的电影库/剧集库');
+          libraryType = matched.mediaType;
+          libraryName = matched.name;
+        } catch (error) {
+          if (error instanceof BadRequestException) throw error;
+          if (!libraryType) throw error;
+        }
+      } else if (!libraryType) {
+        libraryType = parsed.resourceTypes.some(t => t === 'movie' || t === 'av') ? 'movie' : 'series';
+      }
+
+      const validated = validateRuleAgainstContext(parsed, libraryType, options);
+      const draftRule: EvaluableDownloadRule = {
+        id: 'draft-preview',
+        name: validated.name,
+        enabled: true,
+        sortOrder: 10,
+        jellyfinLibraryId: validated.jellyfinLibraryId,
+        jellyfinLibraryName: libraryName,
+        jellyfinLibraryType: libraryType,
+        resourceTypes: validated.resourceTypes,
+        feeds: validated.feeds,
+        qbCategory: validated.qbCategory,
+        selectedOptions: validated.selectedOptions,
+        requiredKeywords: validated.requiredKeywords,
+        blockedWords: validated.blockedWords,
+        minReleaseYear: validated.minReleaseYear,
+        varietyMode: validated.varietyMode,
+        retentionDays: validated.retentionDays,
+      };
+      return { rules: [draftRule], ignoreRuleEnabled: true };
+    }
+
+    const rules = await ruleRepo.find({
+      where: { enabled: true },
+      order: { sortOrder: 'ASC', createdAt: 'ASC', id: 'ASC' },
+    });
+    return { rules, ignoreRuleEnabled: false };
+  }
+
+  /** 按候选媒体范围查询既有剧集、综艺、电影或 AV 番号记录，并基于规则表实时派生媒体库亲和与动态签名去重。 */
   private async plan(
     decisions: RssDownloadDecision[],
     mediaRepository: Repository<RssMedia>,
     downloads: Repository<RssMediaRecord>,
-    varietyMode: RssVarietyMode = defaultVarietyMode,
+    availableCategories?: string[],
+    ruleRepository?: Repository<RssDownloadRule>,
   ) {
+    let rulesById = new Map<string, RuleAffinityMeta>();
+    try {
+      const repo = ruleRepository ?? await this.database.getRepository(RssDownloadRule);
+      if (typeof repo?.find === 'function') {
+        const allRules = await repo.find();
+        rulesById = new Map(allRules.map(rule => [rule.id, rule]));
+      }
+    } catch {
+      rulesById = new Map();
+    }
     const scopes = new Map<string, FindOptionsWhere<RssMedia>>();
-    const urls = new Set<string>();
+    const exactUrls = new Set<string>();
+    const dynamicPrefixes = new Set<string>();
+
     for (const { status, analysis, article } of decisions) {
       if (status !== 'matched' || !analysis || !article.torrentURL) continue;
       const kind = rssMediaType(analysis.mediaType);
-      if (kind !== 'movie' && analysis.seasonNumber == null) continue;
-      urls.add(article.torrentURL);
+      if (kind !== 'movie' && kind !== 'av' && analysis.seasonNumber == null) continue;
+
+      const prefix = dynamicTorrentUrlPrefix(article.torrentURL);
+      if (prefix) dynamicPrefixes.add(prefix);
+      else exactUrls.add(article.torrentURL);
+
+      if (kind === 'av') {
+        const code = analysis.name?.trim().toUpperCase();
+        if (code) scopes.set(JSON.stringify(['av', code]), { type: 'av', name: code });
+        continue;
+      }
+
       const { name, nameZh, releaseYear, seasonNumber } = analysis;
-      // 含后续季（S02+）时屏蔽拦截忽略年份差异，需按片名加载全部年份记录供 matchesBlockedRssMedia 核对；
-      // 电影合集（如 "2004,2017"）与缺年份历史单部电影严格隔离，无需额外加载 IsNull 记录。
       const hasLaterSeason = kind !== 'movie' && seasonNumber !== null && parseSeasonList(seasonNumber).some(season => season > 1);
       const years = releaseYear === null || hasLaterSeason
         ? [undefined]
@@ -200,60 +367,118 @@ export class RssDownloadMatchService {
         if (nameZh) scopes.set(JSON.stringify([kind, year, 'zh', nameZh]), { ...scope, nameZh });
       }
     }
-    if (!urls.size) return planRssDownloads(decisions, [], [], [], varietyMode);
+
+    if (!exactUrls.size && !dynamicPrefixes.size) {
+      return planRssDownloads(decisions, [], [], [], availableCategories, rulesById);
+    }
+
+    const urlQueries: FindOptionsWhere<RssMediaRecord>[] = [];
+    if (exactUrls.size) urlQueries.push({ torrentURL: In([...exactUrls]) });
+    for (const prefix of dynamicPrefixes) {
+      urlQueries.push({ torrentURL: Like(`${prefix}%`) });
+    }
+
     const [media, duplicates] = await Promise.all([
       scopes.size ? mediaRepository.findBy([...scopes.values()]) : [],
-      downloads.find({ select: { torrentURL: true }, where: { torrentURL: In([...urls]) } }),
+      urlQueries.length
+        ? downloads.find({
+          select: { id: true, mediaId: true, type: true, episodes: true, torrentURL: true, status: true },
+          where: urlQueries.length === 1 ? urlQueries[0] : urlQueries,
+        })
+        : [],
     ]);
-    const duplicateUrls = duplicates.flatMap(row => row.torrentURL ? [row.torrentURL] : []);
-    const knownUrls = new Set(duplicateUrls);
+
+    const duplicateUrls = duplicates
+      .filter(row => row.status !== 'skipped' && Boolean(row.torrentURL))
+      .map(row => row.torrentURL!);
+    const knownCanonicalUrls = new Set(duplicateUrls.map(url => canonicalTorrentUrl(url) ?? url));
+
     const episodeMediaIds = new Set<string>();
     const candidateMediaIds = new Set<string>();
-    const movieMediaIds = new Set<string>();
+    const singleWorkMediaIds = new Set<string>();
     for (const { status, analysis, article } of decisions) {
-      if (status !== 'matched' || !analysis || !article.torrentURL || knownUrls.has(article.torrentURL)) continue;
+      if (status !== 'matched' || !analysis || !article.torrentURL) continue;
+      if (knownCanonicalUrls.has(canonicalTorrentUrl(article.torrentURL) ?? article.torrentURL)) continue;
       if (media.some(row => matchesBlockedRssMedia(row, analysis))) continue;
       const identity = resolveRssMedia(media, analysis);
       if (!identity || identity === 'ambiguous' || identity.isEnded) continue;
-      if (rssMediaType(analysis.mediaType) === 'movie') movieMediaIds.add(identity.id);
+      const kind = rssMediaType(analysis.mediaType);
+      if (kind === 'movie' || kind === 'av') singleWorkMediaIds.add(identity.id);
       else if (identity.status === 'candidate') candidateMediaIds.add(identity.id);
       else if (!analysis.isSeasonPackCandidate) episodeMediaIds.add(identity.id);
     }
+
     const queries: FindOptionsWhere<RssMediaRecord>[] = [];
     if (episodeMediaIds.size) queries.push({ mediaId: In([...episodeMediaIds]), type: 'episode' });
     if (candidateMediaIds.size) queries.push({ mediaId: In([...candidateMediaIds]) });
-    if (movieMediaIds.size) queries.push({ mediaId: In([...movieMediaIds]), type: 'movie' });
-    const rows = queries.length ? await downloads.find({
+    if (singleWorkMediaIds.size) queries.push({ mediaId: In([...singleWorkMediaIds]), type: In(['movie', 'av']) });
+    const mediaRows = queries.length ? await downloads.find({
       select: { id: true, mediaId: true, type: true, episodes: true, torrentURL: true, status: true },
       where: queries.length === 1 ? queries[0] : queries,
     }) : [];
-    const states = rows.length ? await this.replacements.getMany(rows.map(row => row.id)).catch(() => undefined) : undefined;
-    return planRssDownloads(decisions, media, rows.filter(row => states?.get(row.id)?.status !== 'removed'), duplicateUrls, varietyMode);
+
+    const combinedRowsMap = new Map<string, RssMediaRecord>();
+    for (const row of [...duplicates, ...mediaRows]) {
+      if (row.id) combinedRowsMap.set(row.id, row);
+    }
+    const combinedRows = combinedRowsMap.size ? [...combinedRowsMap.values()] : [...duplicates, ...mediaRows];
+    const idsToCheck = combinedRows.map(row => row.id).filter((id): id is string => Boolean(id));
+    const states = idsToCheck.length ? await this.replacements.getMany(idsToCheck).catch(() => undefined) : undefined;
+    return planRssDownloads(
+      decisions,
+      media,
+      combinedRows.filter(row => !row.id || states?.get(row.id)?.status !== 'removed'),
+      duplicateUrls,
+      availableCategories,
+      rulesById,
+    );
   }
 
-  /** 最先检查关键词屏蔽，命中后跳过识别与后续全部步骤；未命中时正式扫描先识别补充字典，预览保持只读。 */
+  /** 前置检查全局/规则关键词与资源大类，必要时才调用识别服务（AV 走本地纯正则，绝不调 AI），再按规则优先级评估。 */
   private async inspect(
-    feed: RssItem, article: RssArticle, options: TechnicalOption[],
-    settings: RssDownloadSettings, categories: string[], preview: boolean,
+    feed: RssItem,
+    article: RssArticle,
+    rules: EvaluableDownloadRule[],
+    options: TechnicalOption[],
+    categories: string[],
+    preview: boolean,
+    ignoreRuleEnabled = false,
   ): Promise<RssDownloadDecision> {
-    const candidate: RssDownloadCandidate = { feed: { uid: rssDownloadFeedId(feed), name: feed.name }, article, analysis: null };
-    const preliminary = filterRssCandidate(candidate, options, settings, categories);
-    if (preliminary.status === 'blocked' || (preview && !hasRssTorrent(article))) return preliminary;
+    const candidate: RssDownloadCandidate = {
+      feed: { uid: rssDownloadFeedId(feed), name: feed.name },
+      article,
+      analysis: null,
+    };
+    const preFiltered = preFilterCandidateBeforeInspect(candidate, rules, options, { ignoreRuleEnabled });
+    if (preFiltered) return preFiltered;
+    if (preview && !hasRssTorrent(article)) {
+      return { ...candidate, status: 'needs_review', reason: '文章缺少可用种子地址' };
+    }
     try {
-      const analysis = await this.recognition.inspect(article.title, !preview, preview ? options : undefined);
-      return filterRssCandidate({ ...candidate, analysis }, options, settings, categories);
+      const analysis = await this.recognition.inspect(
+        article.title,
+        !preview,
+        preview ? options : undefined,
+        { category: article.category },
+      );
+      return evaluateRssCandidateWithRules({ ...candidate, analysis }, rules, options, categories, { ignoreRuleEnabled });
     } catch {
       return { ...candidate, status: 'analysis_error', reason: '标题识别服务暂不可用，可重试' };
     }
   }
 
-  /** 读取订阅的待判定文章；单篇异常跳过不阻塞后续文章，连续多篇识别故障时触发本轮熔断。 */
+  /** 读取已启用规则选中的订阅源待判定文章；单篇异常跳过不阻塞后续文章，连续多篇识别故障时触发本轮熔断。 */
   private async readFeed(
-    feed: RssItem, options: TechnicalOption[],
-    settings: RssDownloadSettings, categories: string[], stopped: () => boolean,
+    feed: RssItem,
+    rules: EvaluableDownloadRule[],
+    options: TechnicalOption[],
+    settings: RssDownloadSettings,
+    categories: string[],
+    stopped: () => boolean,
   ): Promise<FeedBatch> {
     const key = 'rss-download:match-cursor:v3:' + createHash('sha256').update(rssDownloadFeedId(feed)).digest('hex');
-    const articles = feed.articles.map(article => ({ article, version: articleVersion(article) }))
+    const articles = feed.articles
+      .map(article => ({ article, version: articleVersion(article) }))
       .sort((a, b) => (Date.parse(a.article.date ?? '') || 0) - (Date.parse(b.article.date ?? '') || 0) || a.article.id.localeCompare(b.article.id));
     const completed = readCursor(await this.redis.get(key), settings.revision);
     const decisions: RssDownloadDecision[] = [];
@@ -261,7 +486,7 @@ export class RssDownloadMatchService {
     for (const { article, version } of articles) {
       if (stopped()) break;
       if (completed.has(version)) continue;
-      const decision = await this.inspect(feed, article, options, settings, categories, false);
+      const decision = await this.inspect(feed, article, rules, options, categories, false, false);
       decisions.push(decision);
       if (decision.status === 'analysis_error') {
         consecutiveErrors++;
@@ -285,7 +510,10 @@ export class RssDownloadMatchService {
     }
     if (!last) return;
     const cursor: Cursor = {
-      version: cursorVersion, revision, lastProcessedArticleId: last.id, lastProcessedPublishedAt: last.date ?? null,
+      version: cursorVersion,
+      revision,
+      lastProcessedArticleId: last.id,
+      lastProcessedPublishedAt: last.date ?? null,
       updatedAt: new Date().toISOString(),
       versions: batch.articles.filter(entry => batch.completed.has(entry.version)).map(entry => entry.version),
     };

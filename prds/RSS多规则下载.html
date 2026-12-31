@@ -1,0 +1,1582 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RSS 多规则下载需求 · Z Media Workflow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #dbe3ee;
+      --accent: #0f5c8c;
+      --accent-dark: #0b466b;
+      --tint: #eef6fb;
+      --subtle: #f8fafc;
+      --paper: #ffffff;
+      --violet: #5750b7;
+      --ok-bg: #ecfdf5;
+      --ok-ink: #047857;
+      --ok-line: #a7f3d0;
+      --warn-bg: #fffbeb;
+      --warn-ink: #b45309;
+      --warn-line: #fde68a;
+      --err-bg: #fef2f2;
+      --err-ink: #b91c1c;
+      --err-line: #fecaca;
+      --cyan-bg: #e6fffb;
+      --cyan-ink: #08979c;
+      --cyan-line: #87e8de;
+      --movie-bg: #f5f3ff;
+      --movie-ink: #6d28d9;
+      --movie-line: #ddd6fe;
+      --av-bg: #fdf2f8;
+      --av-ink: #be185d;
+      --av-line: #fbcfe8;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 16px; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #f1f5f9;
+      font: 15px/1.72 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    .document {
+      max-width: 1080px;
+      margin: 28px auto;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
+    }
+    header {
+      padding: 32px 44px 26px;
+      background: linear-gradient(180deg, var(--tint) 0%, #f7fbfe 100%);
+      border-top: 6px solid var(--accent);
+      border-bottom: 1px solid var(--line);
+    }
+    header h1 {
+      margin: 0.35rem 0 0.55rem;
+      font-size: clamp(1.75rem, 3.6vw, 2.35rem);
+      line-height: 1.24;
+      letter-spacing: -0.02em;
+    }
+    header p { margin: 0; color: #1e293b; }
+    .doc-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem 1.3rem;
+      margin-bottom: 0.4rem;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .doc-meta strong { color: var(--ink); font-weight: 600; }
+    .doc-links {
+      margin-top: 0.75rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    nav.toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem 1.15rem;
+      padding: 13px 44px;
+      border-bottom: 1px solid var(--line);
+      background: var(--paper);
+      font-size: 0.92rem;
+    }
+    a { color: var(--accent); text-decoration: none; text-underline-offset: 0.2em; }
+    a:hover { text-decoration: underline; }
+    nav.toc a { font-weight: 500; }
+    main { padding: 4px 44px 46px; }
+    section { margin-top: 34px; }
+    h2 {
+      font-size: 1.32rem;
+      margin: 0 0 0.75rem;
+      padding-bottom: 0.4rem;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    h3 {
+      font-size: 1.06rem;
+      margin: 1.3rem 0 0.5rem;
+      color: #1e293b;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    h4 { font-size: 0.96rem; margin: 1rem 0 0.35rem; color: #334155; }
+    p, ul, ol { margin: 0.5rem 0 0.85rem; }
+    ul, ol { padding-inline-start: 1.45rem; }
+    li + li { margin-top: 0.32rem; }
+    code {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--tint);
+      color: var(--accent-dark);
+      font-size: 0.88em;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      margin: 0.65rem 0 1rem;
+      padding: 11px 14px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--subtle);
+      font-size: 0.83rem;
+      line-height: 1.58;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    pre code { padding: 0; background: transparent; color: var(--ink); }
+    .ver-badge {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--tint);
+      color: var(--accent-dark);
+      border: 1px solid #bae6fd;
+      font-size: 0.75rem;
+      font-weight: 600;
+      vertical-align: middle;
+    }
+    .ver-badge.v11 {
+      background: var(--ok-bg);
+      color: var(--ok-ink);
+      border-color: var(--ok-line);
+    }
+    .ver-badge.v12 {
+      background: var(--av-bg);
+      color: var(--av-ink);
+      border-color: var(--av-line);
+    }
+    .pill {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      white-space: nowrap;
+      line-height: 1.5;
+    }
+    .pill-blue { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+    .pill-cyan { background: var(--cyan-bg); color: var(--cyan-ink); border: 1px solid var(--cyan-line); }
+    .pill-movie { background: var(--movie-bg); color: var(--movie-ink); border: 1px solid var(--movie-line); }
+    .pill-av { background: var(--av-bg); color: var(--av-ink); border: 1px solid var(--av-line); }
+    .pill-ok { background: var(--ok-bg); color: var(--ok-ink); border: 1px solid var(--ok-line); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-line); }
+    .pill-err { background: var(--err-bg); color: var(--err-ink); border: 1px solid var(--err-line); }
+    .pill-gray { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .note {
+      margin: 0.9rem 0;
+      padding: 0.72rem 1rem;
+      background: var(--tint);
+      border-left: 3px solid var(--accent);
+      border-radius: 0 8px 8px 0;
+      font-size: 0.92rem;
+    }
+    .note.warn {
+      background: var(--warn-bg);
+      border-left-color: #d97706;
+      color: #78350f;
+    }
+    .table-wrap { overflow-x: auto; margin: 0.75rem 0 1.15rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.91rem; }
+    th, td {
+      border-bottom: 1px solid var(--line);
+      padding: 0.58rem 0.72rem;
+      text-align: left;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+    }
+    thead th { background: var(--subtle); color: #334155; font-weight: 600; }
+    tbody th { font-weight: 600; color: #1e293b; }
+    .fields tbody th { width: 24%; }
+    .fields tbody th code { display: block; margin-top: 2px; font-weight: 400; width: fit-content; }
+
+    /* 架构流程图 */
+    .flow-diagram {
+      margin: 1rem 0 1.25rem;
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--subtle);
+    }
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .flow-step {
+      position: relative;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-top: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.84rem;
+    }
+    .flow-step strong {
+      display: block;
+      color: var(--accent-dark);
+      margin-bottom: 4px;
+      font-size: 0.88rem;
+    }
+    .flow-step p { margin: 0; color: var(--muted); line-height: 1.5; }
+    .flow-caption {
+      margin-top: 10px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* 页面原型示意 */
+    .mock {
+      margin: 1rem 0 1.35rem;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #f4f6fa;
+      font-size: 0.84rem;
+    }
+    .mock-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 9px 14px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--line);
+    }
+    .mock-workspace {
+      display: grid;
+      grid-template-columns: 148px minmax(0, 1fr);
+    }
+    .mock-menu {
+      padding: 12px 10px;
+      background: var(--paper);
+      border-right: 1px solid var(--line);
+      font-size: 0.81rem;
+    }
+    .mock-menu-group {
+      margin-top: 10px;
+      margin-bottom: 4px;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+    .mock-menu-group:first-child { margin-top: 0; }
+    .mock-menu span {
+      display: block;
+      padding: 4px 8px;
+      border-radius: 6px;
+      color: #334155;
+    }
+    .mock-menu span.active {
+      background: #eeecfa;
+      color: #4941a2;
+      font-weight: 600;
+    }
+    .mock-body { padding: 14px; display: grid; gap: 11px; min-width: 0; }
+    .mock-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      list-style: none;
+      margin: 0;
+      padding: 0 0 8px;
+      border-bottom: 1px solid var(--line);
+    }
+    .mock-tabs li {
+      padding: 3px 10px;
+      border-radius: 6px;
+      color: var(--muted);
+    }
+    .mock-tabs li.active {
+      background: var(--tint);
+      color: var(--accent-dark);
+      font-weight: 600;
+    }
+    .mock-panel {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: grid;
+      gap: 10px;
+      min-width: 0;
+    }
+    .mock-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+    }
+    .mock-actions {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .btn {
+      display: inline-block;
+      padding: 2px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-link {
+      border-color: transparent;
+      background: transparent;
+      color: var(--accent);
+      padding-inline: 4px;
+    }
+    .btn-danger-link {
+      border-color: transparent;
+      background: transparent;
+      color: var(--err-ink);
+      padding-inline: 4px;
+    }
+    .switch-on, .switch-off {
+      display: inline-flex;
+      align-items: center;
+      width: 32px;
+      height: 17px;
+      padding: 2px;
+      border-radius: 999px;
+      vertical-align: middle;
+    }
+    .switch-on { justify-content: flex-end; background: var(--accent); }
+    .switch-off { justify-content: flex-start; background: #cbd5e1; }
+    .switch-dot { width: 13px; height: 13px; border-radius: 50%; background: #fff; }
+    .mock-triple {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+      gap: 14px;
+      margin: 1rem 0 1.35rem;
+    }
+    .mock-triple .mock { margin: 0; }
+    .form-group {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: var(--subtle);
+      display: grid;
+      gap: 8px;
+    }
+    .form-group-title {
+      font-weight: 600;
+      font-size: 0.83rem;
+      color: var(--accent-dark);
+      border-bottom: 1px dashed var(--line);
+      padding-bottom: 4px;
+    }
+    .form-row-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .mock-input {
+      padding: 5px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: var(--paper);
+      font-size: 0.8rem;
+    }
+    .mock-label {
+      display: block;
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+    .muted { color: var(--muted); font-size: 0.79rem; }
+    .mock figcaption {
+      padding: 8px 14px;
+      border-top: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--muted);
+      font-size: 0.81rem;
+    }
+    .phone-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+      gap: 14px;
+      margin: 1rem 0 1.25rem;
+    }
+    .phone-grid .mock { margin: 0; }
+    .rule-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px 11px;
+      background: var(--paper);
+      display: grid;
+      gap: 5px;
+    }
+
+    @media (max-width: 820px) {
+      .flow-grid { grid-template-columns: minmax(0, 1fr); }
+      .mock-workspace { grid-template-columns: minmax(0, 1fr); }
+      .mock-menu { display: none; }
+      .form-row-2 { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 640px) {
+      .document { margin: 0; border-radius: 0; border: 0; }
+      header, nav.toc, main { padding-inline: 16px; }
+      th, td { padding: 0.45rem 0.5rem; }
+    }
+  </style>
+</head>
+<body>
+  <article class="document">
+    <header>
+      <div class="doc-meta" aria-label="文档元信息">
+        <span><strong>所属项目：</strong>Z Media Workflow</span>
+        <span><strong>当前版本：</strong><code>v1.10</code></span>
+        <span><strong>文档状态：</strong><span class="pill pill-ok">已确认</span></span>
+        <span><strong>最后更新：</strong><time datetime="2026-12-31">2026-12-31</time></span>
+      </div>
+      <h1>RSS 下载 · 多规则引擎与多源适配</h1>
+      <p>将「RSS 下载」由单一全局规则升级为按优先级排序的多规则下载引擎：每条规则绑定 1 个目标 Jellyfin 媒体库（读取电影库 <code>movies</code> 或剧集库 <code>tvshows</code> 类型，自动过滤可选的「剧集 / 综艺 / 电影 / 成人 (AV)」资源类型）、绑定 <strong>1 个统一的 qBittorrent 分类（<code>qb_category</code>，剧集分集与全集依托 <code>mixed_dir</code> 与 <code>root_dir</code> 同分类物理隔离）</strong>及显式选定的 RSS 订阅源，并支持独立设置技术参数、必含关键词、附加屏蔽词、最低年份、综艺策略与完结保留天数；同时针对新增的 M-Team 订阅源样例（<code>mteam-torrentrss.xml</code>）完成全方位标题解析、动态签名 URL 稳定去重与成人资源<strong>纯正则提取明确番号（全链路严禁调用 AI）</strong>全文件下载适配。</p>
+      <div class="doc-links">
+        <strong>关联文档与样例：</strong>
+        <a href="./RSS 下载.html">RSS 下载.html</a> ·
+        <a href="./完结剧集到期自动清理与屏蔽.html">完结剧集到期自动清理与屏蔽.html</a> ·
+        <a href="./媒体识别.html">媒体识别.html</a> ·
+        <a href="./定时任务.html">定时任务.html</a> ·
+        <code>mteam-torrentrss.xml</code> · <code>hdsky-torrentrss.xml</code> · <code>hhclub-torrentrss.xml</code>
+      </div>
+    </header>
+
+    <nav class="toc" aria-label="文档目录">
+      <a href="#changelog">版本变更记录</a>
+      <a href="#background">背景与范围</a>
+      <a href="#permissions">角色与权限</a>
+      <a href="#rules">核心业务规则</a>
+      <a href="#mteam-support">M-Team 与成人 (AV) 适配 (v1.1)</a>
+      <a href="#data-model">数据模型与表结构</a>
+      <a href="#api">接口约定</a>
+      <a href="#design">页面设计</a>
+      <a href="#exceptions">异常场景与边界</a>
+      <a href="#steps">交付步骤拆分</a>
+      <a href="#acceptance">验收标准</a>
+    </nav>
+
+    <main>
+      <section id="changelog">
+        <h2>版本变更记录</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:10%">版本</th>
+                <th scope="col" style="width:14%">变更日期</th>
+                <th scope="col" style="width:12%">状态</th>
+                <th scope="col">变更摘要与影响范围</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>v1.10</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-ok">已确认</span></td>
+                <td>
+                  收敛表结构冗余并建立 <strong>qBittorrent Auto TMM 分类目录迁移 + 媒体识别检查联动清理收尾机制</strong>：① 精简两张存量表结构：<code>rss_media</code> 仅保留 <code>rule_id</code>（带索引 <code>IX_rss_media_rule_id</code>，移除 <code>FK_rss_media_rule</code>、<code>jellyfin_library_id</code>、<code>jellyfin_library_name</code>），<code>rss_downloads</code> 不新增任何列（移除 <code>rule_id</code>、<code>FK_rss_downloads_rule</code>、<code>qb_category</code>，仅扩展 <code>type = 'av'</code>），以 <code>rss_media.rule_id -&gt; rss_download_rules</code> 作为唯一事实源；② 增加规则引用保护与类型保护：规则下仍有 <code>rss_media</code> 引用时禁止直接删除规则且禁止跨资源大类修改；③ 所有纳管种子统一开启 qBittorrent <strong>自动 Torrent 管理（Auto TMM）</strong>（手动导入种子若未开启则自动补开）；修改规则 <code>qb_category</code> 时同步对关联存活受管种子执行 <code>setAutoManagement(true) + setCategory(newCategory)</code> 触发自动移动，并将已完成种子的旧路径快照记入 Redis，交由「媒体识别定时/手动检查」统一检测移动落定、防重叠清理 Jellyfin 旧条目与旧识别记录并自动刷新识别新路径（无需独立秒级轮询）。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.9</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  按实施约束<strong>移除全部新旧数据兼容与旧配置自动迁移逻辑</strong>（生产部署前全量备份，部署后另行处理存量数据）：移除「迁移草稿规则（待完善）」设计，<code>rss_download_rules</code> 表的 <code>jellyfin_library_id</code>、<code>jellyfin_library_name</code>、<code>jellyfin_library_type</code>、<code>qb_category</code>、<code>resource_types</code>、<code>feeds</code> 全部收紧为必填非空约束；迁移脚本仅执行纯净表结构变更，不做旧 <code>system_configs(rss.download)</code> 草稿转换与存量 <code>rss_downloads</code> 分类回填，业务代码零历史兼容包袱。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.8</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  细化统一单 <code>qb_category</code> 后的 <strong>qBittorrent 手动添加任务导入（<code>manual</code>）完整机制</strong>（核心业务规则第 5 节）：明确多规则共用同一 <code>qb_category</code> 时按同一媒体库与资源大类准入（仅跨库或 <code>movie</code>/<code>av</code> 冲突时转待导入复查）、四类下载类型（<code>movie</code> / <code>av</code> 纯正则番号 / 剧集 <code>season</code> / 剧集 <code>episode</code>）的自动判别规则，以及<strong>利用全集种子仅勾选部分缺集（启用正片数 &lt; 总正片数）时强制按 <code>episode</code> 分集导入</strong>的安全保护（防止误标完结及误触发整季替换删除已有分集）。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.7</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  彻底收敛规则表的 qBittorrent 分类字段：<strong>废弃 <code>episode_category</code>、<code>season_category</code>、<code>movie_category</code> 三列，仅保留唯一非空列 <code>qb_category</code></strong>（每条规则统一绑定 1 个 Jellyfin 媒体库 + 1 个 qBittorrent 分类）。剧集与综艺在同一 <code>qb_category</code> 保存目录下直接依托既有的 <code>rss_media.mixed_dir</code>（<code>.Mixed</code> 分集混合子目录）与 <code>rss_media.root_dir</code>（整季独立顶层目录）实现天然物理隔离、整季替换清理与媒体识别反查；qBittorrent 手动添加任务导入（<code>manual</code>）升级为按内容目录/文件名解析结果（<code>isSeasonPackCandidate</code>）自动区分全集（<code>season</code>）与分集（<code>episode</code>）。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.6</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  收紧电影库下的资源类型选择并确认需求定稿：当选择 Jellyfin <strong>电影库（<code>movies</code>）</strong>时，可选的「RSS 资源类型」由多选收紧为<strong>「电影」与「成人 (AV)」二选一单选（禁止同规则混选）</strong>，仅剧集库（<code>tvshows</code>）保留「剧集 / 综艺」可同库多选，彻底杜绝混选导致常规电影绕过技术参数必选校验或跨类混入同一媒体库；文档状态更新为<strong>已确认</strong>。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.5</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  简化订阅源绑定模型：<strong>移除 <code>feed_scope</code> 字段与「全部根目录订阅」通配选项，改为每条规则必须显式选择一个或多个 RSS 订阅源（<code>feeds</code> 必填）</strong>，防止后续新增的特殊订阅源（如聚合源或成人源）自动混入既有规则；旧单规则迁移生成的停用草稿规则初始化 <code>feeds = []</code>，补齐媒体库与订阅源后即可启用。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.4</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  明确并统一<strong>「必含关键词」(<code>required_keywords</code>) 为所有规则通用标配项且非必填</strong>：不绑定特定资源类型或媒体库类型，剧集库规则、电影规则与成人 (AV) 规则的新建/编辑抽屉均常驻展示独立的「必含关键词（可选）」输入框（留空不限制，配置时命中任一关键词即通过），同步对齐全部三态抽屉页面原型与验收标准。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.3</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  强化番号提取实现约束：明确规定<strong>所有入口（后台扫描、判定预览、手动「识别标题」、qBittorrent 手动任务导入）提取成人 (AV) 番号必须 100% 使用本地正则表达式，严禁使用或回退 AI 识别</strong>；补充完整的番号正则模式（标准厂商番号、<code>FC2-PPV</code>、<code>HEYZO</code>、六位无码番号）、<code>-C/-UC</code> 尾缀归一化规则及技术词排除黑名单（排除 <code>WEB-DL</code>、<code>H-265</code> 等伪匹配）。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.2</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  调整「成人 (AV)」(<code>av</code>) 资源类型的媒体库边界与下载准入规则：<br>
+                  1. <strong>仅兼容 Jellyfin 电影库（<code>movies</code>）</strong>：移除家庭视频库（<code>homevideos</code>）与混合内容库（<code>mixed</code>）支持，直接复用既有 <code>movies</code> / <code>tvshows</code> 两类媒体库模型（电影库可选 <code>电影</code> / <code>成人 (AV)</code>，剧集库可选 <code>剧集</code> / <code>综艺</code>），Jellyfin 清理统一按标准 <code>Movie</code> 条目执行。<br>
+                  2. <strong>有明确番号才允许下载</strong>：移除无番号标题降级入库逻辑；成人分类条目必须从标题提取出明确的规范化番号（如 <code>DSOD-151</code>）才可进入规则匹配与入库，未提取到明确番号的条目一律跳过不下载。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.1</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  纳入 M-Team 订阅源样例（<code>prds/mteam-torrentrss.xml</code>）深度支持并扩展资源类型体系：<br>
+                  1. 新增<strong>「成人 (AV)」(<code>av</code>)</strong> 可选 RSS 资源类型，兼容绑定 Jellyfin <strong>电影库（<code>movies</code>）、家庭视频库（<code>homevideos</code>）与混合内容库（<code>mixed</code>）</strong>；按大写标准番号（如 <code>DSOD-151</code>）本地直解去重（免调 DeepSeek 规避内容风控并省 Token）、免除必选技术参数与发行年份限制、默认全文件下载且保留原番号目录名。<br>
+                  2. 规则新增可选<strong>「必含关键词」(<code>required_keywords</code>)</strong> 筛选（如 <code>中字</code>、<code>無碼</code>），与附加屏蔽词配合过滤。<br>
+                  3. 针对 M-Team 真实标题与链接结构补齐 7 项解析/去重增强：<code>dlv2</code> 动态时间戳签名链接规范化游标与去重（及候选追更刷新）、无 <code>Complete/全x集</code> 标记的纯 <code>S01</code> 整季包识别、<code>E00</code> 先导片与 <code>S01E07-S01E08</code> 重复季号连号集解析、<code>MWeb</code> 括号内年份本地快速识别、中文主片名剥离 <code>第x季/全x集/(年份)</code> 后缀，以及 <code>DTS5.1</code> / <code>FLAC 1.0</code> / <code>HDRVi</code> / <code>DV5杜比视界</code> 等规格归一化。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.0</code></th>
+                <td>2026-12-31</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  制定 RSS 多规则下载基础方案：新增下载规则表 <code>rss_download_rules</code> 并关联 <code>rss_media</code> 与 <code>rss_downloads</code>；支持选择 Jellyfin 媒体库按库类型过滤「RSS 资源类型」、选择 qBittorrent 分类（剧集/综艺支持分集与全集分别或同分类设置）与 RSS 订阅源；保留全局技术参数字典优先级与公共屏蔽词，支持旧单规则配置自动迁移为待绑定媒体库的停用草稿规则。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="background">
+        <h2>背景与功能范围 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 扩展</span></h2>
+        <p>现有「RSS 下载」采用单一全局规则模型：所有根目录 RSS 订阅共用同一套技术参数、最低年份、屏蔽词、保留天数以及固定的三个全局分类。随着接入 HDSky、HHClub 及新增的 <strong>M-Team 聚合订阅源（<code>mteam-torrentrss.xml</code>）</strong>，同一订阅源内往往混合包含<strong>剧集（含短剧与欧美整季包）、综艺（含先导片）、电影与成人 (AV)</strong> 资源，单规则模型已无法满足多媒体库分流与差异化筛选诉求：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:20%">核心维度</th>
+                <th scope="col" style="width:38%">现有单规则模式痛点</th>
+                <th scope="col">多规则模式改造目标（v1.1）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">媒体库与多类型路由</th>
+                <td>全局只有 1 组分类，无法将「剧集 / 综艺 / 4K 电影 / 普通电影 / 成人 (AV)」分流至不同的 Jellyfin 媒体库与 qBittorrent 分类。</td>
+                <td>每条规则显式选择 <strong>Jellyfin 媒体库</strong>（电影库 <code>movies</code> 或剧集库 <code>tvshows</code>），按库类型自动过滤可选的 <strong>RSS 资源类型（电影库：电影 / 成人 AV；剧集库：剧集 / 综艺）</strong>，并绑定对应的 <strong>qBittorrent 分类</strong>。</td>
+              </tr>
+              <tr>
+                <th scope="row">RSS 订阅源隔离</th>
+                <td>强制扫描全部根目录订阅，无法针对 M-Team、HDSky、HHClub 等不同订阅源分别指定启用规则，新建订阅也会自动混入下载链路。</td>
+                <td>每条规则<strong>必须显式选择一个或多个 RSS 订阅源</strong>（移除全量通配模式）；新添加的订阅源在未绑定规则前绝不自动触发识别与下载。</td>
+              </tr>
+              <tr>
+                <th scope="row">画质与无规格资源筛选</th>
+                <td>4K 电影要求严格匹配 <code>2160p + DV/HDR</code>，日常短剧放宽至 <code>1080p</code>，而 M-Team 成人 (AV) 标题不含年份与分辨率/编码标签，强制校验技术参数会导致无法匹配。</td>
+                <td>全局共用<strong>技术参数字典（含默认优先级）</strong>与<strong>公共屏蔽词</strong>；每条规则独立勾选技术参数（AV 规则允许技术参数留空不限），并支持<strong>必含关键词</strong>、附加屏蔽词、最低年份、综艺策略与完结保留天数。</td>
+              </tr>
+              <tr>
+                <th scope="row">M-Team 源兼容与后续清理</th>
+                <td>M-Team <code>dlv2</code> 动态签名 URL 每轮变化会导致游标重复重扫；<code>E00</code> 先导片、<code>S01E07-S01E08</code>、无 <code>Complete</code> 整季包等写法存在解析缺口。</td>
+                <td>规范化动态签名 URL 保证游标稳定与跨轮去重，全面兼容 M-Team 标题与番号格式；入库固化 <code>jellyfin_library_id</code> 与 <code>qb_category</code>，实现到期定向清理。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="permissions">
+        <h2>角色与权限 <span class="ver-badge">v1.0</span></h2>
+        <p>沿用系统单管理员 + HttpOnly Cookie 会话鉴权模型，不新增用户角色或公开路由。qBittorrent 新增/完成回调继续使用独立的 Bearer 回调令牌校验。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:18%">角色</th>
+                <th scope="col" style="width:32%">权限范围</th>
+                <th scope="col">校验与错误码约定</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">管理员</th>
+                <td>创建、编辑、排序、复制、启停、删除下载规则；执行全局或单规则判定预览；维护全局技术参数优先级、公共配置及下载记录生命周期操作。</td>
+                <td>常规请求通过 Redis 校验管理员会话；所有写请求（<code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code>）须携带 <code>X-Media-Workflow-Request: 1</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">未登录访客</th>
+                <td>无权访问任何 <code>/api/rss/download/*</code> 管理接口。</td>
+                <td>统一返回 HTTP <code>200</code> + 业务码 <code>1401</code>，前端自动跳转登录页。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="rules">
+        <h2>核心业务规则 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 升级</span></h2>
+
+        <div class="flow-diagram" aria-label="多规则匹配流水线示意">
+          <div class="flow-grid">
+            <div class="flow-step">
+              <strong>1. 订阅源收敛与公共拦截</strong>
+              <p>仅拉取启用规则覆盖的订阅源；规范化动态签名 URL 核对游标；命中全局公共屏蔽词直接跳过。</p>
+            </div>
+            <div class="flow-step">
+              <strong>2. 本地优先与单次解析</strong>
+              <p>成人 (AV) 按番号本地直解免调 AI；常规影视优先本地字典快速识别，未命中时单篇最多调 1 次 DeepSeek。</p>
+            </div>
+            <div class="flow-step">
+              <strong>3. 按规则优先级匹配</strong>
+              <p>按 <code>sortOrder</code> 依次核对：订阅源 → 必含/屏蔽词 → 资源类型 → 最低年份 → 技术参数 → qB 分类。</p>
+            </div>
+            <div class="flow-step">
+              <strong>4. 首条命中与媒体库亲和</strong>
+              <p>单篇文章命中最高优先级可用规则即止；已入库作品后续追更与整季替换严格保持原 Jellyfin 媒体库归属。</p>
+            </div>
+            <div class="flow-step">
+              <strong>5. 固化分类与入队执行</strong>
+              <p>在 <code>rss_media</code> 记录媒体库与规则，在 <code>rss_downloads</code> 固化目标 <code>qb_category</code> 后投递 Redis 队列。</p>
+            </div>
+          </div>
+          <div class="flow-caption">图 1：支持多站点（含 M-Team）与全资源类型的多规则扫描、识别与分流执行流水线</div>
+        </div>
+
+        <h3>1. Jellyfin 媒体库类型、「RSS 资源类型」与单一「qBittorrent 分类」联动规则 <span class="ver-badge v12">v1.7 收敛</span></h3>
+        <p>创建或编辑规则时，管理员直接从既有 <code>JellyfinClient.libraries()</code> 读取的两类媒体库中选择目标库：<strong>电影库（<code>CollectionType = movies</code>）</strong>与<strong>剧集库（<code>CollectionType = tvshows</code>）</strong>。每条规则<strong>仅绑定唯一 1 个 qBittorrent 分类（<code>qbCategory</code>）</strong>，不再拆分分集/全集/电影多个分类字段：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:19%">Jellyfin 媒体库类型</th>
+                <th scope="col" style="width:23%">可选「RSS 资源类型」</th>
+                <th scope="col" style="width:22%">qBittorrent 分类</th>
+                <th scope="col">同分类目录隔离与下载行为</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">剧集库<br><code>tvshows</code><br>（<code>series</code>）</th>
+                <td>
+                  <span class="pill pill-blue">剧集</span> (<code>series</code>)<br>
+                  <span class="pill pill-cyan">综艺</span> (<code>variety</code>)<br>
+                  <span class="muted"><strong>同库可多选</strong>，至少勾选 1 项。</span>
+                </td>
+                <td>
+                  单个必填<strong>「qBittorrent 分类」</strong>（<code>qbCategory</code>）。
+                </td>
+                <td>
+                  技术参数至少勾选 1 项；最低年份新建默认 <code>1995</code>；常驻非必填「必含关键词」与「附加屏蔽词」；勾选「综艺」时动态展示「新综艺处理策略」。<br>
+                  <strong>同分类物理目录隔离</strong>：分集任务启动前重命名归入 <code>rss_media.mixed_dir</code>（<code>{片名}.S01.{年份}.Mixed</code> 子目录），整季任务补中文前缀保留独立顶层目录并记录 <code>rss_media.root_dir</code>；整季下载完成后精准删除旧分集种子及 Jellyfin <code>.Mixed</code> 条目，与新全集目录零冲突。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">电影库<br><code>movies</code><br>（<code>movie</code>）</th>
+                <td>
+                  <span class="pill pill-movie">电影</span> (<code>movie</code>)<br>
+                  <span class="pill pill-av">成人 (AV)</span> (<code>av</code>)<br>
+                  <span class="muted"><strong>二选一单选（禁止混选）</strong>，新建默认选中「电影」。</span>
+                </td>
+                <td>
+                  单个必填<strong>「qBittorrent 分类」</strong>（<code>qbCategory</code>）。
+                </td>
+                <td>
+                  隐藏综艺策略；常驻提供非必填的「必含关键词」与「规则附加屏蔽词」：<br>
+                  1. <strong>选「电影」时</strong>：技术参数<strong>至少勾选 1 项</strong>，最低年份新建默认留空（不限制），默认全文件下载并为独立顶层目录补中文前缀写入 <code>root_dir</code>。<br>
+                  2. <strong>选「成人 (AV)」时</strong>：技术参数<strong>允许全部留空（不限）</strong>，忽略最低年份限制，必须通过纯正则提取到明确番号才允许下载，默认全文件下载且保留原番号目录名写入 <code>root_dir</code>。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note"><strong>qBittorrent 手动添加任务导入（<code>manual</code>）联动升级：</strong>统一为单列 <code>qb_category</code> 后，手动在 qBittorrent 添加任务只需选择对应规则的 <code>qb_category</code>，系统即可定位所属规则与目标媒体库，并自动区分 <code>movie</code>、<code>av</code>、<code>season</code> 与 <code>episode</code>（完整准入与防误删判定见本节第 5 小节）。</p>
+
+        <h3>2. RSS 订阅源必选与显式隔离规则 <span class="ver-badge v12">v1.5 简化</span></h3>
+        <ul>
+          <li><strong>显式必选，移除通配范围（无 <code>feed_scope</code>）</strong>：
+            <ul>
+              <li>新建或启用任何下载规则时，管理员必须从 qBittorrent 当前根目录订阅列表中<strong>显式多选至少 1 个 RSS 订阅源</strong>（例如规则 A 勾选 <code>HDSky + HHClub</code>，规则 B 勾选 <code>M-Team - TP</code>；表单支持一键全选当前订阅）。</li>
+              <li>在「RSS 管理」中后续新添加的根目录订阅源<strong>不会自动进入任何既有规则</strong>，彻底避免新增混合源或特殊源时被旧规则误扫误下。</li>
+              <li>规则持久化每个所选订阅的 <code>{ uid, name }</code>，匹配时优先按 <code>uid</code> 精确核对，若订阅在 qBittorrent 中重建导致 <code>uid</code> 变化则按根目录订阅名称 <code>name</code> 兜底匹配。</li>
+            </ul>
+          </li>
+          <li><strong>按需扫描收敛</strong>：后台定时扫描仅拉取并处理<strong>至少被一条已启用规则显式选中</strong>的根目录订阅源；未被任何启用规则选中的订阅源直接跳过扫描与标题解析。</li>
+        </ul>
+
+        <h3>3. 全局配置与规则级筛选的职责分层 <span class="ver-badge v11">v1.1 扩展</span></h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:18%">层级</th>
+                <th scope="col" style="width:28%">配置项</th>
+                <th scope="col">生效规则与设计说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row" rowspan="4">全局共用层</th>
+                <td><strong>自动下载总开关</strong> <code>enabled</code></td>
+                <td>控制整个 RSS 自动下载模块的后台扫描、队列下发与整季替换；与「定时任务」中的 <code>rss.scan</code> 保持双向同步。</td>
+              </tr>
+              <tr>
+                <td><strong>技术参数字典与默认优先级</strong><br><code>media_technical_options</code></td>
+                <td>识别发现的新技术参数统一写入全局字典。「媒体参数」页签专职维护各参数的<strong>全局优先级数值</strong>（越小越优先），同集、同片或同番号多版本择优统一按此优先级比较。</td>
+              </tr>
+              <tr>
+                <td><strong>公共屏蔽词</strong> <code>blockedWords</code></td>
+                <td>在进入标题解析与任何规则匹配前全局最先拦截（区分大小写子串匹配），过滤通用排除词并避免无效 AI 调用。</td>
+              </tr>
+              <tr>
+                <td><strong>全局执行参数</strong></td>
+                <td>包含向 qBittorrent 提交种子的全局限速间隔 <code>queueAddIntervalSeconds</code>（默认 10 秒）、剧集/综艺选文件时的「过滤预告/花絮/样片」开关 <code>excludeExtraVideos</code>（默认开启），以及关联规则已被删除（<code>rule_id = null</code>）时的兜底完结保留天数 <code>retentionDays</code>（默认 60 天）。</td>
+              </tr>
+              <tr>
+                <th scope="row" rowspan="6">单条规则独立层</th>
+                <td><strong>必含关键词（全规则通用 · 非必填）</strong><br><span class="ver-badge v12">v1.4 明确</span> <code>requiredKeywords</code></td>
+                <td><strong>所有类型规则均常驻提供，非必填（默认为空数组 <code>[]</code>，留空表示不限制）</strong>。采用标签式输入，区分大小写子串匹配；配置 1 个或多个关键词时，RSS 原始标题须<strong>至少命中其中一个关键词</strong>（OR 语义）方可命中本规则（例如剧集规则筛 <code>NF</code>/<code>国语</code>，电影规则筛 <code>特效字幕</code>/<code>国粤</code>，成人规则筛 <code>中字</code>/<code>中文字幕</code>）。</td>
+              </tr>
+              <tr>
+                <td><strong>规则附加屏蔽词</strong><br><code>blockedWords</code></td>
+                <td>可选，标签式维护，区分大小写子串匹配。命中任意一个附加屏蔽词（如 <code>水印</code>、<code>有碼</code>）仅跳过当前规则，不影响后续其他规则匹配。</td>
+              </tr>
+              <tr>
+                <td><strong>技术参数勾选</strong><br><code>selectedOptions</code></td>
+                <td>从全局五类技术参数字典中勾选。同类内 OR、跨已选类别 AND、未选类别不限。<strong>剧集/综艺规则及常规「电影」规则至少须勾选 1 项；「成人 (AV)」单选规则允许全部留空（不限）</strong>。</td>
+              </tr>
+              <tr>
+                <td><strong>最低发行年份</strong> <code>minReleaseYear</code></td>
+                <td>整数 <code>1900–2100</code> 或 <code>null</code>（不限制）。对剧集、综艺与电影（跨年合集按起始年）生效；<code>av</code> 资源无年份字段时不套用年份拦截。</td>
+              </tr>
+              <tr>
+                <td><strong>新综艺处理策略</strong> <code>varietyMode</code></td>
+                <td>仅在规则勾选了 <code>综艺</code> 时生效：可选 <code>candidate</code>（收录待追更，默认）、<code>auto</code>（自动下载）或 <code>ignore</code>（直接忽略）。</td>
+              </tr>
+              <tr>
+                <td><strong>完结保留天数</strong> <code>retentionDays</code></td>
+                <td>整数 <code>1–3650</code>（默认 <code>60</code> 天）。开启全局「完结剧集到期自动清理」定时任务后，本规则关联的已完结剧季、综艺、电影与成人 (AV) 均按本规则保留天数计算到期清理时间。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>4. 多规则优先级、首条命中与作品媒体库亲和</h3>
+        <ol>
+          <li><strong>规则显式排序与首条命中</strong>：所有启用规则按 <code>sortOrder</code> 升序依次评估同一篇文章；因订阅源、关键词、资源类型、年份或技术参数不匹配时继续尝试下一条规则；一旦命中首条可用规则即归属该规则及其 <code>qbCategory</code>，<strong>绝不被低优先级规则重复下载</strong>。</li>
+          <li><strong>同批择优顺序</strong>：同一扫描批次内同一作品（同剧集集号、同电影或同 AV 番号）出现多条命中文章时，按 <code>整季候选优先 → 命中规则优先级（sortOrder 越小越优先） → 全局技术参数优先级 → 发布时间</code> 择优保留 1 条入库，其余标记 <code>duplicate</code>。</li>
+          <li><strong>已入库作品的媒体库亲和（v1.10 事实源收敛）</strong>：作品首次入库在 <code>rss_media</code> 写入归属 <code>rule_id</code>，不再冗余快照媒体库列；后续新分集或整季包通过 <code>rss_media.rule_id -&gt; rss_download_rules.jellyfin_library_id</code> 实时派生目标媒体库并校验亲和性（仅允许由绑定同一 <code>jellyfin_library_id</code> 的启用规则续追），队列投递同样统一读取所属作品规则当前的 <code>qb_category</code>，确保同季分集始终落入同一分类保存目录。</li>
+        </ol>
+
+        <h3>5. 统一 Auto TMM、规则分类变更联动迁移与媒体识别收尾 <span class="ver-badge v12">v1.10 新增</span></h3>
+        <ol>
+          <li><strong>纳管种子统一开启自动 Torrent 管理（Auto TMM）</strong>：RSS 队列提交种子固定携带 <code>autoTMM = true</code>；qBittorrent 手动添加并被纳管入库的种子（<code>importManual</code>）若当前 <code>auto_tmm !== true</code>，入库后自动调用 <code>/api/v2/torrents/setAutoManagement</code>（<code>enable=true</code>），确保所有受管种子的保存路径均跟随所属分类自动管理。</li>
+          <li><strong>编辑规则修改 <code>qb_category</code> 时的同步搬运与旧路径快照</strong>：
+            <ul>
+              <li>当编辑规则且 <code>qb_category</code> 发生变更时，先同步连接 qBittorrent 校验新分类存在（若 qBittorrent 离线或新分类不存在则拒绝保存，防止库内规则与 qB 分类脱节）。</li>
+              <li>查询 <code>rss_media.rule_id = ruleId</code> 下所有带 <code>torrent_hash</code> 的下载记录，在 qBittorrent 中核验归属（<code>ownsRssTorrent</code>，已不在 qB 中的历史种子自动跳过）：若包含已完成（<code>progress === 1</code>）的种子，先按 <code>torrentHash</code> 将其原路径快照（<code>oldLibraryId</code>、<code>oldSavePath</code>、<code>oldContentPath</code>，连续改分类尚未收尾时保留最早拍下的原始旧路径）写入 Redis <code>media-recognition:category-relocations</code>，随后批量调用 <code>setAutoManagement(hashes, true)</code> 与 <code>setCategory(hashes, newCategory)</code> 触发 qBittorrent 后台移动并立即返回。</li>
+            </ul>
+          </li>
+          <li><strong>「媒体识别定时/手动检查」统一清理旧 Jellyfin 条目并识别新路径（无独立秒级轮询）</strong>：
+            <ul>
+              <li>在「媒体识别后台定时检查」（<code>media.recognition</code>，含「定时任务 → 立即执行」）及「媒体识别 → 单库手动检查」启动前置阶段检查 Redis <code>media-recognition:category-relocations</code>（队列为空时仅 1 次 <code>HLEN</code> 零外部请求）。</li>
+              <li>当存在待收尾记录时读取一次 qBittorrent：仍处于 <code>state === 'moving'</code> 的种子保留在 Redis 留待下次检查；已脱离 <code>moving</code> 且 <code>contentPath</code> 实际已离开旧路径的种子，在原媒体库按旧路径定位旧 Jellyfin 条目并经防重叠核验（确认无任何现存 qB 种子仍占用该旧路径）后调用 <code>deleteItem</code> 移除旧条目及可能残留的 <code>.nfo</code>/海报空壳（<code>404</code> 视为已清理），同步将本地 <code>media_recognition_records</code> 旧记录标为 <code>status = 'removed'</code>，并对受影响的新旧媒体库调用 <code>refreshLibrary</code>（等待配置的 <code>refreshWaitSeconds</code>）后移除该 Redis 待收尾项，随后无缝进入本轮媒体库扫描与新路径自动刮削识别。</li>
+            </ul>
+          </li>
+          <li><strong>规则引用保护与已有记录类型保护</strong>：因移除冗余列与 <code>ON DELETE SET NULL</code> 外键，若 <code>rss_media</code> 仍存在关联该 <code>rule_id</code> 的记录，<code>DELETE /api/rss/download/rules/:ruleId</code> 拒绝直接删除（返回冲突提示先停用规则或先删除关联媒体记录）；编辑已有 <code>rss_media</code> 引用的规则时，禁止跨资源大类切换（如剧集库规则改电影/AV，或电影规则与 AV 规则互改）。</li>
+        </ol>
+
+        <h3>6. qBittorrent 手动添加任务导入机制（统一单 <code>qb_category</code> 适配） <span class="ver-badge v12">v1.8 细化</span></h3>
+        <p>针对管理员直接在 qBittorrent WebUI / 客户端手动添加的种子（无工具箱 <code>rss-&lt;uuid&gt;</code> 专属标签），统一单列 <code>qb_category</code> 后的被动纳管流程保持「保留 qBittorrent 原路径与原文件勾选、失败进入待导入池人工复查」，并按以下规则运作：</p>
+        <ol>
+          <li><strong>按单列 <code>qb_category</code> 准入与多规则归属</strong>：
+            <ul>
+              <li>qBittorrent 触发 <code>added</code> 新增回调（携带新增瞬间的 <code>category</code>）时，系统匹配 <code>qb_category === category</code> 的已启用规则（若无启用规则，兜底匹配同分类的已停用规则）。</li>
+              <li><strong>允许多条同库规则共用同一 <code>qb_category</code></strong>：例如两条订阅不同 PT 站但都指向同一 Jellyfin 剧集库和同一 <code>qb_category</code> 的规则，系统自动取 <code>sortOrder</code> 最高的一条作为归属 <code>rule_id</code> 并继承其 <code>jellyfin_library_id</code>；仅当多条规则将同一 <code>qb_category</code> 绑到了<strong>不同 Jellyfin 媒体库或冲突资源大类（如一条电影、一条成人 AV）</strong>时，保留在 Redis <code>rss-download:manual-import</code> 待导入池并提示分类绑定冲突。未选分类或不属于任何规则 <code>qb_category</code> 的外部种子直接忽略。</li>
+            </ul>
+          </li>
+          <li><strong>单分类下四类下载类型（<code>movie</code> / <code>av</code> / <code>season</code> / <code>episode</code>）自动判别</strong>：
+            <ul>
+              <li><strong>命中电影库「电影」规则（<code>resource_types = ["movie"]</code>）</strong>：固定按 <code>type = 'movie'</code> 导入，校验片名、年份与 <code>priority &gt; 0</code> 已启用文件，入库置 <code>is_ended = true</code> 并记录 <code>root_dir</code>。</li>
+              <li><strong>命中电影库「成人 (AV)」规则（<code>resource_types = ["av"]</code>）</strong>：固定按 <code>type = 'av'</code> 导入，对目录/单文件名执行<strong>100% 纯本地正则番号提取（严禁调用或回退 DeepSeek AI）</strong>；提取到明确番号且有已启用文件时按大写标准番号去重入库（<code>is_ended = true</code>、记录 <code>root_dir</code>），未提取到明确番号则留在「待导入手动种子」提示缺少明确番号。</li>
+              <li><strong>命中剧集库规则（<code>tvshows</code>：<code>series</code> / <code>variety</code>）——自动区分 <code>season</code> 与 <code>episode</code></strong>：
+                <ul>
+                  <li><strong>部分选集安全保护（防误删已有分集）</strong>：先统计种子内全部正片视频与用户实际勾选（<code>priority &gt; 0</code>）的正片视频；若<strong>已勾选正片数 &lt; 种子总正片数</strong>（典型场景：拿整季包种子手动补下其中某几集缺集），<strong>强制判定为 <code>type = 'episode'</code>（分集）</strong>，不改写 <code>is_ended</code> 与 <code>root_dir</code>，绝不误触发整季替换删掉已有 <code>.Mixed</code> 分集。</li>
+                  <li><strong>全选正片时的全集 / 分集判定</strong>：当种子内正片全部勾选时，若目录/文件名解析出整季特征（<code>isSeasonPackCandidate === true</code>，如含 <code>Complete</code>、<code>全x集</code>、<code>S01-S03</code> 或无单集号的纯 <code>S01</code>/<code>第1季</code>），或标题未标单集号（<code>episodes === ''</code>）且文件清单解析出多集正片，则判定为 <strong><code>type = 'season'</code>（全集）</strong>（记录 <code>root_dir</code>、置 <code>is_ended = true</code>，下载完成触发旧分集替换清理）；若标题带明确单集或集区间（如 <code>S01E05</code>、<code>S01E07-E08</code>），则判定为 <strong><code>type = 'episode'</code>（分集）</strong>。</li>
+                </ul>
+              </li>
+            </ul>
+          </li>
+          <li><strong>入库关联、开启 Auto TMM 与失败复查（v1.10 更新）</strong>：校验通过后在 <code>rss_media</code> 写入归属 <code>rule_id</code>，在 <code>rss_downloads</code> 写入 <code>source = 'manual'</code>，并对 <code>auto_tmm !== true</code> 的种子补调 <code>setAutoManagement(hash, true)</code> 统一纳入自动 Torrent 管理；任一校验未通过（缺少年份、缺少番号、无法解析正片集号、命中已屏蔽作品等）保留在「待导入手动种子」弹窗并展示失败原因，支持管理员调整后点击「重新核对」再次导入。同时，<code>completed</code> 完成回调仍通过独立通道按真实 <code>savePath</code> 自动触发对应 Jellyfin 媒体库刷新与媒体识别。</li>
+        </ol>
+      </section>
+
+      <section id="mteam-support">
+        <h2>M-Team 订阅源与成人 (AV) 资源专项适配 <span class="ver-badge v11">v1.1 新增</span></h2>
+        <p>基于真实订阅源样例 <code>prds/mteam-torrentrss.xml</code> 的逐条核对，针对 M-Team 站点协议特征、成人 (AV) 资源及多官组（<code>MWeb</code>、<code>UBWEB</code>、<code>LongWeb</code>、<code>DepWeb</code>、<code>CHDWEB</code>、<code>CCZWEB</code>、<code>COLAWEB</code>、<code>ADWeb</code>、<code>FRDS</code>）标题规范进行以下 8 项专项适配：</p>
+
+        <h3>1.「成人 (AV)」纯正则番号提取（严禁 AI）、严格番号准入、去重与全文件下载 <span class="ver-badge v12">v1.3 强化</span></h3>
+        <pre><code># mteam-torrentrss.xml 真实成人条目样例（category: AV(無碼)/HD Uncensored）
+[AV(無碼)/HD Uncensored]DSOD-151 【因果応報】俺にあおり運転してきたこの女... 白峰ミウ[98堂中字 带98Tang.com水印 LTX模型破解 [因果报应]... 白峰美羽]
+[AV(無碼)/HD Uncensored]PGD-953 痴●で感じる私を見ないで ～衆人環視の車中で寝取らせ中出し～ 佐々木あき[98堂中字 ... 佐佐木亚希]</code></pre>
+        <ul>
+          <li><strong>全入口 100% 纯正则提取番号，严禁调用或回退 AI（v1.3 铁律）</strong>：
+            <ul>
+              <li><strong>覆盖全部入口</strong>：在 <code>RssMediaRecognitionService.inspect</code> 最前置统一拦截——无论来自后台定时扫描、全局/单规则判定预览、页面「识别标题」测试弹窗，还是 qBittorrent 手动任务导入（当任务落入仅勾选 <code>av</code> 的规则分类或标题带成人前缀时），<strong>一律仅使用本地正则表达式提取番号，严禁将成人标题发送给 DeepSeek AI，即使正则未匹配到番号也绝不回退调用 AI</strong>。</li>
+              <li><strong>成人条目分类判定正则</strong>：当 RSS 文章 <code>category</code> 或标题开头分类前缀命中 <code>/\b(?:AV|Adult|Uncensored|Censored|Gay\s*Porn)\b|AV\s*[（(]?(?:無碼|无码|有碼|有码)|成人|無碼|有碼|三级/iu</code>（且不含常规剧集 <code>S\d{1,2}E\d{1,3}</code> / <code>第\d+[季集期]</code> 标记）时，直接判定为 <code>mediaType: 'av'</code>；若当前无任何启用规则勾选 <code>av</code>，扫描器直接前置标记 <code>filtered</code> 跳过。</li>
+              <li><strong>有明确的番号才下载</strong>：对 <code>mediaType: 'av'</code> 条目，按下方正则优先级从发布段提取唯一规范化番号存入 <code>rss_media.name</code>；<strong>正则未能提取出明确番号时，直接本地返回 <code>parseStatus: 'needs_review'</code>（<code>parseError: "成人(AV)标题未提取到明确番号，跳过下载"</code>）并推进游标，绝不下载，也不调用 AI。</strong></li>
+            </ul>
+          </li>
+        </ul>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:22%">番号类型</th>
+                <th scope="col" style="width:34%">正则匹配模式与范围</th>
+                <th scope="col" style="width:20%">归一化输出示例</th>
+                <th scope="col">防误判与归一化说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">1. FC2 系列</th>
+                <td><code>/\bFC2[\s_-]*(?:PPV[\s_-]*)?(\d{5,7})\b/iu</code></td>
+                <td><code>FC2-PPV-3124567</code></td>
+                <td>兼容 <code>FC2-PPV-xxx</code>、<code>FC2PPV-xxx</code>、<code>FC2-xxx</code>，统一归一化为大写 <code>FC2-PPV-&lt;数字&gt;</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">2. HEYZO 系列</th>
+                <td><code>/\bHEYZO[\s_-]*(\d{4})\b/iu</code></td>
+                <td><code>HEYZO-2851</code></td>
+                <td>兼容空格、下划线或连字符写法，统一归一化为 <code>HEYZO-&lt;4位数字&gt;</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">3. 标准厂商字母番号<br>（M-Team 主力格式）</th>
+                <td><code>/\b((?:\d{2,3})?[A-Z]{2,6}|T28|S2M(?:BD)?)-(\d{2,5})(?:[-_](?:C|U|UC|CH|4K))?\b/iu</code></td>
+                <td><code>DSOD-151</code><br><code>DLDSS-597</code><br><code>IPZZ-991</code></td>
+                <td>要求明确连字符分隔，自动剥离尾部 <code>-C</code>/<code>-U</code>/<code>-UC</code>/<code>-CH</code>/<code>-4K</code> 字幕或破解附加后缀以便同片去重；<strong>内置技术词黑名单</strong>严格排除 <code>WEB-DL</code>、<code>DTS-HD</code>、<code>BLU-RAY</code>、<code>HDR-10</code>、<code>UTF-8</code>、<code>MPEG-2/4</code>、<code>WIN-10</code>、<code>DVD-5/9</code>、<code>BD-25/50</code> 等非番号标记。</td>
+              </tr>
+              <tr>
+                <th scope="row">4. 六位日期无码番号<br>（一本道 / 加勒比等）</th>
+                <td><code>/(?&lt;![\d-])(\d{6})[-_](\d{2,3})(?![\d-])/u</code></td>
+                <td><code>123126-001</code></td>
+                <td>校验前 6 位具备合法月/日结构，统一将下划线归一化为连字符 <code>-</code> 查重，避免与 <code>YYYY-MM-DD</code> 日期混淆。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>按番号去重、仅绑定 Jellyfin 电影库与生命周期闭环（v1.2）</strong>：
+            <ul>
+              <li><code>rss_media.type = 'av'</code> 以规范化大写番号 <code>name</code> 作为唯一作品身份查重与屏蔽依据：同一番号只要已有非 <code>skipped</code> 下载记录，后续同番号其他版本一律标为 <code>duplicate</code>，不自动重复洗版；点击「屏蔽」后后续同番号永久拦截。</li>
+              <li><strong>默认全文件下载，保留原番号目录</strong>：<code>rss_downloads.type = 'av'</code> 添加到 qBittorrent 后与电影一致——<strong>不调用 <code>/torrents/filePrio</code> 修改任何文件优先级</strong>（完整保留视频、外挂字幕与预览图），<strong>不追加中文前缀重命名顶层目录</strong>（保留原番号目录/文件名，便于 Jellyfin 电影库刮削器按番号识别），入库即置 <code>is_ended = true</code>、<code>ended_at = created_at</code>。</li>
+              <li><strong>复用 Jellyfin 电影库（<code>movies</code>）定向清理</strong>：因 <code>av</code> 仅兼容绑定 Jellyfin 电影库，到期自动清理、一键屏蔽与彻底删除时直接在绑定的目标电影库内按标准 <code>Movie</code> 条目检索，核对相对路径包含明确番号（带词边界忽略大小写）或精确匹配 <code>root_dir</code> 后删除条目。</li>
+            </ul>
+          </li>
+        </ul>
+
+        <h3>2. M-Team 动态签名链接与影视标题 7 项解析增强矩阵</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:22%">适配项</th>
+                <th scope="col" style="width:36%"><code>mteam-torrentrss.xml</code> 真实样例</th>
+                <th scope="col">识别与执行层改造规则</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">1. <code>dlv2</code> 动态时间戳签名链接稳定去重</th>
+                <td><code>https://rss.m-team.cc/api/rss/dlv2?sign=0dc8...&amp;t=1798698055&amp;tid=1325201&amp;uid=264393</code></td>
+                <td>M-Team 每次拉取 RSS 均会刷新 <code>t</code> 与 <code>sign</code>。新增 <code>canonicalTorrentUrl</code>：对携带 <code>tid</code> 或 <code>id</code> 的 HTTP(S) 种子地址剥离易变签名参数 <code>t</code>、<code>sign</code> 后计算游标 <code>articleVersion</code> 与跨轮 URL 查重键，彻底消除每 15 分钟重复重扫；入库仍存最新完整 URL，且待追更候选（<code>candidate</code>）在重扫或点击「追更」时自动从当前 RSS 快照刷新最新有效签名链接。</td>
+              </tr>
+              <tr>
+                <th scope="row">2. 无 <code>Complete/全x集</code> 标记的纯 <code>S01</code> 整季包</th>
+                <td><code>[TV Series/HD]Hide and See 2026 S01 2160p NF WEB-DL DUAL DV H.265 DDP 5.1 2Audio-DepWeb[谜藏真相 第1季 | 原名：Sonra Gözler Görür | ...]</code></td>
+                <td>调整 AI 提示词与解析校验：当剧集/综艺明确标有单季号（如 <code>S01</code>、<code>第1季</code>），且发布段与说明段<strong>完全无任何单集、集区间、期号、更新至、先导、特别篇、预告/花絮标记</strong>时，判定为整季包候选 <code>isSeasonPackCandidate: true</code>（<code>episodes: ""</code>），由停止添加后的文件清单核对实际全集。</td>
+              </tr>
+              <tr>
+                <th scope="row">3. <code>E00</code> 先导片集号与综艺复合标题</th>
+                <td><code>[TV Series/HD]Make It Two 2026 S01E00-E02 2160p WEB-DL H.265 DDP2.0-ADWeb[请原地结婚 第一季 先导片+第01期 (含超前彩蛋)]</code></td>
+                <td>将 <code>normalizeEpisodes</code>、<code>fileSeasonEpisodes</code> 与 <code>parseEpisodeNumberFromPath</code> 的合法集号下限由 <code>1</code> 放宽至 <strong><code>0</code>（支持 <code>00</code> 先导片）</strong>；在通用 <code>[TV Series/HD]</code> 前缀下依据「先导片+第xx期」识别为 <code>variety</code>，并以 <code>S01E00-E02</code>（<code>00,01,02</code>）为准，不与中文概述误判集号冲突。</td>
+              </tr>
+              <tr>
+                <th scope="row">4. 同季重复 <code>Sxx</code> 的连号分集范围</th>
+                <td><code>[TV Series/HD]Ting Yin S01E07-S01E08 2026 1080p MGTV WEB-DL H.264 AAC 2.0-LongWeb[听银 | 第7-8集 | ...]</code></td>
+                <td>扩展标题与文件名集号正则，原生支持 <code>S01E07-S01E08</code>（同季连字符后重复写 <code>S01</code>）并展开为连续区间 <code>07,08</code>；仅当连字符两侧季号不一致（如 <code>S01E09-S02E02</code>）时判定为跨季冲突。</td>
+              </tr>
+              <tr>
+                <th scope="row">5. 年份前置与 <code>MWeb</code> 括号内年份快速识别</th>
+                <td><code>[TV Series/HD]Us in Wonderland S01E10 2160p ...-MWeb[明日乐园 | 2026 | 第1季第10集 | ...]</code><br><code>Task 2025 S01 Complete ...</code></td>
+                <td><code>readRssTitleIdentity</code> 同时兼容 <code>2025 S01</code>（年份在季号前）以及英文发布段省略年份、从后方说明段独立年份槽位（<code>| 2026 |</code> 或 <code>(2018)</code>）提取发行年份，确保 <code>MWeb</code> 等官组连载分集直接命中本地字典快速识别，免除重复 AI 调用。</td>
+              </tr>
+              <tr>
+                <th scope="row">6. 中文主片名剥离季号/全集/年份后缀</th>
+                <td><code>[亢奋 第三季/亢奋最终季/...]</code><br><code>[豺狼的日子 第一季/...]</code><br><code>[这一秒过火 全33集]</code><br><code>[The Spy Who Dumped Me/我的间谍前男友 (2018)]</code></td>
+                <td>规范 <code>nameZh</code> 提取：跳过斜杠前前置纯英文片名取首个中文名，自动剥离尾部附带的季号（<code> 第一季</code>、<code> 第1季</code>、<code> 第三季</code>）、总集数（<code> 全33集</code>）与括号年份（<code> (2018)</code>），同时完整保留电影片名自身的系列部数（如 <code>三国第一部：争洛阳</code>），确保同剧分集与整季包片名严格一致。</td>
+              </tr>
+              <tr>
+                <th scope="row">7. 空格声道音频与动态范围变体归一化</th>
+                <td><code>DTS5.1 3Audio-CCZWEB</code> · <code>FLAC 1.0-FRDS</code> · <code>TrueHD 7.1 Atmos</code> · <code>DDP 5.1</code> · <code>AAC 2.0</code> · <code>2160p HDRVi</code> · <code>DV5杜比视界</code></td>
+                <td>扩展 <code>signals.audioCodec</code> 与 <code>canonicalSpec</code>，支持 <code>DTS</code> / <code>FLAC</code> / <code>TrueHD</code> / <code>AAC</code> / <code>DDP</code> / <code>AC3</code> / <code>Opus</code> 紧贴或空格连接声道数（<code>1.0</code>/<code>2.0</code>/<code>5.1</code>/<code>7.1</code>）并完整归一化；说明段中的 <code>HDRVi</code>（HDR Vivid）归为 <code>HDR</code>，<code>DV5杜比视界</code> 归为 <code>DV</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="data-model">
+        <h2>数据模型与表结构 <span class="ver-badge">v1.0</span> <span class="ver-badge v12">v1.9 纯净化</span></h2>
+        <p>保持 TypeORM <code>synchronize: false</code>，新增一个显式迁移文件 <code>&lt;13位毫秒时间戳&gt;_upgrade_rss_download_multi_rules.ts</code>，完整支持升级（<code>up</code>）与隔离库回退（<code>down</code>）。<strong>不做旧单规则数据自动转换或存量记录回填</strong>（生产环境部署前全量备份，部署后另行处理存量数据）。</p>
+
+        <h3>1. 新增下载规则表 <code>rss_download_rules</code></h3>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead>
+              <tr>
+                <th scope="col">字段名</th>
+                <th scope="col">数据库类型与约束</th>
+                <th scope="col">用途与样例说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">规则标识<code>id</code></th>
+                <td><code>UUID NOT NULL PRIMARY KEY</code></td>
+                <td>规则唯一主键，供媒体记录、下载记录关联及单规则操作定位。</td>
+              </tr>
+              <tr>
+                <th scope="row">规则名称<code>name</code></th>
+                <td><code>VARCHAR(128) NOT NULL</code></td>
+                <td>管理员可读的规则名称，如 <code>M-Team 4K 电影</code>、<code>M-Team 中字成人规则</code>；建立唯一约束 <code>UQ_rss_download_rules_name</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">是否启用<code>enabled</code></th>
+                <td><code>TINYINT(1) NOT NULL DEFAULT 1</code></td>
+                <td>单规则启停开关（<code>1</code> 启用，<code>0</code> 停用）。</td>
+              </tr>
+              <tr>
+                <th scope="row">优先级排序<code>sort_order</code></th>
+                <td><code>INT UNSIGNED NOT NULL DEFAULT 100</code></td>
+                <td>数值越小优先级越高，建索引 <code>IX_rss_download_rules_sort (sort_order, created_at)</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">Jellyfin 媒体库 ID<code>jellyfin_library_id</code></th>
+                <td><code>VARCHAR(64) NOT NULL</code></td>
+                <td>Jellyfin 紧凑 32 位小写十六进制媒体库 ID，必填非空。</td>
+              </tr>
+              <tr>
+                <th scope="row">Jellyfin 媒体库名称<code>jellyfin_library_name</code></th>
+                <td><code>VARCHAR(255) NOT NULL</code></td>
+                <td>保存时缓存的媒体库名称，必填非空，使列表渲染与后台扫描无需强依赖 Jellyfin 实时在线。</td>
+              </tr>
+              <tr>
+                <th scope="row">媒体库类型 <span class="ver-badge v12">v1.2</span><code>jellyfin_library_type</code></th>
+                <td><code>VARCHAR(16) NOT NULL</code></td>
+                <td>仅取值为 <code>'series'</code>（剧集库 <code>tvshows</code>）或 <code>'movie'</code>（电影库 <code>movies</code>），与 <code>JellyfinClient.libraries()</code> 完全一致。</td>
+              </tr>
+              <tr>
+                <th scope="row">RSS 资源类型 <span class="ver-badge v12">v1.6</span><code>resource_types</code></th>
+                <td><code>JSON NOT NULL</code></td>
+                <td>按媒体库类型严格约束的合法集合：剧集库（<code>'series'</code>）仅允许 <code>["series"]</code>、<code>["variety"]</code> 或 <code>["series","variety"]</code>；电影库（<code>'movie'</code>）仅允许单元素单选 <code>["movie"]</code> 或 <code>["av"]</code>（严禁跨库混选或 <code>["movie","av"]</code> 同规则混选）。</td>
+              </tr>
+              <tr>
+                <th scope="row">关联订阅源列表 <span class="ver-badge v12">v1.5</span><code>feeds</code></th>
+                <td><code>JSON NOT NULL</code></td>
+                <td>保存规则显式选定的订阅源非空数组 <code>[{"uid":"...","name":"M-Team - TP"}]</code>，保存时强制校验至少包含 1 项。</td>
+              </tr>
+              <tr>
+                <th scope="row">qBittorrent 分类 <span class="ver-badge v12">v1.7 收敛</span><code>qb_category</code></th>
+                <td><code>VARCHAR(255) NOT NULL</code></td>
+                <td>单规则唯一绑定的 qBittorrent 保存分类名称（如 <code>tv</code>、<code>movies-4k</code>、<code>adult</code>）；剧集库的分集与全集共用此分类，依托 <code>mixed_dir</code> 与 <code>root_dir</code> 隔离目录。</td>
+              </tr>
+              <tr>
+                <th scope="row">已选技术参数<code>selected_options</code></th>
+                <td><code>JSON NOT NULL</code></td>
+                <td>结构为 <code>{"resolution":["2160p"],"videoCodec":["hevc"]}</code>；包含 <code>"av"</code> 的规则允许为 <code>{}</code>（不限技术参数）。</td>
+              </tr>
+              <tr>
+                <th scope="row">必含关键词 <span class="ver-badge v11">v1.1</span><code>required_keywords</code></th>
+                <td><code>JSON NOT NULL</code></td>
+                <td>字符串数组 <code>string[]</code>（默认 <code>[]</code>，最多 200 项，每项 ≤ 128 字符），区分大小写；非空时要求标题至少命中其中一项（如 <code>["中字","中文字幕"]</code>）。</td>
+              </tr>
+              <tr>
+                <th scope="row">规则附加屏蔽词<code>blocked_words</code></th>
+                <td><code>JSON NOT NULL</code></td>
+                <td>字符串数组 <code>string[]</code>（默认 <code>[]</code>，最多 200 项，每项 ≤ 128 字符），区分大小写，命中任一项仅跳过当前规则。</td>
+              </tr>
+              <tr>
+                <th scope="row">最低发行年份<code>min_release_year</code></th>
+                <td><code>SMALLINT UNSIGNED NULL</code></td>
+                <td><code>1900–2100</code> 整数，<code>NULL</code> 表示不限制年份（对 <code>av</code> 条目不生效）。</td>
+              </tr>
+              <tr>
+                <th scope="row">新综艺处理策略<code>variety_mode</code></th>
+                <td><code>VARCHAR(16) NOT NULL DEFAULT 'candidate'</code></td>
+                <td><code>'candidate'</code>（收录待追更）、<code>'auto'</code>（自动下载）或 <code>'ignore'</code>（直接忽略）；仅在包含 <code>variety</code> 时生效。</td>
+              </tr>
+              <tr>
+                <th scope="row">完结保留天数<code>retention_days</code></th>
+                <td><code>INT UNSIGNED NOT NULL DEFAULT 60</code></td>
+                <td><code>1–3650</code> 整数，控制本规则所入库作品在完结后的保留天数。</td>
+              </tr>
+              <tr>
+                <th scope="row">创建与更新时间<code>created_at</code> / <code>updated_at</code></th>
+                <td><code>DATETIME(3) NOT NULL</code></td>
+                <td>记录规则创建与最后修改时间，每次写操作自动同步推进全局匹配配置版本号 <code>revision</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2. 既有业务表增量结构变更 <span class="ver-badge v12">v1.10 极简收敛</span></h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:20%">目标表</th>
+                <th scope="col" style="width:42%">增量结构变更</th>
+                <th scope="col">约束与写入约定（单一事实源，无冗余快照）</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>rss_media</code></th>
+                <td>
+                  1. <code>type</code> 既有 <code>VARCHAR(16)</code> 新增取值 <code>'av'</code>（<code>series | variety | movie | av</code>）<br>
+                  2. 新增 <code>rule_id UUID NULL</code>（建普通索引 <code>IX_rss_media_rule_id</code>，<strong>不建数据库外键</strong>，不存 <code>jellyfin_library_id/name</code> 冗余列）
+                </td>
+                <td>新入库记录强制写入归属规则的 <code>rule_id</code>（DDL 允许 <code>NULL</code> 仅使非空库 <code>ALTER TABLE</code> 平滑执行）；媒体库信息、qB 分类与保留天数统一由 <code>rule_id -&gt; rss_download_rules</code> 实时派生；被 <code>rss_media</code> 引用的规则在服务层实施删除引用保护。<code>type = 'av'</code> 记录以 <code>name</code> 保存大写标准番号、<code>release_year</code> 为 <code>NULL</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>rss_downloads</code></th>
+                <td>
+                  <strong>不新增任何列</strong>；仅将 <code>type</code> 枚举由 <code>ENUM('episode','season','movie')</code> 扩展为 <code>ENUM('episode','season','movie','av')</code>
+                </td>
+                <td>不再在下载记录上冗余存储 <code>rule_id</code> 或 <code>qb_category</code>，统一通过 <code>media_id -&gt; rss_media.rule_id -&gt; rss_download_rules</code> 读取目标 <code>qb_category</code>；动态签名 URL 去重通过 <code>canonicalTorrentUrl</code> 统一规范化查重。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="api">
+        <h2>接口约定 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 更新</span></h2>
+        <p>所有接口挂载于 <code>/api/rss/download</code>，统一返回 HTTP <code>200</code> 与 <code>{ code, message, data? }</code>，写请求校验管理员会话、JSON Content-Type 与 <code>X-Media-Workflow-Request: 1</code>。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:30%">方法与路径</th>
+                <th scope="col" style="width:14%">变更类型</th>
+                <th scope="col">请求参数与返回说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>GET /api/rss/download/sources</code></th>
+                <td>扩展</td>
+                <td>并行读取 qBittorrent 与 Jellyfin 可选资源（独立容错）：<code>libraries</code> 直接复用 <code>JellyfinClient.libraries()</code> 返回 <code>Array&lt;{ id, name, mediaType: 'movie' | 'series' }&gt;</code>，<code>feeds</code> 返回根目录订阅列表，<code>categories</code> 返回 qB 分类列表。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/rss/download/rules</code></th>
+                <td>新增 (v1.9)</td>
+                <td>按 <code>sortOrder ASC, createdAt ASC</code> 返回全部下载规则列表 <code>{ items: RssDownloadRuleItem[] }</code>（含 <code>jellyfinLibraryId/Name/Type</code>、<code>qbCategory</code>、<code>resourceTypes</code>、<code>feeds</code>、<code>selectedOptions</code>、<code>requiredKeywords</code>、<code>blockedWords</code> 等完整规则结构）。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/rss/download/rules</code><br><code>PUT /api/rss/download/rules/:ruleId</code></th>
+                <td>新增 (v1.10)</td>
+                <td>新建或编辑下载规则。强制校验 <code>jellyfinLibraryId</code>、<code>qbCategory</code> 非空有效且 <code>feeds</code> 至少选 1 个订阅源；剧集库允许 <code>series</code>/<code>variety</code> 多选，电影库仅允许 <code>["movie"]</code> 或 <code>["av"]</code> 单选；非 <code>av</code> 规则至少勾选 1 项技术参数。编辑规则时若已有 <code>rss_media</code> 引用则禁止跨资源大类切换；<strong>若修改了 <code>qbCategory</code>，同步校验新分类存在于 qBittorrent，对关联存活受管种子调用 <code>setAutoManagement(true) + setCategory(newCategory)</code> 触发目录自动移动，并将已完成种子旧路径快照记入 Redis 待下次媒体识别检查收尾清理</strong>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>PATCH /api/rss/download/rules/:ruleId/state</code><br><code>PUT /api/rss/download/rules/order</code><br><code>DELETE /api/rss/download/rules/:ruleId</code></th>
+                <td>新增 (v1.10)</td>
+                <td>分别用于快速启停单条规则、批量重排规则优先级顺序（需包含当前全部规则 ID 且无重复）、<strong>删除规则（若 <code>rss_media</code> 中仍存在关联该 <code>ruleId</code> 的记录，返回业务冲突拒绝删除，提示先停用规则或先清理关联媒体记录）</strong>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET / PUT /api/rss/download/preferences</code></th>
+                <td>重构收敛</td>
+                <td>管理全局公共设置（<code>enabled</code>、<code>queueAddIntervalSeconds</code>、<code>excludeExtraVideos</code>、兜底 <code>retentionDays</code>、公共 <code>blockedWords</code>）及全局技术参数字典优先级 <code>priorities</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/rss/download/preview</code></th>
+                <td>扩展</td>
+                <td>支持全局启用规则预览、已保存单规则 <code>{ ruleId }</code> 预览及抽屉未保存草稿 <code>{ ruleDraft }</code> 实时预览；预览项 <code>analysis.mediaType</code> 支持 <code>'series' | 'variety' | 'movie' | 'av' | null</code>，返回命中的规则名称、目标 Jellyfin 媒体库与 qB 分类。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/rss/download/media</code><br><code>GET /api/rss/download/media/:mediaId/records</code><br><code>GET /api/rss/download/active</code></th>
+                <td>扩展 (v1.1)</td>
+                <td>媒体 <code>type</code> 支持 <code>'series' | 'variety' | 'movie' | 'av'</code>，下载记录 <code>type</code> 支持 <code>'episode' | 'season' | 'movie' | 'av'</code>，同步返回归属的 <code>jellyfinLibraryId</code>、<code>jellyfinLibraryName</code>、<code>ruleId</code>、<code>ruleName</code>、<code>qbCategory</code> 与有效 <code>retentionDays</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="design">
+        <h2>页面设计 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 更新</span></h2>
+        <p>入口保持「媒体与订阅 → RSS 下载」（<code>/admin/rss-download</code>），页内设 6 个页签：<strong><code>下载中</code> · <code>下载记录</code> · <code>下载规则</code> · <code>媒体参数</code> · <code>通知</code> · <code>全局配置</code></strong>。</p>
+
+        <h3>1. 桌面端 ·「下载规则」列表主视图（含 M-Team 多类型分流示例）</h3>
+        <figure class="mock">
+          <div class="mock-top">
+            <div><strong>Z Media Workflow</strong></div>
+            <div class="mock-actions">
+              <span class="pill pill-ok">自动下载已开启</span>
+              <span class="pill pill-blue">完结定时清理已开启</span>
+            </div>
+          </div>
+          <div class="mock-workspace">
+            <div class="mock-menu">
+              <div class="mock-menu-group">概览</div>
+              <span>首页</span>
+              <div class="mock-menu-group">媒体与订阅</div>
+              <span>RSS 管理</span>
+              <span class="active">RSS 下载</span>
+              <span>媒体识别</span>
+              <span>Jellyfin 订阅</span>
+              <div class="mock-menu-group">系统管理</div>
+              <span>定时任务</span>
+              <span>系统配置</span>
+            </div>
+            <div class="mock-body">
+              <ul class="mock-tabs" aria-label="RSS 下载页签">
+                <li>下载中 (3)</li>
+                <li>下载记录</li>
+                <li class="active">下载规则 (4)</li>
+                <li>媒体参数</li>
+                <li>通知</li>
+                <li>全局配置</li>
+              </ul>
+
+              <div class="mock-panel">
+                <div class="mock-row">
+                  <span class="muted">共 3 条规则（已启用 3 条）· 扫描时仅拉取已启用规则选定的订阅源，按优先级自上而下分流匹配</span>
+                  <div class="mock-actions">
+                    <span class="btn">全局判定预览</span>
+                    <span class="btn btn-primary">+ 新建规则</span>
+                  </div>
+                </div>
+
+                <div class="table-wrap" style="margin:0">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th style="width:8%">优先级</th>
+                        <th style="width:22%">规则名称 / Jellyfin 库</th>
+                        <th style="width:22%">资源类型与 qB 分类</th>
+                        <th style="width:15%">RSS 订阅源</th>
+                        <th style="width:17%">筛选与保留</th>
+                        <th style="width:6%">启用</th>
+                        <th style="width:10%;text-align:right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td><strong>#1</strong> <span class="muted">↑ ↓</span></td>
+                        <td>
+                          <strong>4K 杜比电影收藏</strong><br>
+                          <span class="muted">媒体库：4K 电影</span> <span class="pill pill-movie">电影库</span>
+                        </td>
+                        <td>
+                          <span class="pill pill-movie">电影</span><br>
+                          <span class="muted">qB 分类：<code>movies-4k</code></span>
+                        </td>
+                        <td>已选 3 个订阅源<br><span class="muted">M-Team, HDSky, HHClub</span></td>
+                        <td><span class="muted">2160p · HEVC · DV/HDR<br>年份不限 · 保留 90 天</span></td>
+                        <td><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></td>
+                        <td style="text-align:right">
+                          <span class="btn btn-link">预览</span>
+                          <span class="btn btn-link">编辑</span>
+                          <span class="btn btn-link">复制</span>
+                          <span class="btn btn-danger-link">删除</span>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td><strong>#2</strong> <span class="muted">↑ ↓</span></td>
+                        <td>
+                          <strong>主力剧集与综艺追更</strong><br>
+                          <span class="muted">媒体库：电视剧</span> <span class="pill pill-blue">剧集库</span>
+                        </td>
+                        <td>
+                          <span class="pill pill-blue">剧集</span> <span class="pill pill-cyan">综艺 · 待追更</span><br>
+                          <span class="muted">qB 分类：<code>tv</code></span>
+                        </td>
+                        <td>已选 3 个订阅源<br><span class="muted">M-Team, HDSky, HHClub</span></td>
+                        <td><span class="muted">1080p/2160p · HEVC/AVC<br>≥ 1995 年 · 保留 60 天</span></td>
+                        <td><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></td>
+                        <td style="text-align:right">
+                          <span class="btn btn-link">预览</span>
+                          <span class="btn btn-link">编辑</span>
+                          <span class="btn btn-link">复制</span>
+                          <span class="btn btn-danger-link">删除</span>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td><strong>#3</strong> <span class="muted">↑ ↓</span></td>
+                        <td>
+                          <strong>M-Team 中字成人自动下载</strong><br>
+                          <span class="muted">媒体库：私人电影</span> <span class="pill pill-movie">电影库</span>
+                        </td>
+                        <td>
+                          <span class="pill pill-av">成人 (AV)</span><br>
+                          <span class="muted">qB 分类：<code>adult</code></span>
+                        </td>
+                        <td>已选 1 个订阅源<br><span class="muted">M-Team - TP</span></td>
+                        <td><span class="muted">技术参数不限 · 必含: 中字<br>明确番号去重 · 保留 30 天</span></td>
+                        <td><span class="switch-on" aria-hidden="true"><span class="switch-dot"></span></span></td>
+                        <td style="text-align:right">
+                          <span class="btn btn-link">预览</span>
+                          <span class="btn btn-link">编辑</span>
+                          <span class="btn btn-link">复制</span>
+                          <span class="btn btn-danger-link">删除</span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+          <figcaption>图 2：同一个 M-Team 聚合订阅源通过多条规则分别路由电影、剧集/综艺与成人 (AV) 至各自的 Jellyfin 媒体库与 qBittorrent 分类。</figcaption>
+        </figure>
+
+        <h3>2. 新建 / 编辑规则抽屉 · 按 Jellyfin 媒体库与资源类型动态联动对比 <span class="ver-badge v12">v1.7 统一单分类</span></h3>
+        <div class="mock-triple">
+          <figure class="mock">
+            <div class="mock-top">
+              <strong>态 A · 选「剧集库（tvshows）」</strong>
+              <span class="pill pill-blue">剧集库</span>
+            </div>
+            <div class="mock-body">
+              <div class="form-group">
+                <div class="form-group-title">1. 目标库与资源类型</div>
+                <div><span class="mock-label">Jellyfin 媒体库 *</span><div class="mock-input">电视剧 <span class="pill pill-blue">剧集库</span></div></div>
+                <div>
+                  <span class="mock-label">RSS 资源类型 *（由剧集库过滤）</span>
+                  <div class="mock-actions"><span class="btn btn-primary">☑ 剧集</span><span class="btn btn-primary">☑ 综艺</span></div>
+                </div>
+              </div>
+              <div class="form-group">
+                <div class="form-group-title">2. qB 分类与订阅源</div>
+                <div><span class="mock-label">qBittorrent 分类 *（分集自动归入 .Mixed，与全集同分类隔离）</span><div class="mock-input">tv</div></div>
+                <div><span class="mock-label">RSS 订阅源 *（必选，可多选）</span><div class="mock-input"><span class="pill pill-gray">M-Team ×</span> <span class="pill pill-gray">HDSky ×</span> <span class="pill pill-gray">HHClub ×</span></div></div>
+              </div>
+              <div class="form-group">
+                <div class="form-group-title">3. 筛选与策略</div>
+                <div><span class="mock-label">技术参数 *（至少选 1 项）</span><div class="mock-input"><code>2160p</code> <code>1080p</code> · <code>HEVC</code></div></div>
+                <div><span class="mock-label">必含关键词（可选，满足任一即可）</span><div class="mock-input"><span class="muted">留空不限制（回车添加标签）</span></div></div>
+                <div><span class="mock-label">规则附加屏蔽词（可选）</span><div class="mock-input"><span class="muted">留空不限制</span></div></div>
+                <div><span class="mock-label">新综艺策略</span><div class="mock-input">收录待追更（默认）</div></div>
+                <div class="form-row-2">
+                  <div><span class="mock-label">最低年份</span><div class="mock-input">1995</div></div>
+                  <div><span class="mock-label">保留天数</span><div class="mock-input">60</div></div>
+                </div>
+              </div>
+            </div>
+            <figcaption>图 3a：剧集库展示「剧集 / 综艺」及单一 qB 分类（依托 <code>mixed_dir</code> 与 <code>root_dir</code> 隔离分集与全集）。</figcaption>
+          </figure>
+
+          <figure class="mock">
+            <div class="mock-top">
+              <strong>态 B · 选「电影库」单选常规电影</strong>
+              <span class="pill pill-movie">电影库</span>
+            </div>
+            <div class="mock-body">
+              <div class="form-group">
+                <div class="form-group-title">1. 目标库与资源类型</div>
+                <div><span class="mock-label">Jellyfin 媒体库 *</span><div class="mock-input">4K 电影 <span class="pill pill-movie">电影库</span></div></div>
+                <div>
+                  <span class="mock-label">RSS 资源类型 *（电影库下二选一单选）</span>
+                  <div class="mock-actions"><span class="btn btn-primary">◉ 电影</span><span class="btn">○ 成人 (AV)</span></div>
+                </div>
+              </div>
+              <div class="form-group">
+                <div class="form-group-title">2. qB 分类与订阅源</div>
+                <div><span class="mock-label">qBittorrent 分类 *（默认全文件下载）</span><div class="mock-input">movies-4k</div></div>
+                <div><span class="mock-label">RSS 订阅源 *（必选，可多选）</span><div class="mock-input"><span class="pill pill-gray">M-Team ×</span> <span class="pill pill-gray">HDSky ×</span></div></div>
+              </div>
+              <div class="form-group">
+                <div class="form-group-title">3. 筛选与策略</div>
+                <div><span class="mock-label">技术参数 *（至少选 1 项）</span><div class="mock-input"><code>2160p</code> · <code>HEVC</code> · <code>DV</code> <code>HDR</code></div></div>
+                <div><span class="mock-label">必含关键词（可选，满足任一即可）</span><div class="mock-input"><span class="muted">留空不限制（如 中字 / 特效字幕）</span></div></div>
+                <div><span class="mock-label">规则附加屏蔽词（可选）</span><div class="mock-input"><span class="pill pill-err">CAM ×</span></div></div>
+                <div class="form-row-2">
+                  <div><span class="mock-label">最低年份</span><div class="mock-input"><span class="muted">不限制</span></div></div>
+                  <div><span class="mock-label">保留天数</span><div class="mock-input">90</div></div>
+                </div>
+              </div>
+            </div>
+            <figcaption>图 3b：电影库采用「电影 / 成人 (AV)」单选与单一 qB 分类，单选「电影」时技术参数必选。</figcaption>
+          </figure>
+
+          <figure class="mock">
+            <div class="mock-top">
+              <strong>态 C · 选「电影库」单选成人 (AV)</strong>
+              <span class="pill pill-av">成人 (AV) 联动</span>
+            </div>
+            <div class="mock-body">
+              <div class="form-group">
+                <div class="form-group-title">1. 目标库与资源类型</div>
+                <div><span class="mock-label">Jellyfin 媒体库 *</span><div class="mock-input">私人电影 <span class="pill pill-movie">电影库</span></div></div>
+                <div>
+                  <span class="mock-label">RSS 资源类型 *（电影库下二选一单选）</span>
+                  <div class="mock-actions"><span class="btn">○ 电影</span><span class="btn btn-primary">◉ 成人 (AV)（须有明确番号）</span></div>
+                </div>
+              </div>
+              <div class="form-group">
+                <div class="form-group-title">2. qB 分类与订阅源</div>
+                <div><span class="mock-label">qBittorrent 分类 *（全文件下载，保留原目录）</span><div class="mock-input">adult</div></div>
+                <div><span class="mock-label">RSS 订阅源 *（必选，可多选）</span><div class="mock-input"><span class="pill pill-gray">M-Team - TP ×</span></div></div>
+              </div>
+              <div class="form-group">
+                <div class="form-group-title">3. 筛选与策略</div>
+                <div><span class="mock-label">技术参数（可选，留空表示不限）</span><div class="mock-input"><span class="muted">留空不限（兼容无编码标记标题）</span></div></div>
+                <div><span class="mock-label">必含关键词（可选，满足任一即可）</span><div class="mock-input"><span class="pill pill-ok">中字 ×</span> <span class="pill pill-ok">中文字幕 ×</span></div></div>
+                <div><span class="mock-label">规则附加屏蔽词（可选）</span><div class="mock-input"><span class="pill pill-err">VR ×</span></div></div>
+                <div class="form-row-2">
+                  <div><span class="mock-label">最低年份</span><div class="mock-input"><span class="muted">对 AV 不限制</span></div></div>
+                  <div><span class="mock-label">保留天数</span><div class="mock-input">30</div></div>
+                </div>
+              </div>
+            </div>
+            <figcaption>图 3c：在 Jellyfin 电影库下勾选「成人 (AV)」时，表单结构一致，免除技术参数必选且仅在正则提取到明确番号时下载。</figcaption>
+          </figure>
+        </div>
+
+        <h3>3.「下载记录」与手机端视图更新 <span class="ver-badge v11">v1.1 更新</span></h3>
+        <ul>
+          <li><strong>「下载记录」类型筛选扩展</strong>：顶部分段筛选扩展为 <code>全部 | 剧集 | 综艺 | 电影 | 成人(AV)</code>，并支持按归属的 Jellyfin 媒体库过滤；成人 (AV) 条目主行展示大写番号（如 <code>DSOD-151</code>）与玫红色 <span class="pill pill-av">成人 (AV)</span> 标签，副行展示可读片名摘要，搜索框支持按番号或标题关键词即时检索。</li>
+          <li><strong>「媒体参数」与「全局配置」收敛</strong>：「媒体参数」移除单规则启用开关，专职维护全局参数优先级与标题识别收录；「全局配置」收敛为自动下载总开关、添加间隔、过滤预告/花絮、历史默认保留天数、全局公共屏蔽词与定时调度只读摘要。</li>
+        </ul>
+
+        <div class="phone-grid">
+          <figure class="mock">
+            <div class="mock-top"><strong>手机端 · 下载规则卡片列表</strong><span class="btn btn-primary">+ 新建</span></div>
+            <div class="mock-body">
+              <ul class="mock-tabs"><li>下载中</li><li>下载记录</li><li class="active">下载规则</li><li>媒体参数</li><li>全局配置</li></ul>
+              <div class="rule-card">
+                <div class="mock-row"><strong>#1 4K 杜比电影收藏</strong><span class="switch-on"><span class="switch-dot"></span></span></div>
+                <div><span class="pill pill-movie">电影库 · 4K 电影</span> <span class="muted">分类: movies-4k</span></div>
+                <div class="muted">M-Team 等 3 源 · 2160p/DV/HDR · 保留 90 天</div>
+              </div>
+              <div class="rule-card">
+                <div class="mock-row"><strong>#3 M-Team 中字成人自动下载</strong><span class="switch-on"><span class="switch-dot"></span></span></div>
+                <div><span class="pill pill-movie">电影库 · 私人电影</span> <span class="pill pill-av">成人 (AV)</span> <span class="muted">分类: adult</span></div>
+                <div class="muted">M-Team · 必含: 中字 · 须明确番号 · 保留 30 天</div>
+              </div>
+            </div>
+            <figcaption>图 4a：手机端规则卡片自适应展示媒体库标签、订阅源与关键词摘要。</figcaption>
+          </figure>
+
+          <figure class="mock">
+            <div class="mock-top"><strong>M-Team 多规则判定预览弹窗</strong><span class="muted">全局预览</span></div>
+            <div class="mock-body">
+              <div class="rule-card">
+                <div class="mock-row">
+                  <span><strong>谜藏真相 · S01 整季候选</strong> <span class="pill pill-blue">剧集</span></span>
+                  <span class="pill pill-ok">匹配</span>
+                </div>
+                <div class="muted">命中：<strong>#2 主力剧集与综艺追更</strong> → 库「电视剧」 · 分类 <code>tv</code></div>
+              </div>
+              <div class="rule-card">
+                <div class="mock-row">
+                  <span><strong>请原地结婚 · S01E00–02</strong> <span class="pill pill-cyan">综艺</span></span>
+                  <span class="pill pill-blue">待追更</span>
+                </div>
+                <div class="muted">命中：<strong>#2 主力剧集与综艺追更</strong> → 库「电视剧」 · 先导片+第01期收录候选</div>
+              </div>
+              <div class="rule-card">
+                <div class="mock-row">
+                  <span><strong>DSOD-151</strong> <span class="pill pill-av">成人 (AV)</span></span>
+                  <span class="pill pill-ok">匹配</span>
+                </div>
+                <div class="muted">命中：<strong>#3 M-Team 中字成人自动下载</strong> → 库「私人电影」 · 分类 <code>adult</code> · 命中必含词: 中字</div>
+              </div>
+            </div>
+            <figcaption>图 4b：使用 <code>mteam-torrentrss.xml</code> 预览时，整季包、带 E00 先导片的综艺与成人番号均精准命中各自规则。</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="exceptions">
+        <h2>异常场景与边界处理 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 扩展</span></h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:26%">异常 / 边界场景</th>
+                <th scope="col">处理策略与容错行为</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">M-Team 成人文本风控、无番号拦截与无规则过滤 (v1.2)</th>
+                <td>成人 (AV) 条目全程采用本地分类前缀与番号正则直解，<strong>绝不调用 DeepSeek 接口</strong>，彻底杜绝大模型内容风控报错；无启用 AV 规则时前置快速过滤；<strong>有启用 AV 规则但标题未提取出明确番号时，一律标记 <code>needs_review</code> 跳过不下载</strong>，绝不降级用片名入库。</td>
+              </tr>
+              <tr>
+                <th scope="row">M-Team <code>dlv2</code> 签名过期与刷新 (v1.1)</th>
+                <td>待追更候选（<code>candidate</code>）在后续扫描再次遇到同一 <code>tid</code> 或管理员点击「追更」时，自动用当前 qBittorrent RSS 快照中的最新签名链接刷新 <code>torrent_url</code>；若种子已滚出 RSS 缓存且旧签名已失效被 qB 拒绝，队列按既有失败状态提示管理员手动重试或处理。</td>
+              </tr>
+              <tr>
+                <th scope="row">扫描期间 Jellyfin 临时不可达</th>
+                <td>规则表已缓存 <code>jellyfin_library_type</code> 与 <code>jellyfin_library_name</code>，后台 RSS 扫描、匹配与向 qBittorrent 下发种子无需实时请求 Jellyfin，下载主链路持续运行。</td>
+              </tr>
+              <tr>
+                <th scope="row">已绑定的媒体库、qB 分类或订阅源被删</th>
+                <td>① 媒体库被删：规则页高亮告警，清理时按媒体类型降级核对；② qB 分类被删：标为 <code>category_unavailable</code> 保留游标待恢复；③ 指定订阅源被删：提示告警，其余正常订阅源继续扫描。</td>
+              </tr>
+              <tr>
+                <th scope="row">删除仍有媒体记录引用的规则与修改分类目录迁移 (v1.10)</th>
+                <td>① <code>rss_media</code> 仍引用某规则时拒绝直接删除规则，提示停用规则或先删除关联媒体记录；② 编辑规则修改 <code>qb_category</code> 时若 qBittorrent 不可达或目标分类不存在则拒绝保存；搬运落定前若种子仍处于 <code>moving</code>，媒体识别检查保留 Redis 待收尾项顺延下一轮，绝不在搬运途中删除 Jellyfin 旧条目或物理文件。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="steps">
+        <h2>交付步骤拆分 <span class="ver-badge v12">v1.10 更新</span></h2>
+        <p>按依赖关系拆分为 3 个可独立编译、测试与验证的交付步骤。每次仅执行已确认步骤，完成后汇报改动、验证结果与预览地址，确认后再进入下一步：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:16%">步骤</th>
+                <th scope="col" style="width:48%">交付内容</th>
+                <th scope="col">验收条件与确认节点</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">步骤 1<br>数据库迁移、多规则模型与规则管理 API</th>
+                <td>
+                  1. 新增显式迁移创建全非空必填约束的 <code>rss_download_rules</code>，精简扩展 <code>rss_media</code>（仅增无外键的 <code>rule_id</code> 列与索引，支持 <code>type = 'av'</code>）与 <code>rss_downloads</code>（不新增列，仅扩展 <code>type = 'av'</code>）。<br>
+                  2. 扩展 <code>GET /sources</code> 并行返回 Jellyfin 媒体库与 qB 订阅源/分类；实现规则 CRUD、启停、排序 API（含删除引用保护、已有记录跨资源大类保护，以及修改 <code>qb_category</code> 时联动 qB Auto TMM 分类迁移并写入 Redis 旧路径快照）。
+                </td>
+                <td>
+                  在隔离数据库验证迁移 <code>up</code> / <code>down</code> 完整可逆；覆盖两类媒体库与资源类型联动校验、规则引用删除保护、<code>qb_category</code> 修改联动 qB Auto TMM 迁移与 Redis 快照登记单元测试，<code>pnpm lint</code> 与 <code>pnpm build</code> 全部通过。确认后进入步骤 2。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 2<br>M-Team 解析适配、多规则引擎与媒体识别收尾联动</th>
+                <td>
+                  1. 完成 M-Team 全套解析与去重增强（<code>canonicalTorrentUrl</code>、成人 AV 全入口零 AI 纯正则番号提取与无番号拦截、<code>E00</code> 先导片、<code>S01E07-S01E08</code> 连号、纯 <code>S01</code> 整季包、<code>MWeb</code> 括号年份、片名后缀清洗与音频/动态范围归一化）。<br>
+                  2. 重构全局偏好接口收敛与多规则匹配引擎（通过 <code>rss_media.rule_id -&gt; rule</code> 实时派生媒体库亲和与目标 <code>qbCategory</code>）；升级队列投递、手动导入（补开 Auto TMM、单分类自动区分四类记录）、按规则保留天数定向清理，并在「媒体识别定时/手动检查」前置集成分类迁移后的旧 Jellyfin 条目防重叠删除、旧识别记录置 <code>removed</code> 与新旧库刷新重识别收尾。
+                </td>
+                <td>
+                  使用 <code>mteam-torrentrss.xml</code>（30 条）、<code>hdsky-torrentrss.xml</code>、<code>hhclub-torrentrss.xml</code> 真实样例及分类迁移联动测试覆盖全流程；<code>pnpm --filter z-media-workflow-backend test</code>、隔离库集成测试、<code>pnpm lint</code> 与 <code>pnpm build</code> 全部通过。确认后进入步骤 3。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 3<br>前端多规则界面改造与浏览器全量验收</th>
+                <td>
+                  1. 新增「下载规则」页签与「新建/编辑规则抽屉」（电影库/剧集库动态过滤资源类型、单一 <code>qbCategory</code> 分类选择、订阅源必选、必含关键词与附加屏蔽词、AV 技术参数可选及草稿实时预览）。<br>
+                  2. 重构「媒体参数」与「全局配置」页签；升级「下载中」「下载记录」（新增 <code>成人(AV)</code> 筛选与番号标签、媒体库筛选）及媒体详情抽屉。<br>
+                  3. 执行 <code>pnpm lint</code>、<code>pnpm build</code>、全量后端测试，并使用外部 Chrome 浏览器逐项实测桌面端与移动端交互。
+                </td>
+                <td>
+                  对照下方验收标准逐项核对通过，交付改动清单、测试与浏览器验收结论及本地预览地址。
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">本需求规格（<code>v1.10</code>）已完成确认定稿，按步骤 1 → 步骤 2 → 步骤 3 依次推进。</p>
+      </section>
+
+      <section id="acceptance">
+        <h2>验收标准 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 扩展</span> <span class="ver-badge v12">v1.10 收敛</span></h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:24%">验收场景</th>
+                <th scope="col">预期通过标准</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">极简表结构、引用保护与 Auto TMM 分类迁移闭环 (v1.10)</th>
+                <td>① <code>rss_media</code> 仅增量新增无外键的 <code>rule_id</code> 列，<code>rss_downloads</code> 不新增任何列（仅 <code>type</code> 扩展 <code>av</code>），隔离库迁移 <code>up</code> / <code>down</code> 完整可逆；② 仍有 <code>rss_media</code> 引用的规则禁止直接删除并禁止跨资源大类修改；③ 所有纳管种子统一开启 Auto TMM，修改规则 <code>qb_category</code> 时自动更新关联存活种子的 qB 分类触发目录移动，并在下次「媒体识别定时/手动检查」确认脱离 <code>moving</code> 后防重叠清理旧 Jellyfin 条目、将旧识别记录标为 <code>removed</code> 且自动刷新识别新路径条目。</td>
+              </tr>
+              <tr>
+                <th scope="row">订阅源必选与新源显式隔离 (v1.5)</th>
+                <td>无 <code>feed_scope</code> 通配开关，新建或启用规则时必须至少选择 1 个 RSS 订阅源（留空提交返回 <code>1400</code> 拦截）；在「RSS 管理」新增订阅源后不会自动进入任何已有规则，后台扫描仅拉取被已启用规则显式选中的订阅源。</td>
+              </tr>
+              <tr>
+                <th scope="row">两类 Jellyfin 库联动过滤、禁混选与单一 <code>qb_category</code> (v1.7)</th>
+                <td>所有规则统一仅配置 1 个必填的「qBittorrent 分类」（<code>qb_category</code>）：剧集库（<code>tvshows</code>）仅允许勾选「剧集 / 综艺」（支持同库多选），分集与全集在同一 <code>qb_category</code> 下分别通过 <code>mixed_dir</code>（<code>.Mixed</code>）与 <code>root_dir</code> 物理隔离且正常完成整季替换与手动导入判别；电影库（<code>movies</code>）采用「电影 | 成人 (AV)」<strong>二选一单选（禁止同规则混选）</strong>；后端拒绝任何跨库混选或 <code>["movie","av"]</code> 混选请求（返回 <code>1400</code>）。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>mteam-torrentrss.xml</code> 全样例解析、纯正则番号提取与分流 (v1.3)</th>
+                <td>对 <code>mteam-torrentrss.xml</code> 全部 30 条真实数据及无番号边界样本验证：① <code>[AV(無碼)/HD Uncensored]DSOD-151</code> 等 9 条有明确番号的成人资源在扫描、预览、手动识别标题及手动任务导入全入口<strong>100% 通过纯正则提取大写番号（断言 DeepSeek 调用次数为 0）</strong>，支持按 <code>必含关键词: 中字</code> 匹配电影库下的成人规则并按番号去重、全文件下载且不改原目录名；无明确番号的成人条目直接本地标 <code>needs_review</code> 跳过不下载且同样不调用 DeepSeek；② <code>Hide and See 2026 S01</code> 识别为整季候选；③ <code>Make It Two 2026 S01E00-E02</code> 识别为综艺 <code>00,01,02</code> 期/集且不抛异常；④ <code>Ting Yin S01E07-S01E08</code> 正确识别 <code>07,08</code>；⑤ <code>MWeb</code>《明日乐园》4 个版本正确提取括号内 <code>2026</code>、择优 1 条并支持本地续识别；⑥《请再好好活1次》同批同时存在 <code>S01</code> 全30集与 <code>S01E30</code> 时优先入队全集并跳过单集；⑦《豺狼的日子 第一季》《亢奋 第三季》《我的间谍前男友 (2018)》中文名自动剥离季号/年份后缀，电影《三国第一部：争洛阳》保留完整片名且正确识别 <code>DTS5.1</code> 为 <code>DTS</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">M-Team <code>dlv2</code> 动态签名稳定性 (v1.1)</th>
+                <td>模拟 M-Team RSS 刷新更新全部文章 URL 中的 <code>t</code> 与 <code>sign</code> 参数：已扫描过的文章游标保持命中不重调 DeepSeek、已入库种子跨轮识别为重复不重下；待追更候选点击「追更」时自动刷新为最新签名 URL。</td>
+              </tr>
+              <tr>
+                <th scope="row">多规则优先级与媒体库亲和</th>
+                <td>单篇文章按规则排序命中首条可用规则即止；已入库并绑定媒体库 A 的剧集/综艺，后续新分集或全季包不会跨库分裂至媒体库 B；支持按规则独立保留天数到期自动清理并在目标 Jellyfin 库内定向删除条目。</td>
+              </tr>
+              <tr>
+                <th scope="row">全规则通用「必含关键词」与「附加屏蔽词」(v1.4)</th>
+                <td>所有规则（剧集、综艺、电影、成人 AV）在新建/编辑抽屉中均统一提供独立的非必填「必含关键词」与「规则附加屏蔽词」标签输入：留空时不限制；填写多个「必含关键词」时标题命中任意一项即放行、均未命中则跳过本规则继续尝试下一优先级规则。</td>
+              </tr>
+              <tr>
+                <th scope="row">全局/单规则预览与响应式界面</th>
+                <td>支持全局预览、单规则预览与抽屉未保存草稿预览；「下载记录」支持 <code>全部 | 剧集 | 综艺 | 电影 | 成人(AV)</code> 与媒体库筛选；桌面端与手机端界面整洁、无溢出。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </article>
+</body>
+</html>

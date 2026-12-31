@@ -23,6 +23,8 @@ export interface QBittorrentQueueTorrent {
   contentPath?: string;
   savePath?: string;
   downloadPath?: string;
+  /** 是否开启自动 Torrent 管理（Auto TMM）。 */
+  autoTmm?: boolean;
 }
 
 /** qBittorrent 文件索引和实际优先级。 */

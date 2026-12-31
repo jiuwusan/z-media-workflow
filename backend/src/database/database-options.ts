@@ -19,6 +19,8 @@ import { AddRssMovieSupport1798171406076 } from '../model/migrations/17981714060
 import { ChangeRssMediaReleaseYearToString1798181473011 } from '../model/migrations/1798181473011_change_rss_media_release_year_to_string';
 import { AddDescriptionFallback1798191882119 } from '../model/migrations/1798191882119_add_description_fallback';
 import { CreateScheduledTaskRuns1798257504269 } from '../model/migrations/1798257504269_create_scheduled_task_runs';
+import { UpgradeRssDownloadMultiRules1798704510591 } from '../model/migrations/1798704510591_upgrade_rss_download_multi_rules';
+import { RssDownloadRule } from '../model/rss-download-rule.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { ScheduledTaskRun } from '../model/scheduled-task-run.entity';
@@ -37,7 +39,7 @@ export function databaseOptions(): DataSourceOptions {
     poolSize: 5,
     connectTimeout: 2000,
     entities: [
-      SystemConfig, MediaTechnicalOption, RssMedia, RssMediaRecord, MediaRecognitionRecord,
+      SystemConfig, MediaTechnicalOption, RssDownloadRule, RssMedia, RssMediaRecord, MediaRecognitionRecord,
       JellyfinUser, JellyfinSubscription, JellyfinSubscriptionVersion, JellyfinSubscriptionFeedback,
       ScheduledTaskRun,
     ],
@@ -47,7 +49,7 @@ export function databaseOptions(): DataSourceOptions {
       AddRssDownloadsTitle1797408200000, AddRssMediaMixedDir1797482400000, AddWebhookSystemConfigs1797487200000,
       MigrateSingleAdminToSystemConfigs1797558000000, CreateJellyfinSubscriptions1797938100000,
       AddRssMovieSupport1798171406076, ChangeRssMediaReleaseYearToString1798181473011, AddDescriptionFallback1798191882119,
-      CreateScheduledTaskRuns1798257504269,
+      CreateScheduledTaskRuns1798257504269, UpgradeRssDownloadMultiRules1798704510591,
     ],
     // MariaDB 的建表等 DDL 会隐式提交，表结构变更通过显式迁移管理。
     migrationsTransactionMode: 'none',

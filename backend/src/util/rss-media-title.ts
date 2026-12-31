@@ -2,17 +2,28 @@ import type { RssMediaType } from '../model/rss-media.entity';
 import { technicalCategories } from '../model/rss-media.model';
 import type { KnownRssMedia, RssTitleAnalysis, TechnicalCategory, TechnicalOption } from '../model/rss-media.model';
 
-const seasonPack = /全\s*(?:集|季|[0-9一二三四五六七八九十百两]+\s*[集季期])/u;
+const seasonPack = /全\s*(?:集|季|[0-9一二三四五六七八九十百两]+\s*[集季期])|(?<![a-z0-9])complete(?![a-z0-9])/iu;
 const moviePrefixHint = /电影|movies?|film/iu;
 const varietyPrefixHint = /综艺|真人秀|脱口秀/iu;
 const seriesPrefixHint = /电视剧|剧集|短剧|韩剧|美剧|日剧|tv\s*series|drama|anime|动漫|动画|纪录片|documentar/iu;
 const nonMoviePrefixHint = /电视剧|剧集|综艺|真人秀|脱口秀|短剧|韩剧|美剧|日剧|tv\s*series|tv\s*shows|drama|anime|动漫|动画|纪录片|documentar|music|音乐|体育|sport/iu;
 const episodeMarkerHint = /(?<![a-z0-9])(?:S\d{1,3}|Season[\s._-]*\d{1,3}|EP?\d{1,4})(?![a-z0-9])|第\s*[\d零一二三四五六七八九十百两\s,，、\-–—~～至]+\s*[季集期]/iu;
+const pureSeasonDisqualifierHint = /(?<![a-z0-9])(?:S\d{1,3}E\d{1,4}|EP?\d{1,4}|OVA|OAD|SP|PV|Sample|Trailer|Featurette|Extras?)(?![a-z0-9])|第\s*[\d零一二三四五六七八九十百两\s,，、\-–—~～至]+\s*[集期话話]|更新至|先导|特辑|特典|花絮|预告|片花|彩蛋|番外|超前|(?:集结|出发|上|下|前|后|番外|特别|先导|超前|预热)篇/iu;
+
+const adultCategoryPattern = /\b(?:AV|Adult|Uncensored|Censored|Gay\s*Porn)\b|AV\s*[（(]?(?:無碼|无码|有碼|有码)|成人|無碼|有碼|三级/iu;
+const unambiguousAdultCodePattern = /\b(?:FC2[\s_-]*PPV[\s_-]*\d{5,7}|HEYZO[\s_-]*\d{4})\b/iu;
+const adultEpisodicExclusionPattern = /(?<![a-z0-9])S\d{1,2}E\d{1,3}(?![a-z0-9])|第\s*\d{1,3}\s*[季集期]/iu;
+const avPrefixBlacklist = new Set([
+  'WEB', 'DTS', 'BLU', 'HDR', 'UTF', 'MPEG', 'MP', 'WIN', 'ISO', 'DVD', 'BD', 'AC', 'EAC', 'AAC',
+  'DD', 'DDP', 'HEVC', 'AVC', 'AV', 'FPS', 'BIT', 'CH', 'PART', 'CD', 'DISC', 'DISK', 'EP', 'VOL',
+  'SEASON', 'VER', 'SHA', 'MD', 'COVID', 'TYPE', 'SDR', 'EDR', 'HLG', 'FLAC', 'OPUS', 'TRUEHD', 'LTX',
+]);
+
 const signals: Partial<Record<TechnicalCategory, RegExp>> = {
   resolution: /\d{3,4}p|[248]k/gi,
   videoCodec: /[Hx][ ._-]?26[45]|HEVC|AVC|AV1|VP[89]|MPEG[ .-]?2/gi,
-  audioCodec: /DDP(?:\d(?:\.\d)?)?(?:\.Atmos)?|DD\+(?:\d(?:\.\d)?)?|E[-]?AC[-]?3|AAC(?:\d(?:\.\d)?)?|FLAC|DTS(?:-HD(?:[ .-]MA)?)?|TRUEHD|AC[-]?3|OPUS|DD(?:\d(?:\.\d)?)?/gi,
-  dynamicRange: /HDR10\+|HDR10|HDR|HLG|DV|DOVI|DOLBY VISION|杜比视界|SDR|EDR/gi,
+  audioCodec: /DDP(?:\s*\d(?:\.\d)?)?(?:[.\s]*Atmos)?|DD\+(?:\s*\d(?:\.\d)?)?|E[-]?AC[-]?3(?:\s*\d(?:\.\d)?)?|AAC(?:\s*\d(?:\.\d)?)?|FLAC(?:\s*\d(?:\.\d)?)?|DTS(?:-HD(?:[ .-]MA)?|-X)?(?:\s*\d(?:\.\d)?)?|TRUEHD(?:\s*\d(?:\.\d)?)?(?:[.\s]*Atmos)?|AC[-]?3(?:\s*\d(?:\.\d)?)?|OPUS(?:\s*\d(?:\.\d)?)?|DD(?:\s*\d(?:\.\d)?)?/gi,
+  dynamicRange: /HDR10\+|HDR10|HDRVi(?:vid)?|HDR|HLG|DV\d*杜比视界|DV|DOVI|DOLBY VISION|杜比视界|SDR|EDR/gi,
 };
 
 /** 将常见标题写法归并到同一个技术参数值。 */
@@ -25,13 +36,181 @@ export function canonicalSpec(category: TechnicalCategory, input: string): strin
     if (/^(?:H264|X264|AVC)$/.test(compact)) return 'H264';
   }
   if (category === 'audioCodec') {
-    if (/^(?:DD(?:P|\+)\d*(?:ATMOS)?|EAC3|DOLBYDIGITALPLUS)$/.test(compact)) return 'DDP';
+    if (/^(?:DD(?:P|\+)\d*(?:ATMOS)?|EAC3\d*|DOLBYDIGITALPLUS)$/.test(compact)) return 'DDP';
     if (/^AAC\d*$/.test(compact)) return 'AAC';
-    if (/^(?:AC3|DD\d*)$/.test(compact)) return 'AC3';
-    if (compact === 'DTSHDMA') return 'DTS-HD MA';
+    if (/^(?:AC3\d*|DD\d*)$/.test(compact)) return 'AC3';
+    if (/^DTSHDMA\d*$/.test(compact)) return 'DTS-HD MA';
+    if (/^DTSHD\d*$/.test(compact)) return 'DTS-HD';
+    if (/^DTSX\d*$/.test(compact)) return 'DTS-X';
+    if (/^DTS\d*$/.test(compact)) return 'DTS';
+    if (/^FLAC\d*$/.test(compact)) return 'FLAC';
+    if (/^TRUEHD\d*(?:ATMOS)?$/.test(compact)) return 'TRUEHD';
+    if (/^OPUS\d*$/.test(compact)) return 'OPUS';
   }
-  if (category === 'dynamicRange' && /^(?:DV|DOVI|DOLBYVISION|杜比视界)$/.test(compact)) return 'DV';
+  if (category === 'dynamicRange') {
+    if (/^(?:DV\d*(?:杜比视界)?|DOVI|DOLBYVISION|杜比视界)$/.test(compact)) return 'DV';
+    if (/^HDRVI(?:VID)?$/.test(compact)) return 'HDR';
+  }
   return value;
+}
+
+/** 清理中文主片名尾随的季号、全集数或括号年份后缀，同时保留片名自身的部数（如「三国第一部：争洛阳」）。 */
+export function cleanChineseMediaName(nameZh: string | null | undefined, mediaType?: RssMediaType | null): string | null {
+  if (typeof nameZh !== 'string') return null;
+  let current = nameZh.trim();
+  if (!current) return null;
+  // 若带斜杠且首段为纯英文而次段含中文（如 "The Spy Who Dumped Me/我的间谍前男友 (2018)"），提取首个含中文段。
+  if (current.includes('/') && !/\p{Script=Han}/u.test(current.split('/')[0])) {
+    const firstChineseSeg = current.split('/').map(seg => seg.trim()).find(seg => /\p{Script=Han}/u.test(seg));
+    if (firstChineseSeg) current = firstChineseSeg;
+  }
+  for (let pass = 0; pass < 3; pass++) {
+    const before = current;
+    const withoutYear = current.replace(/\s*[（(](?:19|20)\d{2}[)）]\s*$/u, '').trim();
+    if (withoutYear) current = withoutYear;
+    const withoutTotal = current.replace(/\s+全\s*(?:[0-9一二三四五六七八九十百两]+\s*[集季期]|[集季])\s*$/u, '').trim();
+    if (withoutTotal) current = withoutTotal;
+    if (mediaType === 'series' || mediaType === 'variety') {
+      const withoutSeason = current.replace(
+        /(?:\s*[\[(（【]\s*第\s*[0-9零一二三四五六七八九十百两]+\s*季\s*[\])）】]|\s+第\s*[0-9零一二三四五六七八九十百两]+\s*季)\s*$/u,
+        '',
+      ).trim();
+      if (withoutSeason) current = withoutSeason;
+    }
+    if (current === before) break;
+  }
+  return current || null;
+}
+
+/** 判断标题是否属于无单集/期号/预告标记的纯单季整季包（如 "Hide and See 2026 S01 ... [谜藏真相 第1季 | ...]"）。 */
+export function isPureSeasonPackTitle(title: string): boolean {
+  const leadingMatch = /^\s*\[([^\]]*)\]\s*/u.exec(title);
+  const leadingTag = leadingMatch?.[1] ?? '';
+  if (moviePrefixHint.test(leadingTag) && !nonMoviePrefixHint.test(leadingTag)) return false;
+  if (pureSeasonDisqualifierHint.test(title)) return false;
+  const release = (leadingMatch ? title.slice(leadingMatch[0].length) : title).split('[')[0].trim();
+  const releaseSeasons = [...release.matchAll(/(?<![a-z0-9])S(\d{1,3})(?![a-z0-9])/gi)];
+  return releaseSeasons.length === 1;
+}
+
+/** 判断 RSS 条目或手动任务标题是否属于成人 (AV) 资源（供全入口零 AI 本地拦截）。 */
+export function isAdultRssItem(title: string, articleCategory?: string | null, forceAv = false): boolean {
+  if (forceAv) return true;
+  if (adultEpisodicExclusionPattern.test(title)) return false;
+  const leadingTag = /^\s*\[([^\]]*)\]/u.exec(title)?.[1] ?? '';
+  if (adultCategoryPattern.test(leadingTag)) return true;
+  if (articleCategory && adultCategoryPattern.test(articleCategory)) return true;
+  return unambiguousAdultCodePattern.test(title);
+}
+
+/** 校验六位无码番号前缀是否满足 MMDDYY 或 YYMMDD 的合法月日结构。 */
+function isValidSixDigitDatePrefix(digits: string): boolean {
+  if (!/^\d{6}$/u.test(digits)) return false;
+  const a = Number(digits.slice(0, 2));
+  const b = Number(digits.slice(2, 4));
+  const c = Number(digits.slice(4, 6));
+  const mmddyy = a >= 1 && a <= 12 && b >= 1 && b <= 31;
+  const yymmdd = b >= 1 && b <= 12 && c >= 1 && c <= 31;
+  return mmddyy || yymmdd;
+}
+
+/** 使用纯正则表达式从标题提取唯一规范化大写番号（自动剥离 -C/-U/-UC/-CH/-4K 尾缀并排除技术词）。 */
+export function extractAvCode(title: string): string | null {
+  const leadingMatch = /^\s*\[([^\]]*)\]\s*/u.exec(title);
+  const body = (leadingMatch ? title.slice(leadingMatch[0].length) : title).trim();
+  const primarySegment = body.split('[')[0].trim();
+  const segments = primarySegment && primarySegment !== body ? [primarySegment, body] : [body];
+
+  for (const text of segments) {
+    const fc2 = /\bFC2[\s_-]*(?:PPV[\s_-]*)?(\d{5,7})\b/iu.exec(text);
+    if (fc2) return `FC2-PPV-${fc2[1]}`;
+
+    const heyzo = /\bHEYZO[\s_-]*(\d{4})\b/iu.exec(text);
+    if (heyzo) return `HEYZO-${heyzo[1]}`;
+
+    for (const match of text.matchAll(/(?<![A-Za-z0-9])((?:\d{2,3})?[A-Za-z]{2,6}|T28|S2M(?:BD)?)-(\d{2,5})(?:[-_](?:C|U|UC|CH|4K))?(?![A-Za-z0-9])/giu)) {
+      const rawPrefix = match[1].toUpperCase();
+      const lettersOnly = rawPrefix.replace(/^\d+/u, '');
+      const digits = match[2];
+      if (avPrefixBlacklist.has(rawPrefix) || avPrefixBlacklist.has(lettersOnly)) continue;
+      const afterIndex = (match.index ?? 0) + match[0].length;
+      // 排除类似 DTS-5.1、AAC-2.0 等带小数点声道数的伪匹配。
+      if (text[afterIndex] === '.' && /\d/u.test(text[afterIndex + 1] ?? '')) continue;
+      return `${rawPrefix}-${digits}`;
+    }
+
+    for (const match of text.matchAll(/(?<![\d-])(\d{6})[-_](\d{2,3})(?![\d-])/gu)) {
+      if (isValidSixDigitDatePrefix(match[1])) {
+        return `${match[1]}-${match[2]}`;
+      }
+    }
+  }
+  return null;
+}
+
+/** 对成人 (AV) 标题执行 100% 本地正则提取（绝不调用 AI），无明确番号时直接返回 needs_review。 */
+export function inspectAdultTitle(title: string, _options?: TechnicalOption[]): RssTitleAnalysis {
+  const leadingMatch = /^\s*\[([^\]]*)\]\s*/u.exec(title);
+  const release = (leadingMatch ? title.slice(leadingMatch[0].length) : title).split('[')[0].trim();
+  const code = extractAvCode(title);
+
+  const pickSingleSpec = (category: Exclude<TechnicalCategory, 'releaseGroup' | 'dynamicRange'>): string | null => {
+    const pattern = signals[category];
+    if (!pattern) return null;
+    const values = new Set(
+      [...title.matchAll(pattern)]
+        .map(match => match[0])
+        .filter(token => containsToken(title, token))
+        .map(token => canonicalSpec(category, token)),
+    );
+    return values.size === 1 ? values.values().next().value! : null;
+  };
+  const dynamicRanges = [...new Set(
+    [...title.matchAll(signals.dynamicRange!)]
+      .map(match => match[0])
+      .filter(token => containsToken(title, token))
+      .map(token => canonicalSpec('dynamicRange', token)),
+  )];
+  const groupMatch = /-([a-z][a-z0-9.@_]{1,31})\s*$/i.exec(release)?.[1] ?? null;
+  const releaseGroup = groupMatch && !/^(?:DL|RIP|REMUX|RAY|C|U|UC|CH|4K)$/i.test(groupMatch) && groupMatch.toUpperCase() !== code?.split('-')[1]
+    ? groupMatch
+    : null;
+
+  if (!code) {
+    return {
+      mediaType: 'av',
+      name: null,
+      nameZh: null,
+      seasonNumber: null,
+      releaseYear: null,
+      episodes: '',
+      resolution: pickSingleSpec('resolution'),
+      videoCodec: pickSingleSpec('videoCodec'),
+      audioCodec: pickSingleSpec('audioCodec'),
+      releaseGroup,
+      dynamicRanges,
+      isSeasonPackCandidate: false,
+      parseStatus: 'needs_review',
+      parseError: '成人(AV)标题未提取到明确番号，跳过下载',
+    };
+  }
+
+  return {
+    mediaType: 'av',
+    name: code,
+    nameZh: null,
+    seasonNumber: null,
+    releaseYear: null,
+    episodes: '',
+    resolution: pickSingleSpec('resolution'),
+    videoCodec: pickSingleSpec('videoCodec'),
+    audioCodec: pickSingleSpec('audioCodec'),
+    releaseGroup,
+    dynamicRanges,
+    isSeasonPackCandidate: false,
+    parseStatus: 'parsed',
+    parseError: null,
+  };
 }
 
 /** 规范发行年份：单部/剧集返回四位年份串（如 "2026"），跨年电影合集返回严格递增起止串（如 "2004,2017"）。 */
@@ -106,7 +285,7 @@ export function seasonsOverlap(left: string | number, right: string | number): b
   return overlappingSeasons(left, right).length > 0;
 }
 
-/** 展开分集范围并输出去重、排序且至少两位的逗号分隔集号。 */
+/** 展开分集范围并输出去重、排序且至少两位的逗号分隔集号（兼容 00 先导片）。 */
 export function normalizeEpisodes(input: string): string | null {
   if (!input.trim()) return '';
   const episodes = new Set<number>();
@@ -115,17 +294,40 @@ export function normalizeEpisodes(input: string): string | null {
     if (!range) return null;
     const first = Number(range[1]);
     const last = Number(range[2] ?? range[1]);
-    if (first < 1 || last < first || last - first > 500 || episodes.size > 500) return null;
+    if (first < 0 || last < first || last - first > 500 || episodes.size > 500) return null;
     for (let episode = first; episode <= last; episode++) episodes.add(episode);
     if (episodes.size > 500) return null;
   }
   return [...episodes].sort((a, b) => a - b).map(episode => String(episode).padStart(2, '0')).join(',');
 }
 
+/** 将英文季集标记（支持 S01E07-S01E08 同季重复写 S01，拒绝跨季 S01E09-S02E02）转换为待 normalizeEpisodes 展开的串。 */
+export function extractEnglishSeasonEpisodeTokens(text: string): Array<{ season: number; rawEpisodes: string }> | null {
+  const matches = [...text.matchAll(/(?<![a-z0-9])S(\d{1,3})((?:E\d{1,4}(?:\s*[-–~]\s*(?:S\d{1,3})?E?\d{1,4})?)+)(?![a-z0-9])/gi)];
+  if (!matches.length) return [];
+  const tokens: Array<{ season: number; rawEpisodes: string }> = [];
+  for (const match of matches) {
+    const leadSeason = Number(match[1]);
+    let body = match[2];
+    let crossSeason = false;
+    body = body.replace(/([-–~]\s*)S(\d{1,3})E?/gi, (_sub, sep: string, tailSeason: string) => {
+      if (Number(tailSeason) !== leadSeason) crossSeason = true;
+      return `${sep}E`;
+    });
+    if (crossSeason) return null;
+    tokens.push({
+      season: leadSeason,
+      rawEpisodes: body.slice(1).replace(/(?<=\d)E(?=\d)/gi, ','),
+    });
+  }
+  return tokens;
+}
+
 /** 从明确的英文和中文分集标记取值，存在冲突时交给 AI；综艺无集号时回退读取明确期号。 */
 function explicitEpisodes(title: string, release: string, mediaType: RssMediaType): string | null {
-  const english = [...release.matchAll(/S\d{1,3}((?:E\d{1,4}(?:\s*[-–~]\s*E?\d{1,4})?)+)(?![a-z0-9])/gi)]
-    .map(match => match[1].slice(1).replace(/(?<=\d)E(?=\d)/gi, ','));
+  const englishTokens = extractEnglishSeasonEpisodeTokens(release);
+  if (englishTokens === null) return null;
+  const english = englishTokens.map(item => item.rawEpisodes);
   const chinese = [...title.matchAll(/第\s*([\d\s,，、\-–—~～至]+)\s*集/gu)].map(match => match[1]);
   const primary = [...english, ...chinese];
   if (primary.length) {
@@ -172,19 +374,30 @@ function matchSpecs(title: string, release: string, options: TechnicalOption[]) 
   return result;
 }
 
-/** 提取可用于查询媒体候选的类型、年份和季号；跨平台兼容多种分类前缀与无前缀标题。 */
+/** 提取可用于查询媒体候选的类型、年份和季号；跨平台兼容多种分类前缀、无前缀标题及括号内独立年份槽位。 */
 export function readRssTitleIdentity(title: string): {
   mediaType: RssMediaType;
   release: string;
   releaseYear: string;
   seasonNumber: string;
 } | null {
+  if (isAdultRssItem(title)) return null;
   if (seasonPack.test(title)) return null;
   const leadingMatch = /^\s*\[([^\]]*)\]\s*/u.exec(title);
   const leadingTag = leadingMatch?.[1] ?? '';
-  const release = (leadingMatch ? title.slice(leadingMatch[0].length) : title).split('[')[0].trim();
+  const bodyAfterTag = leadingMatch ? title.slice(leadingMatch[0].length) : title;
+  const bracketIdx = bodyAfterTag.indexOf('[');
+  const release = (bracketIdx >= 0 ? bodyAfterTag.slice(0, bracketIdx) : bodyAfterTag).trim();
+  const trailingDesc = bracketIdx >= 0 ? bodyAfterTag.slice(bracketIdx) : '';
   const years = new Set(release.match(/(?<!\d)(?:19|20)\d{2}(?![\da-z])/gi)?.map(Number));
   const rangeMatches = [...release.matchAll(/(?<!\d)((?:19|20)\d{2})\s*[-–—~～至]\s*((?:19|20)\d{2})(?![\da-z])/gi)];
+
+  // MWeb 等官组常将年份放在后方中文括号独立槽位（如 "[明日乐园 | 2026 | 第1季第10集 | ...]" 或 "(2018)"）。
+  if (years.size === 0 && rangeMatches.length === 0 && trailingDesc) {
+    for (const match of trailingDesc.matchAll(/(?:^|[|｜/(\[（【\s])((?:19|20)\d{2})(?=$|[|｜/)\]）】\s])/gu)) {
+      years.add(Number(match[1]));
+    }
+  }
 
   const seasons = new Set([
     ...[...release.matchAll(/(?<![a-z0-9])S(\d{1,3})(?=E\d|[^a-z0-9]|$)/gi)].map(match => Number(match[1])),
@@ -206,11 +419,13 @@ export function readRssTitleIdentity(title: string): {
   if (seasons.size === 1) {
     // 电影前缀与季号冲突，或前缀同时含综艺与剧集冲突时，交由 AI 核对。
     if (moviePrefixHint.test(leadingTag) && !nonMoviePrefixHint.test(leadingTag)) return null;
-    const isVariety = varietyPrefixHint.test(leadingTag);
-    const isSeries = seriesPrefixHint.test(leadingTag);
-    if (isVariety && isSeries) return null;
+    const isVariety = varietyPrefixHint.test(leadingTag)
+      || (!seriesPrefixHint.test(leadingTag) && /先导片|第\s*\d{1,3}\s*期|真人秀|脱口秀/u.test(trailingDesc))
+      || (/^tv\s*series(?:\/hd)?$/iu.test(leadingTag.trim()) && /先导片|第\s*\d{1,3}\s*期|真人秀|脱口秀/u.test(trailingDesc));
+    const isSeries = seriesPrefixHint.test(leadingTag) && !isVariety;
+    if (varietyPrefixHint.test(leadingTag) && seriesPrefixHint.test(leadingTag)) return null;
     const season = seasons.values().next().value!;
-    return { mediaType: isVariety ? 'variety' : 'series', release, releaseYear, seasonNumber: String(season).padStart(2, '0') };
+    return { mediaType: isVariety && !isSeries ? 'variety' : 'series', release, releaseYear, seasonNumber: String(season).padStart(2, '0') };
   }
   if (seasons.size > 1) return null;
 
