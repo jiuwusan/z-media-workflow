@@ -1,7 +1,9 @@
 import { BadRequestException, Body, Controller, DefaultValuePipe, Delete, Get, Header, Headers, NotFoundException, Optional, Param, ParseIntPipe, ParseUUIDPipe, Post, Put, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { SkipSessionRenewal } from '../middleware/public-route';
 import { recognitionStatuses } from '../model/media-recognition.model';
 import { jellyfinId } from '../service/jellyfin.service';
+import type { JellyfinPosterSize } from '../service/jellyfin.service';
 import { MediaRecognitionCompletionService } from '../service/media-recognition-completion.service';
 import { MediaRecognitionScheduleService, mediaRecognitionTaskKey } from '../service/media-recognition-schedule.service';
 import { MediaRecognitionService } from '../service/media-recognition.service';
@@ -76,6 +78,13 @@ function readItemId(value: string): string {
   return id;
 }
 
+/** 校验海报尺寸查询参数，默认返回详情尺寸，防止传入非法规格穿透上游。 */
+function readPosterSize(value: unknown): JellyfinPosterSize {
+  if (value === undefined || value === '' || value === 'detail') return 'detail';
+  if (value === 'thumb') return 'thumb';
+  throw new BadRequestException('海报尺寸参数无效');
+}
+
 @Controller('media-recognition')
 export class MediaRecognitionController {
   /** 注入媒体识别、完成通知查询及可选的定时检查调度服务。 */
@@ -145,15 +154,17 @@ export class MediaRecognitionController {
     return this.recognition.deleteRecord(readLibraryId(libraryId), readItemId(itemId));
   }
 
-  /** 同源代理已识别记录的 Jellyfin 主海报；404 表示无海报，503 表示上游读取失败。 */
+  /** 同源代理已识别记录的 Jellyfin 主海报；跳过会话续期避免海报墙多图并发触发换发冲突。 */
+  @SkipSessionRenewal(true)
   @Get('libraries/:libraryId/records/:itemId/poster')
   async poster(
     @Param('libraryId') libraryId: string,
     @Param('itemId') itemId: string,
     @Res() response: Response,
+    @Query('size') size?: unknown,
   ) {
     try {
-      const image = await this.recognition.poster(readLibraryId(libraryId), readItemId(itemId));
+      const image = await this.recognition.poster(readLibraryId(libraryId), readItemId(itemId), readPosterSize(size));
       response
         .status(200)
         .setHeader('Content-Type', image.contentType)

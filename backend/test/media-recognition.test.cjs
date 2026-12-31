@@ -2541,3 +2541,78 @@ test('POST /api/media-recognition/libraries/:libraryId/records/:itemId/poster ac
   assert.equal(bigBody.code, 1400);
   assert.match(bigBody.message, /5 MB/);
 });
+
+test('GET /api/media-recognition/libraries/:libraryId/records/:itemId/poster supports thumb/detail size and skips session renewal', async t => {
+  const itemId = id(702);
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+  // 1. 验证 JellyfinClient.primaryPoster 根据 size 传递不同缩略图尺寸参数。
+  const jellyfinUrls = [];
+  const server = createServer((req, res) => {
+    jellyfinUrls.push(req.url);
+    res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+    res.end(jpegBytes);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const jfAddr = server.address();
+  const jfClient = new JellyfinClient(`http://127.0.0.1:${jfAddr.port}`, 'secret-key');
+  assert.ok(await jfClient.primaryPoster(itemId));
+  assert.ok(await jfClient.primaryPoster(itemId, 'thumb'));
+  assert.deepEqual(jellyfinUrls, [
+    `/Items/${itemId}/Images/Primary?fillWidth=360&quality=90`,
+    `/Items/${itemId}/Images/Primary?fillWidth=240&quality=82`,
+  ]);
+
+  // 2. 验证 Controller 路由透传 size、拦截非法 size 返回 404，并向 AuthGuard 声明跳过会话续期。
+  const posterCalls = [];
+  const authRenewFlags = [];
+  const mockRecognition = {
+    poster: async (libId, recItemId, size) => {
+      posterCalls.push({ libId, recItemId, size });
+      return { contentType: 'image/jpeg', buffer: jpegBytes };
+    },
+  };
+  const mockSessions = {
+    authenticate: async (token, renew) => {
+      authRenewFlags.push(renew);
+      return token === adminToken ? { user: { username: 'admin' } } : null;
+    },
+  };
+
+  class PosterSizeTestModule {}
+  Module({
+    controllers: [MediaRecognitionController],
+    providers: [
+      { provide: MediaRecognitionService, useValue: mockRecognition },
+      { provide: MediaRecognitionCompletionService, useValue: {} },
+      { provide: SessionService, useValue: mockSessions },
+      { provide: APP_GUARD, useClass: AuthGuard },
+      { provide: APP_INTERCEPTOR, useClass: ApiResponseInterceptor },
+      { provide: APP_FILTER, useClass: ApiExceptionFilter },
+    ],
+  })(PosterSizeTestModule);
+
+  const app = await NestFactory.create(PosterSizeTestModule, new ApiHttpAdapter(), { logger: false });
+  app.setGlobalPrefix('api');
+  await app.listen(0, '127.0.0.1');
+  t.after(async () => { await app.close(); });
+
+  const base = `${await app.getUrl()}/api/media-recognition/libraries/${movieLibraryId}/records/${itemId}/poster`;
+  const headers = { Cookie: `z_media_workflow_session=${adminToken}` };
+
+  const defaultRes = await fetch(base, { headers });
+  assert.equal(defaultRes.status, 200);
+  const thumbRes = await fetch(`${base}?size=thumb&v=1`, { headers });
+  assert.equal(thumbRes.status, 200);
+  assert.equal(thumbRes.headers.get('cache-control'), 'private, max-age=300');
+  const invalidRes = await fetch(`${base}?size=huge`, { headers });
+  assert.equal(invalidRes.status, 404);
+  assert.equal(invalidRes.headers.get('cache-control'), 'no-store');
+
+  assert.deepEqual(posterCalls, [
+    { libId: movieLibraryId, recItemId: itemId, size: 'detail' },
+    { libId: movieLibraryId, recItemId: itemId, size: 'thumb' },
+  ]);
+  assert.deepEqual(authRenewFlags, [false, false, false]);
+});

@@ -21,6 +21,15 @@
   gap: 12px 16px;
 }
 
+.controls {
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.controlActions {
+  flex-shrink: 0;
+}
+
 .recordsHeader h2 {
   flex-shrink: 0;
 }
@@ -104,7 +113,32 @@
 }
 
 .librarySelect {
-  width: min(100%, 280px);
+  width: min(100%, 240px);
+}
+
+.librarySwitcher {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.librarySwitcher .librarySelectMobileOnly {
+  display: none;
+}
+
+.librarySwitcher .librarySegmented {
+  max-width: 100%;
+}
+
+.libraryOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.libraryOptionType {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
 }
 
 .statusSelect {
@@ -291,6 +325,180 @@
 
 .recordAction {
   white-space: nowrap;
+}
+
+.wallGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+}
+
+.wallCard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.wallCard:hover {
+  border-color: #7dd3fc;
+  box-shadow: 0 6px 16px -10px rgb(2 132 199 / 28%);
+}
+
+.wallPosterBox {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line);
+}
+
+.wallPosterBox :global(.ant-image) {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.wallPosterImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.wallPosterPlaceholder,
+.wallPosterFailed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  border: 0;
+  font: inherit;
+  font-size: 22px;
+  text-align: center;
+  cursor: pointer;
+  background: var(--surface-subtle);
+  color: #94a3b8;
+}
+
+.wallPosterFailed {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.wallPosterPlaceholder span,
+.wallPosterFailed span {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.wallPosterPlaceholder small,
+.wallPosterFailed small {
+  font-size: 11px;
+  opacity: .8;
+}
+
+.wallStatusBadge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.wallStatusBadge :global(.ant-tag) {
+  margin-inline-end: 0;
+  font-size: 11px;
+  line-height: 18px;
+  padding-inline: 6px;
+  box-shadow: 0 1px 4px rgb(15 23 42 / 14%);
+}
+
+.wallYearBadge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 1;
+  pointer-events: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgb(15 23 42 / 72%);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.wallBody {
+  display: grid;
+  gap: 2px;
+  padding: 8px 8px 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wallTitleButton {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.wallTitleButton:hover {
+  color: var(--accent);
+}
+
+.wallSub {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wallFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 2px 6px 4px;
+  border-top: 1px solid var(--line-subtle, var(--line));
+}
+
+.wallFooterMain {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wallActionButton {
+  padding-inline: 4px;
+  font-size: 12px;
+}
+
+.wallMoreButton {
+  flex-shrink: 0;
+  color: var(--muted);
 }
 
 .manualSource {
@@ -551,7 +759,18 @@
     padding: 14px;
   }
 
-  .librarySelect {
+  .librarySwitcher {
+    width: 100%;
+    flex-basis: 100%;
+  }
+
+  .librarySwitcher .librarySegmented {
+    display: none;
+  }
+
+  .librarySelect,
+  .librarySwitcher .librarySelectMobileOnly {
+    display: inline-flex;
     width: 100%;
     flex-basis: 100%;
   }
@@ -564,6 +783,11 @@
   .searchInput {
     width: 100%;
     flex: 1 1 100%;
+  }
+
+  .wallGrid {
+    grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+    gap: 10px;
   }
 
   .records thead {

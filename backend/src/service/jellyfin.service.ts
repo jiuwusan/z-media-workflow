@@ -7,6 +7,7 @@ import { SystemConfigService } from './system-config.service';
 
 export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
 export type JellyfinPosterImage = { contentType: string; buffer: Buffer };
+export type JellyfinPosterSize = 'thumb' | 'detail';
 export type JellyfinMetadataUpdate = {
   name: string;
   originalTitle: string | null;
@@ -528,13 +529,14 @@ export class JellyfinClient {
     if (!response.ok) throw new JellyfinHttpError(response.status);
   }
 
-  /** 读取条目在 Jellyfin 中实际生效的主海报；无主海报（404）时返回 null。 */
-  async primaryPoster(itemId: string): Promise<JellyfinPosterImage | null> {
+  /** 读取条目在 Jellyfin 中实际生效的主海报；支持 thumb（海报墙缩略图）与 detail（详情高清图），无主海报（404）时返回 null。 */
+  async primaryPoster(itemId: string, size: JellyfinPosterSize = 'detail'): Promise<JellyfinPosterImage | null> {
     const signal = AbortSignal.timeout(8_000);
+    const query = size === 'thumb' ? 'fillWidth=240&quality=82' : 'fillWidth=360&quality=90';
     let response: Response;
     try {
       response = await fetch(
-        this.baseUrl + '/Items/' + encodeURIComponent(itemId) + '/Images/Primary?fillWidth=360&quality=90',
+        this.baseUrl + '/Items/' + encodeURIComponent(itemId) + '/Images/Primary?' + query,
         { method: 'GET', headers: { 'X-Emby-Token': this.apiKey }, redirect: 'error', signal },
       );
     } catch {

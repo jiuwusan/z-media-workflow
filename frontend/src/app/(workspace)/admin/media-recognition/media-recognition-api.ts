@@ -105,17 +105,27 @@ export async function recognitionRequest<T>(path: string, options?: { method?: '
   return result.data;
 }
 
+export type PosterSize = 'thumb' | 'detail';
+
 export type PosterLoadResult =
   | { status: 'loaded'; blob: Blob }
   | { status: 'missing' }
   | { status: 'error' }
   | { status: 'redirecting' };
 
-/** 生成已识别记录的同源海报代理地址，并附带识别时间参数避免手动改选后命中旧图缓存。 */
-export function recognitionPosterUrl(libraryId: string, itemId: string, version?: string | null): string {
-  const query = version ? '?v=' + encodeURIComponent(version) : '';
+/** 生成已识别记录的同源海报代理地址，支持 thumb（海报墙缩略图）与 detail（详情高清图）并附带版本参数绕过旧缓存。 */
+export function recognitionPosterUrl(
+  libraryId: string,
+  itemId: string,
+  version?: string | null,
+  size: PosterSize = 'detail',
+): string {
+  const params = new URLSearchParams();
+  if (size === 'thumb') params.set('size', 'thumb');
+  if (version) params.set('v', version);
+  const query = params.toString();
   return withBasePath(
-    `/api/media-recognition/libraries/${encodeURIComponent(libraryId)}/records/${encodeURIComponent(itemId)}/poster${query}`,
+    `/api/media-recognition/libraries/${encodeURIComponent(libraryId)}/records/${encodeURIComponent(itemId)}/poster${query ? '?' + query : ''}`,
   );
 }
 

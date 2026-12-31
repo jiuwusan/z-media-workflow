@@ -1,11 +1,12 @@
 'use client';
 
-import { ClockCircleOutlined, DeleteOutlined, HistoryOutlined, PictureOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, UploadOutlined } from '@ant-design/icons';
-import { Alert, Button, Descriptions, Drawer, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Select, Skeleton, Space, Spin, Tag } from 'antd';
+import { AppstoreOutlined, ClockCircleOutlined, DeleteOutlined, HistoryOutlined, MoreOutlined, PictureOutlined, PlaySquareOutlined, ReloadOutlined, SearchOutlined, SettingOutlined, UnorderedListOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { Alert, Button, Descriptions, Drawer, Dropdown, Empty, Form, Image, Input, InputNumber, Modal, Pagination, Popconfirm, Segmented, Select, Skeleton, Space, Spin, Tag } from 'antd';
+import type { MenuProps } from 'antd';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChangeEvent, ReactNode } from 'react';
-import { failureText, fetchRecognitionPoster, posterUploadAccept, recognitionRequest, recognitionTime, uploadRecognitionPoster } from './media-recognition-api';
+import { failureText, fetchRecognitionPoster, posterUploadAccept, recognitionPosterUrl, recognitionRequest, recognitionTime, uploadRecognitionPoster } from './media-recognition-api';
 import type { CompletionRecord, DeleteRecognitionRecordResult, MediaLibrary, RecognitionRecord, RecognitionSettings, RecognitionTask, RepairEpisodesResult, RetryPosterResult } from './media-recognition-api';
 import { ManualRecognitionDrawer } from './media-recognition-manual-drawer';
 import styles from './media-recognition.module.css';
@@ -32,6 +33,43 @@ const taskTriggers: Record<RecognitionTask['trigger'], string> = {
   scheduled: '定时检查',
 };
 const completionStatus = { completed: '已完成', skipped: '已跳过', failed: '处理失败' };
+type RecordViewMode = 'poster' | 'list';
+const viewModeStorageKey = 'z-media-workflow:recognition-view';
+const viewModeListeners = new Set<() => void>();
+
+/** 读取持久化在 localStorage 中的识别记录视图偏好，默认展示海报墙。 */
+function readRecognitionViewMode(): RecordViewMode {
+  if (typeof window === 'undefined') return 'poster';
+  try {
+    return window.localStorage.getItem(viewModeStorageKey) === 'list' ? 'list' : 'poster';
+  } catch {
+    return 'poster';
+  }
+}
+
+/** 订阅视图偏好变更，同时响应当前页切换与其他标签页的 storage 同步。 */
+function subscribeRecognitionViewMode(listener: () => void): () => void {
+  viewModeListeners.add(listener);
+  if (typeof window === 'undefined') return () => { viewModeListeners.delete(listener); };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === viewModeStorageKey) listener();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    viewModeListeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+/** 更新并持久化识别记录视图模式。 */
+function setRecognitionViewMode(mode: RecordViewMode) {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(viewModeStorageKey, mode);
+    } catch { /* 隐私模式或存储受限时仍允许当前会话内切换视图 */ }
+  }
+  for (const listener of viewModeListeners) listener();
+}
 
 /** 从已有识别结果优先取得作品的显示名称。 */
 function mediaName(record: RecognitionRecord): string {
@@ -77,9 +115,38 @@ export default function MediaRecognitionPage() {
     setReload(value => value + 1);
   }
 
-  const selector = <Select aria-label="媒体库" className={styles.librarySelect} value={libraryId}
-    onChange={setLibraryId} loading={!libraries && !error} placeholder="选择媒体库" disabled={!libraries?.length}
-    options={libraries?.map(item => ({ value: item.id, label: `${item.name} · ${item.mediaType === 'movie' ? '电影' : '剧集'}` }))} />;
+  const useSegmented = Boolean(libraries && libraries.length > 0 && libraries.length <= 5);
+  const selectOptions = libraries?.map(item => ({
+    value: item.id,
+    label: `${item.name} · ${item.mediaType === 'movie' ? '电影' : '剧集'}`,
+  }));
+  const selectControl = <Select aria-label="媒体库"
+    className={useSegmented ? `${styles.librarySelect} ${styles.librarySelectMobileOnly}` : styles.librarySelect}
+    value={libraryId} onChange={setLibraryId} loading={!libraries && !error} placeholder="选择媒体库"
+    disabled={!libraries?.length} options={selectOptions} />;
+  const selector = useSegmented && libraries ? (
+    <div className={styles.librarySwitcher}>
+      <Segmented<string>
+        aria-label="媒体库"
+        className={styles.librarySegmented}
+        value={libraryId}
+        onChange={setLibraryId}
+        options={libraries.map(item => ({
+          value: item.id,
+          icon: item.mediaType === 'movie'
+            ? <VideoCameraOutlined aria-hidden="true" />
+            : <PlaySquareOutlined aria-hidden="true" />,
+          label: (
+            <span className={styles.libraryOption}>
+              <span>{item.name}</span>
+              <span className={styles.libraryOptionType}>{item.mediaType === 'movie' ? '电影' : '剧集'}</span>
+            </span>
+          ),
+        }))}
+      />
+      {selectControl}
+    </div>
+  ) : selectControl;
 
   const selectedLibrary = libraries?.find(item => item.id === libraryId);
 
@@ -113,7 +180,12 @@ export default function MediaRecognitionPage() {
       action={<Button size="small" onClick={reloadLibraries}>重新读取</Button>} />}
     {libraryId && selectedLibrary ? <LibraryCheck key={libraryId} libraryId={libraryId} mediaType={selectedLibrary.mediaType} selector={selector} /> :
       <section className={'surface ' + styles.panel} aria-label="媒体库检查">
-        <div className={styles.controls}>{selector}<Button type="primary" icon={<SearchOutlined />} disabled>主动检查</Button></div>
+        <div className={styles.controls}>
+          {selector}
+          <Space className={styles.controlActions} wrap>
+            <Button type="primary" icon={<SearchOutlined />} disabled>主动检查</Button>
+          </Space>
+        </div>
         {libraries?.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Jellyfin 暂无电影库或剧集库" />}
       </section>}
     {settings && (
@@ -152,6 +224,11 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
   const [repairingItemId, setRepairingItemId] = useState<string | null>(null);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [manualRecord, setManualRecord] = useState<RecognitionRecord>();
+  const viewMode = useSyncExternalStore<RecordViewMode>(
+    subscribeRecognitionViewMode,
+    readRecognitionViewMode,
+    () => 'poster',
+  );
   const taskVersion = task && [task.id, task.status, task.registered, task.recognized, task.retry, task.removed, task.repairedEpisodes ?? 0].join(':');
   const busy = task?.status === 'checking' || task?.status === 'waiting';
   const recordsQuery = `${route}/records?offset=${(page - 1) * pageSize}&limit=${pageSize}${status === 'all' ? '' : `&status=${status}`}${keyword ? `&keyword=${encodeURIComponent(keyword)}` : ''}`;
@@ -417,8 +494,10 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
     <section className={'surface ' + styles.panel} aria-label="媒体库检查">
       <div className={styles.controls}>
         {selector}
-        <Button type="primary" icon={<SearchOutlined />} onClick={() => void startCheck()} disabled={busy} loading={starting}>主动检查</Button>
-        <Button icon={<ReloadOutlined />} onClick={() => setReload(value => value + 1)}>刷新</Button>
+        <Space className={styles.controlActions} wrap>
+          <Button type="primary" icon={<SearchOutlined />} onClick={() => void startCheck()} disabled={busy} loading={starting}>主动检查</Button>
+          <Button icon={<ReloadOutlined />} onClick={() => setReload(value => value + 1)}>刷新</Button>
+        </Space>
       </div>
       {taskError && <Alert type="error" showIcon title={taskError} />}
       {task && <div className={styles.task} aria-live="polite">
@@ -438,6 +517,15 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
       <div className={styles.recordsHeader}>
         <h2>识别记录</h2>
         <div className={styles.recordsToolbar}>
+          <Segmented<RecordViewMode>
+            aria-label="识别记录视图"
+            value={viewMode}
+            onChange={setRecognitionViewMode}
+            options={[
+              { value: 'poster', icon: <AppstoreOutlined aria-hidden="true" />, label: '海报墙' },
+              { value: 'list', icon: <UnorderedListOutlined aria-hidden="true" />, label: '列表' },
+            ]}
+          />
           <Input.Search
             allowClear
             aria-label="搜索识别记录"
@@ -479,17 +567,30 @@ function LibraryCheck({ libraryId, mediaType, selector }: { libraryId: string; m
       {recordsError && <Alert type="error" showIcon title={recordsError} />}
       {recordsNotice && <Alert type={recordsNotice.type} showIcon closable title={recordsNotice.text} onClose={() => setRecordsNotice(null)} />}
       {recordResult?.query === recordsQuery ? <>
-        {recordResult.items.length ? <RecordsTable
-          items={recordResult.items}
-          mediaType={mediaType}
-          busy={busy}
-          repairingItemId={repairingItemId}
-          deletingItemId={deletingItemId}
-          onOpen={record => { setPosterFeedback(null); setDetail(record); }}
-          onIdentify={setManualRecord}
-          onRepairEpisodes={record => { void repairSeriesEpisodes(record); }}
-          onDelete={record => { void deleteRecord(record); }}
-        /> :
+        {recordResult.items.length ? (
+          viewMode === 'poster' ? <RecordsPosterGrid
+            libraryId={libraryId}
+            items={recordResult.items}
+            mediaType={mediaType}
+            busy={busy}
+            repairingItemId={repairingItemId}
+            deletingItemId={deletingItemId}
+            onOpen={record => { setPosterFeedback(null); setDetail(record); }}
+            onIdentify={setManualRecord}
+            onRepairEpisodes={record => { void repairSeriesEpisodes(record); }}
+            onDelete={record => { void deleteRecord(record); }}
+          /> : <RecordsTable
+            items={recordResult.items}
+            mediaType={mediaType}
+            busy={busy}
+            repairingItemId={repairingItemId}
+            deletingItemId={deletingItemId}
+            onOpen={record => { setPosterFeedback(null); setDetail(record); }}
+            onIdentify={setManualRecord}
+            onRepairEpisodes={record => { void repairSeriesEpisodes(record); }}
+            onDelete={record => { void deleteRecord(record); }}
+          />
+        ) :
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={status === 'all' && !keyword ? '该媒体库暂无识别记录' : '没有符合条件的识别记录'} />}
         {recordResult.total > pageSize && <Pagination className={styles.pagination} current={page} pageSize={pageSize}
@@ -696,7 +797,7 @@ function RecordStatus({ record }: { record: RecognitionRecord }) {
     record.status === 'confirming' ? 'purple' : record.status === 'processing' ? 'processing' : undefined}>{recordStatus[record.status]}</Tag>;
 }
 
-/** 桌面表格在窄屏按记录折叠成单列卡片。 */
+/** 桌面表格在窄屏按记录折叠成单列卡片，纯文字展示且不请求海报。 */
 function RecordsTable({ items, mediaType, busy, repairingItemId, deletingItemId, onOpen, onIdentify, onRepairEpisodes, onDelete }: {
   items: RecognitionRecord[];
   mediaType: MediaLibrary['mediaType'];
@@ -753,6 +854,189 @@ function RecordsTable({ items, mediaType, busy, repairingItemId, deletingItemId,
       </tr>;
     })}</tbody>
   </table>;
+}
+
+/** 识别记录紧凑海报墙视图：按屏幕宽度自适应列数，仅已识别且非已知海报失败的卡片懒加载缩略图。 */
+function RecordsPosterGrid({ libraryId, items, mediaType, busy, repairingItemId, deletingItemId, onOpen, onIdentify, onRepairEpisodes, onDelete }: {
+  libraryId: string;
+  items: RecognitionRecord[];
+  mediaType: MediaLibrary['mediaType'];
+  busy: boolean;
+  repairingItemId: string | null;
+  deletingItemId: string | null;
+  onOpen: (record: RecognitionRecord) => void;
+  onIdentify: (record: RecognitionRecord) => void;
+  onRepairEpisodes: (record: RecognitionRecord) => void;
+  onDelete: (record: RecognitionRecord) => void;
+}) {
+  const [confirmDelete, setConfirmDelete] = useState<RecognitionRecord | null>(null);
+  const confirmTitle = confirmDelete ? mediaName(confirmDelete) : '';
+  const confirmDeleting = Boolean(confirmDelete && deletingItemId === confirmDelete.jellyfinItemId);
+
+  return <>
+    <div className={styles.wallGrid}>
+      {items.map(record => (
+        <RecordPosterCard
+          key={record.jellyfinItemId}
+          libraryId={libraryId}
+          record={record}
+          mediaType={mediaType}
+          busy={busy}
+          repairingItemId={repairingItemId}
+          deletingItemId={deletingItemId}
+          onOpen={onOpen}
+          onIdentify={onIdentify}
+          onRepairEpisodes={onRepairEpisodes}
+          onRequestDelete={setConfirmDelete}
+        />
+      ))}
+    </div>
+    <Modal
+      open={Boolean(confirmDelete)}
+      title={confirmDelete?.status === 'removed' ? `确认删除《${confirmTitle}》的历史记录？` : `确认删除《${confirmTitle}》？`}
+      okText="确认删除"
+      okButtonProps={{ danger: true }}
+      cancelText="取消"
+      confirmLoading={confirmDeleting}
+      onCancel={() => { if (!confirmDeleting) setConfirmDelete(null); }}
+      onOk={() => {
+        if (!confirmDelete) return;
+        const target = confirmDelete;
+        setConfirmDelete(null);
+        onDelete(target);
+      }}
+    >
+      <p className={styles.muted}>
+        {confirmDelete?.status === 'removed'
+          ? '仅物理删除本条已移除的识别记录，不影响媒体文件。'
+          : '将联动删除关联的 qBittorrent 种子及本地文件、Jellyfin 媒体条目，并移除本条识别记录，操作不可恢复。'}
+      </p>
+    </Modal>
+  </>;
+}
+
+/** 单张紧凑海报墙卡片：已识别正常条目懒加载缩略图并支持放大预览高清图，缺图/失败占位点击直达详情抽屉。 */
+function RecordPosterCard({ libraryId, record, mediaType, busy, repairingItemId, deletingItemId, onOpen, onIdentify, onRepairEpisodes, onRequestDelete }: {
+  libraryId: string;
+  record: RecognitionRecord;
+  mediaType: MediaLibrary['mediaType'];
+  busy: boolean;
+  repairingItemId: string | null;
+  deletingItemId: string | null;
+  onOpen: (record: RecognitionRecord) => void;
+  onIdentify: (record: RecognitionRecord) => void;
+  onRepairEpisodes: (record: RecognitionRecord) => void;
+  onRequestDelete: (record: RecognitionRecord) => void;
+}) {
+  const title = mediaName(record);
+  const year = record.selectedCandidate?.year ?? record.parsedYear;
+  const version = record.lastAttemptAt ?? record.recognizedAt;
+  const posterKey = `${record.jellyfinItemId}:${version ?? ''}`;
+  const [failedPosterKey, setFailedPosterKey] = useState<string | null>(null);
+
+  const isRecognized = record.status === 'recognized';
+  const fallbackFailed = isRecognized && record.extra?.metadata?.posterStatus === 'failed';
+  const canLoadPoster = isRecognized && !fallbackFailed && failedPosterKey !== posterKey;
+  const thumbUrl = canLoadPoster ? recognitionPosterUrl(libraryId, record.jellyfinItemId, version, 'thumb') : '';
+  const detailUrl = canLoadPoster ? recognitionPosterUrl(libraryId, record.jellyfinItemId, version, 'detail') : '';
+
+  const subtitle = record.sourceName && record.sourceName !== title
+    ? record.sourceName
+    : (record.message || record.sourceName || '-');
+
+  const inProgress = record.status === 'processing' || record.status === 'confirming';
+  const canIdentify = record.status === 'retry' || record.status === 'recognized';
+  const canRepair = mediaType === 'series' && record.status !== 'removed';
+  const canDelete = !inProgress;
+  const repairing = repairingItemId === record.jellyfinItemId;
+  const deleting = deletingItemId === record.jellyfinItemId;
+  const repairDisabled = busy || deletingItemId !== null || (repairingItemId !== null && !repairing);
+  const deleteDisabled = busy || inProgress || (deletingItemId !== null && !deleting) || repairingItemId !== null;
+
+  const menuItems: MenuProps['items'] = [
+    ...(canRepair ? [{
+      key: 'repair',
+      label: repairing ? '正在纠正集号…' : '纠正集号',
+      disabled: repairDisabled,
+      onClick: () => onRepairEpisodes(record),
+    }] : []),
+    ...(canDelete ? [{
+      key: 'delete',
+      label: deleting ? '正在删除…' : '删除',
+      danger: true,
+      disabled: deleteDisabled,
+      onClick: () => onRequestDelete(record),
+    }] : []),
+  ];
+
+  return (
+    <article className={styles.wallCard}>
+      <div className={styles.wallPosterBox}>
+        {canLoadPoster ? (
+          <Image
+            key={posterKey}
+            className={styles.wallPosterImage}
+            src={thumbUrl}
+            alt={`${title} 海报`}
+            width="100%"
+            height="100%"
+            loading="lazy"
+            preview={{ src: detailUrl }}
+            onError={() => setFailedPosterKey(posterKey)}
+          />
+        ) : (
+          <button
+            type="button"
+            className={fallbackFailed ? styles.wallPosterFailed : styles.wallPosterPlaceholder}
+            onClick={() => onOpen(record)}
+            title={isRecognized ? '点击打开详情上传海报' : '点击查看识别详情'}
+          >
+            <PictureOutlined aria-hidden="true" />
+            <span>
+              {fallbackFailed
+                ? '海报写入失败'
+                : isRecognized
+                  ? '暂无海报'
+                  : recordStatus[record.status]}
+            </span>
+            {isRecognized && <small>点击上传海报</small>}
+          </button>
+        )}
+        <span className={styles.wallStatusBadge}>
+          <RecordStatus record={record} />
+        </span>
+        {year && <span className={styles.wallYearBadge}>{year}</span>}
+      </div>
+
+      <div className={styles.wallBody}>
+        <button type="button" className={styles.wallTitleButton} title={title} onClick={() => onOpen(record)}>
+          {title}
+        </button>
+        <p className={styles.wallSub} title={subtitle}>{subtitle}</p>
+      </div>
+
+      <div className={styles.wallFooter}>
+        <div className={styles.wallFooterMain}>
+          <Button type="link" size="small" className={styles.wallActionButton} onClick={() => onOpen(record)}>详情</Button>
+          {canIdentify && (
+            <Button type="link" size="small" className={styles.wallActionButton} onClick={() => onIdentify(record)}>识别</Button>
+          )}
+        </div>
+        {menuItems.length > 0 && (
+          <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomRight">
+            <Button
+              type="text"
+              size="small"
+              className={styles.wallMoreButton}
+              icon={<MoreOutlined />}
+              loading={repairing || deleting}
+              aria-label={`更多操作：${title}`}
+            />
+          </Dropdown>
+        )}
+      </div>
+    </article>
+  );
 }
 
 /** 编辑媒体识别业务参数（刷新等待秒数），定时检查调度统一收口至「定时任务」管理。 */

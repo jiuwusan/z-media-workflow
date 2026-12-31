@@ -39,7 +39,7 @@ import { hasOwnContentPath } from '../util/rss-download-replacement';
 import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
-import type { JellyfinCandidate, JellyfinClient, JellyfinEpisodeSummary, JellyfinPosterImage } from './jellyfin.service';
+import type { JellyfinCandidate, JellyfinClient, JellyfinEpisodeSummary, JellyfinPosterImage, JellyfinPosterSize } from './jellyfin.service';
 import { isLaterSeason, MediaRecognitionMatcherService } from './media-recognition-matcher.service';
 import { QBittorrentDownloadService } from './qbittorrent-download.service';
 import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
@@ -502,15 +502,15 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 读取已识别记录在 Jellyfin 中实际生效的主海报，校验库与条目归属。 */
-  async poster(libraryId: string, itemId: string): Promise<JellyfinPosterImage> {
+  /** 读取已识别记录在 Jellyfin 中实际生效的主海报，校验库与条目归属并透传尺寸规格。 */
+  async poster(libraryId: string, itemId: string, size: JellyfinPosterSize = 'detail'): Promise<JellyfinPosterImage> {
     const repository = await this.database.getRepository(MediaRecognitionRecord);
     const record = await repository.findOneBy({ jellyfinLibraryId: libraryId, jellyfinItemId: itemId });
     if (!record || record.status !== 'recognized') {
       throw new NotFoundException('该记录暂无可展示的已识别海报');
     }
     const client = await this.jellyfin.connect();
-    const image = await client.primaryPoster(itemId);
+    const image = await client.primaryPoster(itemId, size);
     if (!image) throw new NotFoundException('Jellyfin 暂无该条目的主海报');
     return image;
   }
