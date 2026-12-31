@@ -5,13 +5,12 @@ export const technicalCategories = ['resolution', 'videoCodec', 'audioCodec', 'r
 export type TechnicalCategory = typeof technicalCategories[number];
 export type MediaOptionCategory = TechnicalCategory | 'blockedWord';
 
-/** 公共字典用于识别标题及后续下载筛选的选项。 */
+/** 公共字典用于识别标题及下载规则筛选的选项。 */
 export interface TechnicalOption {
   category: MediaOptionCategory;
   value: string;
   displayName: string;
   aliases: string[];
-  priority: number;
   enabled: boolean;
 }
 

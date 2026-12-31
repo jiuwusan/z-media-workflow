@@ -142,7 +142,7 @@ export function KeywordsTagInput({
   );
 }
 
-/** 分组渲染五类技术参数复选框，供单条下载规则独立勾选命中条件。 */
+/** 分组渲染五类技术参数多选下拉标签控件，严格按选择保存的标签数组顺序决定同作品多版本择优优先级。 */
 function TechnicalOptionsSelector({
   value = {},
   onChange,
@@ -154,7 +154,8 @@ function TechnicalOptionsSelector({
   options: DownloadOption[];
   disabled?: boolean;
 }) {
-  if (!options.length) {
+  const hasAnySelected = downloadSpecs.some(([category]) => Boolean(value[category]?.length));
+  if (!options.length && !hasAnySelected) {
     return (
       <Alert
         type="info"
@@ -169,6 +170,13 @@ function TechnicalOptionsSelector({
       {downloadSpecs.map(([category, label]) => {
         const entries = options.filter(option => option.category === category);
         const picked = value[category] ?? [];
+        const entryMap = new Map(entries.map(entry => [entry.value, entry.displayName]));
+        const selectOptions = [
+          ...entries.map(entry => ({ label: entry.displayName, value: entry.value })),
+          ...picked
+            .filter(val => !entryMap.has(val))
+            .map(val => ({ label: val, value: val })),
+        ];
         return (
           <div key={category} className={styles.specSelectGroup}>
             <div className={styles.specSelectHead}>
@@ -177,26 +185,29 @@ function TechnicalOptionsSelector({
                 {picked.length > 0 ? `已选 ${picked.length}` : '不限'}
               </Tag>
             </div>
-            {entries.length > 0 ? (
-              <Checkbox.Group
-                disabled={disabled}
-                className={styles.specCheckboxList}
-                value={picked}
-                options={entries.map(entry => ({
-                  label: entry.displayName,
-                  value: entry.value,
-                }))}
-                onChange={checked => {
-                  const next: Partial<Record<SpecCategory, string[]>> = { ...value };
-                  const list = checked.map(String);
-                  if (list.length > 0) next[category] = list;
-                  else delete next[category];
-                  onChange?.(next);
-                }}
-              />
-            ) : (
-              <span className={styles.parameterEmpty}>该类别暂无已收录参数</span>
-            )}
+            <Select<string[]>
+              aria-label={label}
+              mode="multiple"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              getPopupContainer={trigger => trigger.parentElement ?? document.body}
+              disabled={disabled || selectOptions.length === 0}
+              value={picked}
+              options={selectOptions}
+              placeholder={
+                selectOptions.length > 0
+                  ? `选择${label}（按选择先后顺序决定优先级，留空不限）`
+                  : '该类别暂无已收录参数'
+              }
+              onChange={selectedValues => {
+                const next: Partial<Record<SpecCategory, string[]>> = { ...value };
+                const list = [...new Set(selectedValues.map(String))];
+                if (list.length > 0) next[category] = list;
+                else delete next[category];
+                onChange?.(next);
+              }}
+            />
           </div>
         );
       })}
@@ -416,7 +427,7 @@ export function RssDownloadRules({
       }
     }
     if (!isAvRule && totalSpecs === 0) {
-      setDrawerError('常规剧集、综艺或电影规则至少需要勾选 1 项媒体技术参数');
+      setDrawerError('常规剧集、综艺或电影规则至少需要选择 1 项媒体技术参数');
       return null;
     }
 
@@ -829,6 +840,7 @@ export function RssDownloadRules({
               >
                 <Select
                   placeholder="选择目标 Jellyfin 媒体库"
+                  getPopupContainer={trigger => trigger.parentElement ?? document.body}
                   onChange={handleLibraryChange}
                   options={availableLibraries.map(lib => ({
                     value: lib.id,
@@ -884,6 +896,7 @@ export function RssDownloadRules({
                 <Select
                   showSearch
                   placeholder="选择 qBittorrent 保存分类"
+                  getPopupContainer={trigger => trigger.parentElement ?? document.body}
                   options={allCategoryOptions.map(category => ({ value: category, label: category }))}
                 />
               </Form.Item>
@@ -928,6 +941,7 @@ export function RssDownloadRules({
                   mode="multiple"
                   allowClear
                   placeholder="选择一个或多个根目录 RSS 订阅源"
+                  getPopupContainer={trigger => trigger.parentElement ?? document.body}
                   options={allFeedOptions.map(feed => ({
                     value: feed.uid,
                     label: feed.name,
@@ -942,8 +956,8 @@ export function RssDownloadRules({
                 name="selectedOptions"
                 label={isAvSelected
                   ? '媒体技术参数（可选，留空表示不限）'
-                  : '媒体技术参数（必选，至少勾选 1 项）'}
-                extra="同一类别内满足任一勾选项即可（OR），已勾选的不同类别之间需同时满足（AND），未勾选的类别不限制。"
+                  : '媒体技术参数（必选，至少选择 1 项）'}
+                extra="同一类别内满足任一所选标签即可（OR），已选择的不同类别之间需同时满足（AND），留空类别不限制；同一类别按选择保存的标签先后顺序决定多版本择优优先级。"
               >
                 <TechnicalOptionsSelector options={options} />
               </Form.Item>

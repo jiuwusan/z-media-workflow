@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { MediaTechnicalOption } from '../model/media-technical-option.entity';
 import type { RssDownloadPreferences, RssDownloadSettings } from '../model/rss-download-preferences.model';
 import { rssDownloadConfigName } from '../model/rss-media.model';
@@ -41,13 +41,13 @@ export class RssDownloadPreferencesService {
         revision: saved.revision,
       };
       const options = await manager.getRepository(MediaTechnicalOption).find({
-        order: { category: 'ASC', priority: 'ASC', value: 'ASC' },
+        order: { category: 'ASC', value: 'ASC' },
       });
       return { settings, options };
     });
   }
 
-  /** 返回收敛后的全局下载设置、公共屏蔽词以及全局技术参数字典（含优先级）。 */
+  /** 返回收敛后的全局下载设置、公共屏蔽词以及只读全局技术参数字典。 */
   async read() {
     const { settings, options } = await this.snapshot();
     const { revision: _revision, ...publicSettings } = settings;
@@ -86,7 +86,7 @@ export class RssDownloadPreferencesService {
     return { feeds, categories, libraries, qbittorrentError, jellyfinError };
   }
 
-  /** 保存全局下载设置、公共屏蔽词与技术字典全局优先级，并推进匹配版本号。 */
+  /** 保存全局公共下载设置与公共屏蔽词，并推进匹配版本号。 */
   async save(value: unknown) {
     const input = parseRssDownloadPreferences(value);
     await this.configs.update<RssDownloadSettings>(rssDownloadConfigName, async (_current, manager) => {
@@ -96,7 +96,7 @@ export class RssDownloadPreferencesService {
       const currentStates = new Map(currentOptions.map(option => [JSON.stringify([option.category, option.value]), option]));
       const changed = next.filter(option => {
         const previous = currentStates.get(JSON.stringify([option.category, option.value]));
-        return !previous || previous.enabled !== option.enabled || previous.priority !== option.priority;
+        return !previous || previous.enabled !== option.enabled;
       });
       if (changed.length) await repository.save(changed);
       return { ...input.settings, revision: randomUUID() };
@@ -104,12 +104,8 @@ export class RssDownloadPreferencesService {
     return this.read();
   }
 
-  /** 应用全局公共屏蔽词开关与技术参数优先级（技术参数本身的勾选由单条规则管理，不再写入全局 enabled）。 */
+  /** 应用全局公共屏蔽词开关（五类技术参数仅作只读字典，准入与择优顺序由单条规则 selected_options 管理）。 */
   applyGlobalOptions(input: RssDownloadPreferences, existing: TechnicalOption[]): TechnicalOption[] {
-    const priorities = new Map(input.priorities.map(entry => [JSON.stringify([entry.category, entry.value]), entry.priority]));
-    if (input.priorities.some(entry => !existing.some(option => option.category === entry.category && option.value === entry.value))) {
-      throw new BadRequestException('优先级所选参数不存在，请刷新后重新选择');
-    }
     const updateBlocked = input.blockedWords !== undefined;
     const blocked = new Set(input.blockedWords ?? []);
     const options: TechnicalOption[] = existing.map(option => ({
@@ -117,12 +113,11 @@ export class RssDownloadPreferencesService {
       enabled: option.category === 'blockedWord'
         ? (updateBlocked ? blocked.has(option.value) : option.enabled)
         : option.enabled,
-      priority: priorities.get(JSON.stringify([option.category, option.value])) ?? option.priority,
     }));
     if (updateBlocked) {
       for (const value of blocked) {
         if (!existing.some(option => option.category === 'blockedWord' && option.value === value)) {
-          options.push({ category: 'blockedWord', value, displayName: value, aliases: [], priority: 100, enabled: true });
+          options.push({ category: 'blockedWord', value, displayName: value, aliases: [], enabled: true });
         }
       }
     }

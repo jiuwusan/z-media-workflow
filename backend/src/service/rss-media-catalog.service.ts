@@ -11,10 +11,10 @@ export class RssMediaCatalogService {
   /** 使用共享数据库连接读写技术字典和媒体。 */
   constructor(private readonly database: DatabaseService) {}
 
-  /** 读取全局字典，识别可使用尚未启用的值。 */
+  /** 按类别与参数值稳定升序读取全局只读技术参数字典与公共屏蔽词。 */
   async listOptions() {
     const repository = await this.database.getRepository(MediaTechnicalOption);
-    return repository.find({ order: { category: 'ASC', priority: 'ASC', value: 'ASC' } });
+    return repository.find({ order: { category: 'ASC', value: 'ASC' } });
   }
 
   /** 按标题的明确类型、年份和季号查媒体，后续本地识别再核对名称。 */
@@ -30,7 +30,7 @@ export class RssMediaCatalogService {
     });
   }
 
-  /** 收录新技术参数，保留既有选项的开关、别名和优先级。 */
+  /** 收录新技术参数，保留既有选项的开关与别名。 */
   async remember(analysis: RssTitleAnalysis): Promise<void> {
     const options: Partial<MediaTechnicalOption>[] = [];
     for (const category of technicalCategories) {

@@ -114,7 +114,7 @@ function parseResourceTypes(value: unknown): RssRuleResourceType[] {
   return result;
 }
 
-/** 解析单条规则在五类媒体技术参数上的勾选集合，空数组自动省略。 */
+/** 解析单条规则在五类媒体技术参数上的已选有序标签数组（去重但严格保留原始先后顺序以决定版本择优优先级，空数组自动省略）。 */
 function parseSelectedOptions(value: unknown): RssRuleSelectedOptions {
   if (value === undefined || value === null) return {};
   if (!isJsonObject(value)) throw new BadRequestException('媒体技术参数格式无效');

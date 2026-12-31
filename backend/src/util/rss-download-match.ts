@@ -9,6 +9,7 @@ import type {
   RssVarietyMode,
 } from '../model/rss-download-preferences.model';
 import type { RssDownloadRule } from '../model/rss-download-rule.entity';
+import type { RssRuleSelectedOptions } from '../model/rss-download-rule.model';
 import type { RssMediaRecord } from '../model/rss-media-record.entity';
 import type { RssMedia, RssMediaType } from '../model/rss-media.entity';
 import type { RssItem } from '../model/rss.model';
@@ -112,35 +113,6 @@ function interval(value: unknown, min: number, max: number, label: string): numb
   return value;
 }
 
-/** 校验选项列表并保留上游标识原值。 */
-function selections(value: unknown, label: string): string[] {
-  if (
-    !Array.isArray(value)
-    || value.length > 500
-    || value.some(entry => typeof entry !== 'string' || !entry.trim() || entry.length > 255 || /[\u0000-\u001f\u007f]/u.test(entry))
-  ) {
-    throw new BadRequestException(label + '无效');
-  }
-  return [...new Set(value)];
-}
-
-/** 校验后台提交的选项优先级，省略的选项保留旧值。 */
-function readPriorities(value: unknown): RssDownloadPreferences['priorities'] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 500) throw new BadRequestException('媒体技术参数优先级格式无效');
-  const seen = new Set<string>();
-  return value.map(entry => {
-    if (!isJsonObject(entry)) throw new BadRequestException('媒体技术参数优先级格式无效');
-    const category = technicalCategories.find(candidate => candidate === entry.category);
-    if (!category) throw new BadRequestException('优先级只适用于媒体技术参数');
-    const option = selections([entry.value], labels[category])[0];
-    const key = JSON.stringify([category, option]);
-    if (seen.has(key)) throw new BadRequestException('不能重复设置同一个选项的优先级');
-    seen.add(key);
-    return { category, value: option, priority: interval(entry.priority, 0, 2147483647, '优先级') };
-  });
-}
-
 /** 解析全局公共屏蔽词输入（兼容换行文本或字符串数组，省略时返回 undefined 以保留原值）。 */
 function parseOptionalBlockedWords(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
@@ -163,7 +135,7 @@ function parseOptionalBlockedWords(value: unknown): string[] | undefined {
   return blockedWords;
 }
 
-/** 解析收敛后的全局下载设置与技术参数字典优先级。 */
+/** 解析收敛后的全局公共下载设置与公共屏蔽词。 */
 export function parseRssDownloadPreferences(value: unknown): RssDownloadPreferences {
   if (!isJsonObject(value) || typeof value.enabled !== 'boolean') {
     throw new BadRequestException('RSS 下载偏好格式无效');
@@ -191,7 +163,7 @@ export function parseRssDownloadPreferences(value: unknown): RssDownloadPreferen
       : interval(value.retentionDays, 1, maxRetentionDays, '完结保留天数'),
     retentionCheckTime: parseRetentionCheckTime(value.retentionCheckTime),
   };
-  return { settings, blockedWords, priorities: readPriorities(value.priorities) };
+  return { settings, blockedWords };
 }
 
 /** 保留已有订阅游标标识，上游未给 UID 时使用唯一的根目录名称。 */
@@ -313,17 +285,32 @@ export function preFilterCandidateBeforeInspect(
   return null;
 }
 
-/** 基于全局技术参数字典计算候选文章在五类规格上的全局优先级向量（越小越优先）。 */
-function computeGlobalSpecPriority(analysis: RssTitleAnalysis, options: TechnicalOption[]): number[] {
+/** 基于单条规则保存的 selectedOptions 数组顺序计算候选文章的五维技术参数顺位（下标越小越优先；未限制类别并列记为 0）。 */
+export function computeRuleSpecPriority(
+  analysis: RssTitleAnalysis,
+  selectedOptions: RssRuleSelectedOptions | undefined,
+  options: TechnicalOption[],
+): number[] {
+  const selected = selectedOptions ?? {};
   return technicalCategories.map(category => {
-    const actual = category === 'dynamicRange' ? analysis.dynamicRanges : analysis[category] ? [analysis[category]] : [];
+    const orderedValues = selected[category] ?? [];
+    if (!orderedValues.length) return 0;
+    const actual = category === 'dynamicRange'
+      ? analysis.dynamicRanges
+      : analysis[category] ? [analysis[category]] : [];
     if (!actual.length) return Number.MAX_SAFE_INTEGER;
-    const matched = options.filter(option =>
-      option.category === category
-      && [option.value, option.displayName, ...option.aliases].filter(Boolean)
-        .some(alias => actual.some(token => canonicalSpec(category, alias) === canonicalSpec(category, token))),
-    );
-    return matched.length ? Math.min(...matched.map(item => item.priority)) : Number.MAX_SAFE_INTEGER;
+    for (let idx = 0; idx < orderedValues.length; idx++) {
+      const selectedValue = orderedValues[idx];
+      const dictOption = options.find(option => option.category === category && option.value === selectedValue);
+      const aliases = dictOption
+        ? [dictOption.value, dictOption.displayName, ...dictOption.aliases].filter(Boolean)
+        : [selectedValue];
+      const hit = aliases.some(alias =>
+        actual.some(token => canonicalSpec(category, alias) === canonicalSpec(category, token)),
+      );
+      if (hit) return idx;
+    }
+    return Number.MAX_SAFE_INTEGER;
   });
 }
 
@@ -454,6 +441,7 @@ export function evaluateRssCandidateWithRules(
       jellyfinLibraryName: rule.jellyfinLibraryName,
       qbCategory: rule.qbCategory,
       varietyMode: rule.varietyMode,
+      specPriority: computeRuleSpecPriority(analysis, rule.selectedOptions, options),
     });
   }
 
@@ -461,8 +449,8 @@ export function evaluateRssCandidateWithRules(
     return { ...candidate, status: 'filtered', reason: firstRejectReason };
   }
 
-  const priority = computeGlobalSpecPriority(analysis, options);
   const winner = matchedRules[0];
+  const priority = winner.specPriority;
   if (!categories.includes(winner.qbCategory)) {
     return {
       ...candidate,
@@ -496,7 +484,7 @@ export function evaluateRssCandidateWithRules(
   };
 }
 
-/** 比较同批命中候选项优先级：整季包优先 → 命中规则 sortOrder → 全局技术参数优先级 → 发布时间。 */
+/** 比较同批命中候选项优先级：整季包优先 → 实际生效规则 sortOrder → 生效规则 selectedOptions 保存数组顺序优先级 → 发布时间。 */
 function compareMatchedDecisions(a: RssDownloadDecision, b: RssDownloadDecision): number {
   const seasonOrder = Number(Boolean(b.analysis?.isSeasonPackCandidate)) - Number(Boolean(a.analysis?.isSeasonPackCandidate));
   if (seasonOrder !== 0) return seasonOrder;
@@ -619,6 +607,7 @@ function selectAffinityRule(
       jellyfinLibraryName: decision.jellyfinLibraryName ?? '',
       qbCategory: decision.category,
       varietyMode: decision.varietyMode ?? defaultVarietyMode,
+      specPriority: decision.priority,
     }
     : null;
   const candidates = decision.matchedRules?.length ? decision.matchedRules : fallback ? [fallback] : [];
@@ -684,7 +673,23 @@ export function planRssDownloads(
     episodesByMedia.set(row.mediaId, set);
   }
 
-  const matched = decisions.filter(decision => decision.status === 'matched').sort(compareMatchedDecisions);
+  // 对已入库且归属明确媒体库的作品，排序阶段预先按实际生效的亲和规则及其 selectedOptions 数组顺序计算优先级。
+  const effectiveSortView = (decision: RssDownloadDecision): RssDownloadDecision => {
+    if (!decision.analysis) return decision;
+    const identity = resolveRssMedia(identities, decision.analysis);
+    if (!identity || identity === 'ambiguous') return decision;
+    const affinityRule = selectAffinityRule(decision, identity, rulesById);
+    if (!affinityRule) return { ...decision, ruleSortOrder: Number.MAX_SAFE_INTEGER };
+    return {
+      ...decision,
+      ruleSortOrder: affinityRule.ruleSortOrder,
+      priority: affinityRule.specPriority ?? decision.priority,
+    };
+  };
+
+  const matched = decisions
+    .filter(decision => decision.status === 'matched')
+    .sort((a, b) => compareMatchedDecisions(effectiveSortView(a), effectiveSortView(b)));
   for (const decision of matched) {
     const { analysis, article, feed } = decision;
     if (!analysis || !article.torrentURL) continue;
@@ -800,8 +805,10 @@ export function planRssDownloads(
         category: activeRule.qbCategory,
         ruleId: activeRule.ruleId,
         ruleName: activeRule.ruleName,
+        ruleSortOrder: activeRule.ruleSortOrder,
         jellyfinLibraryId: activeRule.jellyfinLibraryId,
         jellyfinLibraryName: activeRule.jellyfinLibraryName,
+        priority: activeRule.specPriority ?? decision.priority,
         reason,
         episodes: '',
       });
@@ -909,8 +916,10 @@ export function planRssDownloads(
         category: activeRule.qbCategory,
         ruleId: activeRule.ruleId,
         ruleName: activeRule.ruleName,
+        ruleSortOrder: activeRule.ruleSortOrder,
         jellyfinLibraryId: activeRule.jellyfinLibraryId,
         jellyfinLibraryName: activeRule.jellyfinLibraryName,
+        priority: activeRule.specPriority ?? decision.priority,
         reason,
         episodes: '',
       });
@@ -1054,8 +1063,10 @@ export function planRssDownloads(
       category: activeRule.qbCategory,
       ruleId: activeRule.ruleId,
       ruleName: activeRule.ruleName,
+      ruleSortOrder: activeRule.ruleSortOrder,
       jellyfinLibraryId: activeRule.jellyfinLibraryId,
       jellyfinLibraryName: activeRule.jellyfinLibraryName,
+      priority: activeRule.specPriority ?? decision.priority,
       reason,
       episodes,
     });

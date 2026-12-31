@@ -82,7 +82,7 @@ export type DownloadConfigFormValues = Omit<DownloadConfigForm, 'blockedWords'> 
   blockedWords: string[];
 };
 
-export type DownloadOption = { category: SpecCategory; value: string; displayName: string; priority: number; enabled: boolean };
+export type DownloadOption = { category: SpecCategory; value: string; displayName: string; enabled: boolean };
 
 export type DownloadPreferences = DownloadConfigForm & {
   enabled: boolean;
@@ -99,7 +99,6 @@ export type DownloadPreferenceInput = {
   retentionDays?: number;
   retentionCheckTime?: string;
   blockedWords?: string | string[];
-  priorities?: Pick<DownloadOption, 'category' | 'value' | 'priority'>[];
 };
 
 export type DownloadNotificationHook = {

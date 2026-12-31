@@ -38,10 +38,10 @@ const adminToken = 'A'.repeat(43);
 const adminCookie = `${sessionCookie}=${adminToken}`;
 
 const dictionaryOptions = [
-  { category: 'resolution', value: '2160p', displayName: '2160p', aliases: ['4K'], priority: 10, enabled: true },
-  { category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], priority: 20, enabled: true },
-  { category: 'videoCodec', value: 'hevc', displayName: 'HEVC', aliases: ['H.265'], priority: 10, enabled: true },
-  { category: 'dynamicRange', value: 'dv', displayName: 'DV', aliases: ['杜比视界'], priority: 10, enabled: true },
+  { category: 'resolution', value: '2160p', displayName: '2160p', aliases: ['4K'], enabled: true },
+  { category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], enabled: true },
+  { category: 'videoCodec', value: 'hevc', displayName: 'HEVC', aliases: ['H.265'], enabled: true },
+  { category: 'dynamicRange', value: 'dv', displayName: 'DV', aliases: ['杜比视界'], enabled: true },
 ];
 
 let app;
@@ -267,9 +267,17 @@ test('rule validation enforces library/resourceType pairing, single-select movie
     retentionDays: 45,
   };
 
-  const parsed = parseRssDownloadRuleInput(baseRule);
+  const parsed = parseRssDownloadRuleInput({
+    ...baseRule,
+    selectedOptions: { resolution: ['1080p', '2160p', '1080p'] },
+  });
   assert.equal(parsed.jellyfinLibraryId, 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
   assert.deepEqual(parsed.feeds, [{ uid: 'feed-1', name: 'M-Team - TP' }]);
+  assert.deepEqual(parsed.selectedOptions.resolution, ['1080p', '2160p']);
+  assert.deepEqual(
+    parseRssDownloadRuleInput({ ...baseRule, selectedOptions: { resolution: ['2160p', '1080p'] } }).selectedOptions.resolution,
+    ['2160p', '1080p'],
+  );
   assert.deepEqual(parsed.requiredKeywords, ['NF', '国语']);
   assert.deepEqual(parsed.blockedWords, ['水印']);
 

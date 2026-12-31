@@ -46,12 +46,9 @@
 .parameterGroupHeader[data-empty="true"] { margin-bottom: 0; }
 .parameterGroupHeader h3 { font-size: 15px; font-weight: 650; margin: 0; color: var(--ink); }
 .parameterGroupHeader :global(.ant-tag) { margin-inline-end: 0; }
-.parameterItems { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 10px; }
-.parameterItem { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); transition: border-color .15s ease, background-color .15s ease; }
-.parameterItem[data-enabled="true"] { border-color: #bae6fd; background: #f8fcff; }
-.parameterName { min-width: 0; font-size: 14px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
-.parameterControls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.parameterControls .number { width: 78px; }
+.parameterTagList { display: flex; flex-wrap: wrap; gap: 8px; }
+.parameterTagList :global(.ant-tag) { margin-inline-end: 0; }
+.parameterReadonlyTag { padding: 3px 10px; font-size: 13px; line-height: 20px; border-radius: 6px; }
 .parameterEmpty { margin: 0; font-size: 13px; color: var(--muted); }
 .parameterEmptyState { padding: 28px 16px; border: 1px dashed var(--line); border-radius: 12px; background: var(--surface-subtle); }
 .nameCell { overflow-wrap: anywhere; }
@@ -149,7 +146,6 @@
 .specSelectGroup { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); display: grid; gap: 8px; }
 .specSelectHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: var(--ink); }
 .specSelectHead :global(.ant-tag) { margin-inline-end: 0; }
-.specCheckboxList { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .ruleDrawerFooter { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 @media (max-width: 767px) {
   .panel { padding: 12px; }

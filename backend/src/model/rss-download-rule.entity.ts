@@ -48,7 +48,7 @@ export class RssDownloadRule {
   @Column({ name: 'qb_category', type: 'varchar', length: 255 })
   qbCategory!: string;
 
-  /** 按五类技术参数勾选的允许选项字典；av 规则允许为空对象。 */
+  /** 按五类技术参数选择的有序选项数组字典（保存数组先后顺序决定该规则内同作品多版本择优优先级）；av 规则允许为空对象。 */
   @Column({ name: 'selected_options', type: 'json' })
   selectedOptions!: RssRuleSelectedOptions;
 

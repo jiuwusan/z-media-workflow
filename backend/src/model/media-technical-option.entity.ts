@@ -1,7 +1,7 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
 import type { MediaOptionCategory, TechnicalOption } from './rss-media.model';
 
-/** 保存全局媒体技术参数及屏蔽词选项。 */
+/** 保存全局媒体技术参数只读字典及公共屏蔽词选项。 */
 @Entity('media_technical_options')
 export class MediaTechnicalOption implements TechnicalOption {
   /** 区分技术参数和屏蔽词类别。 */
@@ -20,11 +20,7 @@ export class MediaTechnicalOption implements TechnicalOption {
   @Column({ type: 'simple-json' })
   aliases!: string[];
 
-  /** 下载筛选阶段用于同集候选排序，数字越小越优先。 */
-  @Column({ type: 'int', unsigned: true, default: 100 })
-  priority!: number;
-
-  /** 管理员是否已在全局偏好启用该选项。 */
+  /** 标识全局公共屏蔽词是否生效（五类技术参数作为只读字典，准入与顺序由单条规则 selected_options 管理）。 */
   @Column({ type: 'boolean', default: false })
   enabled!: boolean;
 }

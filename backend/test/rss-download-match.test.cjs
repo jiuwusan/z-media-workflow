@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const { cleanRssDescription } = require('../src/util/rss-description.ts');
 const {
   canonicalTorrentUrl,
+  computeRuleSpecPriority,
   evaluateRssCandidateWithRules,
   matchesBlockedRssMedia,
   parseRssDownloadPreferences,
@@ -19,18 +20,20 @@ const preferences = {
   queueAddIntervalSeconds: 0,
   blockedWords: ' sample \n\nSample\na,b\nsample ',
 };
-const option = (category, value, priority = 100) => ({
+const option = (category, value, aliases = []) => ({
   category,
   value,
-  priority,
   displayName: value,
-  aliases: [],
+  aliases,
   enabled: true,
 });
 const options = [
-  option('resolution', '1080p', 5),
-  option('resolution', '2160p', 10),
-  option('videoCodec', 'hevc'),
+  option('resolution', '1080p'),
+  option('resolution', '2160p', ['4K']),
+  option('videoCodec', 'hevc', ['H.265', 'H265']),
+  option('videoCodec', 'avc', ['H.264', 'H264']),
+  option('dynamicRange', 'dv', ['杜比视界']),
+  option('dynamicRange', 'hdr'),
   option('blockedWord', 'sample'),
 ];
 const analysis = {
@@ -80,20 +83,17 @@ function entry(id, uid, specs = {}, title = id) {
   };
 }
 
-test('global preferences validate converged fields, preserve case-sensitive blockedWords, and update global priorities', async () => {
+test('global preferences validate converged fields, preserve case-sensitive blockedWords, and expose read-only options without priority', async () => {
   const result = parseRssDownloadPreferences(preferences);
   assert.equal(result.settings.enabled, true);
   assert.equal(result.settings.queueAddIntervalSeconds, 0);
   assert.equal(Object.hasOwn(result.settings, 'episodeCategory'), false);
+  assert.equal('priorities' in result, false);
   assert.deepEqual(result.blockedWords, ['sample', 'Sample', 'a,b']);
-
-  const priorities = [{ category: 'resolution', value: '1080p', priority: 3 }];
-  assert.deepEqual(parseRssDownloadPreferences({ ...preferences, priorities }).priorities, priorities);
-  assert.throws(() => parseRssDownloadPreferences({ ...preferences, priorities: [...priorities, ...priorities] }), /重复/);
   assert.equal(parseRssDownloadPreferences({ enabled: false, blockedWords: ['CAM', 'CAM'] }).settings.enabled, false);
 
   let saved = { enabled: false, revision: 'legacy' };
-  const dictStore = [option('resolution', '1080p', 100)];
+  const dictStore = [option('resolution', '1080p')];
   const dictionary = {
     find: async () => dictStore,
     save: async changed => {
@@ -115,6 +115,7 @@ test('global preferences validate converged fields, preserve case-sensitive bloc
   const initialRead = await service.read();
   assert.equal(initialRead.excludeExtraVideos, true);
   assert.equal(initialRead.retentionDays, 60);
+  assert.equal('priority' in initialRead.options[0], false);
 
   const prevRevision = saved.revision;
   const updated = await service.save({
@@ -124,14 +125,107 @@ test('global preferences validate converged fields, preserve case-sensitive bloc
     retentionCleanupEnabled: true,
     retentionDays: 45,
     blockedWords: 'CAM\n水印',
-    priorities: [{ category: 'resolution', value: '1080p', priority: 1 }],
   });
   assert.notEqual(saved.revision, prevRevision);
   assert.equal(updated.enabled, true);
   assert.equal(updated.excludeExtraVideos, false);
   assert.equal(updated.retentionDays, 45);
   assert.equal(updated.blockedWords, 'CAM\n水印');
-  assert.equal(updated.options.find(item => item.value === '1080p').priority, 1);
+  assert.equal('priority' in updated.options.find(item => item.value === '1080p'), false);
+});
+
+test('per-rule selectedOptions saved array order determines candidate ranking, ties on unrestricted categories, and switches order with library affinity', () => {
+  const movieSpec = { mediaType: 'movie', name: 'Dune', nameZh: '沙丘', seasonNumber: null, releaseYear: '2026', episodes: '' };
+  const rulePrefer4k = makeRule({
+    id: 'rule-4k-first',
+    jellyfinLibraryType: 'movie',
+    resourceTypes: ['movie'],
+    qbCategory: 'movies',
+    selectedOptions: { resolution: ['2160p', '1080p'], dynamicRange: ['dv', 'hdr'] },
+  });
+  const rulePrefer1080 = makeRule({
+    id: 'rule-1080-first',
+    jellyfinLibraryType: 'movie',
+    resourceTypes: ['movie'],
+    qbCategory: 'movies',
+    selectedOptions: { resolution: ['1080p', '2160p'] },
+  });
+
+  const item1080Hdr = {
+    feed: { uid: 'a', name: 'Feed a' },
+    article: { id: 'm-1080', title: 'Dune 1080p HDR', date: '2026-12-31T10:00:00Z', torrentURL: 'https://example.invalid/m-1080' },
+    analysis: { ...analysis, ...movieSpec, resolution: '1080p', videoCodec: 'H265', dynamicRanges: ['HDR'] },
+  };
+  const item2160Hdr = {
+    feed: { uid: 'a', name: 'Feed a' },
+    article: { id: 'm-2160-hdr', title: 'Dune 2160p HDR', date: '2026-12-31T09:00:00Z', torrentURL: 'https://example.invalid/m-2160-hdr' },
+    analysis: { ...analysis, ...movieSpec, resolution: '2160p', videoCodec: 'H264', dynamicRanges: ['HDR'] },
+  };
+  const item2160DvHdr = {
+    feed: { uid: 'a', name: 'Feed a' },
+    article: { id: 'm-2160-dv', title: 'Dune 2160p DV HDR', date: '2026-12-31T08:00:00Z', torrentURL: 'https://example.invalid/m-2160-dv' },
+    analysis: { ...analysis, ...movieSpec, resolution: '2160p', videoCodec: 'H264', dynamicRanges: ['DV', 'HDR'] },
+  };
+
+  // 1. ['2160p', '1080p'] + ['dv', 'hdr']：未选的 videoCodec/audioCodec/releaseGroup 并列为 0，多动态范围取最小命中下标 0（DV 胜过更新发布的 HDR）
+  assert.deepEqual(computeRuleSpecPriority(item2160DvHdr.analysis, rulePrefer4k.selectedOptions, options), [0, 0, 0, 0, 0]);
+  assert.deepEqual(computeRuleSpecPriority(item2160Hdr.analysis, rulePrefer4k.selectedOptions, options), [0, 0, 0, 0, 1]);
+  const plan4k = planRssDownloads(
+    [item1080Hdr, item2160Hdr, item2160DvHdr].map(c => evaluateRssCandidateWithRules(c, [rulePrefer4k], options, categories)),
+    [],
+    [],
+  );
+  assert.equal(plan4k.pending.length, 1);
+  assert.equal(plan4k.pending[0].title, 'Dune 2160p DV HDR');
+
+  // 2. 相反保存顺序 ['1080p', '2160p']（未限制 dynamicRange 时动态范围并列为 0）：1080p 下标 0 优先于 2160p 下标 1
+  const plan1080 = planRssDownloads(
+    [item2160DvHdr, item1080Hdr].map(c => evaluateRssCandidateWithRules(c, [rulePrefer1080], options, categories)),
+    [],
+    [],
+  );
+  assert.equal(plan1080.pending.length, 1);
+  assert.equal(plan1080.pending[0].title, 'Dune 1080p HDR');
+
+  // 3. 媒体库亲和切换时，按实际生效的亲和规则 selectedOptions 顺序择优（库 B 偏好 ['1080p', '2160p']，覆盖更高排位库 A 的 ['2160p', '1080p']）
+  const libA = 'a'.repeat(32);
+  const libB = 'b'.repeat(32);
+  const seriesRuleA = makeRule({
+    id: 'series-a',
+    sortOrder: 10,
+    jellyfinLibraryId: libA,
+    selectedOptions: { resolution: ['2160p', '1080p'] },
+  });
+  const seriesRuleB = makeRule({
+    id: 'series-b',
+    sortOrder: 20,
+    jellyfinLibraryId: libB,
+    selectedOptions: { resolution: ['1080p', '2160p'] },
+  });
+  const rulesById = new Map([[seriesRuleA.id, seriesRuleA], [seriesRuleB.id, seriesRuleB]]);
+  const existingOnB = [{
+    id: 'tracked-on-b',
+    type: 'series',
+    name: 'North Shore',
+    nameZh: null,
+    releaseYear: '2026',
+    seasonNumber: '02',
+    isEnded: false,
+    createdAt: null,
+    endedAt: null,
+    status: 'active',
+    statusUpdatedAt: null,
+    cleanupNote: null,
+    mixedDir: null,
+    rootDir: null,
+    description: null,
+    ruleId: 'series-b',
+  }];
+  const ep8in4k = evaluateRssCandidateWithRules(entry('EP8-4K', 'a', { resolution: '2160p', episodes: '08' }), [seriesRuleA, seriesRuleB], options, categories);
+  const ep8in1080 = evaluateRssCandidateWithRules(entry('EP8-1080', 'a', { resolution: '1080p', episodes: '08' }), [seriesRuleA, seriesRuleB], options, categories);
+  const affinityPlan = planRssDownloads([ep8in4k, ep8in1080], existingOnB, [], [], undefined, rulesById);
+  assert.equal(affinityPlan.pending.length, 1);
+  assert.equal(affinityPlan.pending[0].title, 'EP8-1080');
 });
 
 test('multi-rule evaluation enforces OR within category, AND across categories, requiredKeywords, blockedWords, and priority order', () => {

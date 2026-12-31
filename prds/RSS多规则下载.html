@@ -448,12 +448,12 @@
     <header>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v1.10</code></span>
-        <span><strong>文档状态：</strong><span class="pill pill-ok">已确认</span></span>
-        <span><strong>最后更新：</strong><time datetime="2026-12-31">2026-12-31</time></span>
+        <span><strong>当前版本：</strong><code>v1.11</code></span>
+        <span><strong>文档状态：</strong><span class="pill pill-ok">已实现</span></span>
+        <span><strong>最后更新：</strong><time datetime="2027-01-01">2027-01-01</time></span>
       </div>
       <h1>RSS 下载 · 多规则引擎与多源适配</h1>
-      <p>将「RSS 下载」由单一全局规则升级为按优先级排序的多规则下载引擎：每条规则绑定 1 个目标 Jellyfin 媒体库（读取电影库 <code>movies</code> 或剧集库 <code>tvshows</code> 类型，自动过滤可选的「剧集 / 综艺 / 电影 / 成人 (AV)」资源类型）、绑定 <strong>1 个统一的 qBittorrent 分类（<code>qb_category</code>，剧集分集与全集依托 <code>mixed_dir</code> 与 <code>root_dir</code> 同分类物理隔离）</strong>及显式选定的 RSS 订阅源，并支持独立设置技术参数、必含关键词、附加屏蔽词、最低年份、综艺策略与完结保留天数；同时针对新增的 M-Team 订阅源样例（<code>mteam-torrentrss.xml</code>）完成全方位标题解析、动态签名 URL 稳定去重与成人资源<strong>纯正则提取明确番号（全链路严禁调用 AI）</strong>全文件下载适配。</p>
+      <p>将「RSS 下载」由单一全局规则升级为按优先级排序的多规则下载引擎：每条规则绑定 1 个目标 Jellyfin 媒体库（读取电影库 <code>movies</code> 或剧集库 <code>tvshows</code> 类型，自动过滤可选的「剧集 / 综艺 / 电影 / 成人 (AV)」资源类型）、绑定 <strong>1 个统一的 qBittorrent 分类（<code>qb_category</code>，剧集分集与全集依托 <code>mixed_dir</code> 与 <code>root_dir</code> 同分类物理隔离）</strong>及显式选定的 RSS 订阅源，支持通过<strong>五类下拉多选标签按保存数组顺序决定同作品多版本择优优先级</strong>（无需全局技术参数优先级字段），并支持独立设置必含关键词、附加屏蔽词、最低年份、综艺策略与完结保留天数；同时针对新增的 M-Team 订阅源样例（<code>mteam-torrentrss.xml</code>）完成全方位标题解析、动态签名 URL 稳定去重与成人资源<strong>纯正则提取明确番号（全链路严禁调用 AI）</strong>全文件下载适配。</p>
       <div class="doc-links">
         <strong>关联文档与样例：</strong>
         <a href="./RSS 下载.html">RSS 下载.html</a> ·
@@ -493,9 +493,17 @@
             </thead>
             <tbody>
               <tr>
+                <th scope="row"><code>v1.11</code></th>
+                <td>2027-01-01</td>
+                <td><span class="pill pill-ok">已实现</span></td>
+                <td>
+                  移除全局技术参数优先级字段并升级为<strong>规则级下拉多选标签按保存顺序择优 + 只读「媒体参数」字典页签</strong>：① 新增显式可逆迁移移除 <code>media_technical_options.priority</code> 列（保留已执行迁移原记录），<code>media_technical_options</code> 纯粹作为自动收录的技术参数字典与全局公共屏蔽词存储，<code>GET / PUT /api/rss/download/preferences</code> 同步移除 <code>priority</code> 字段与 <code>priorities</code> 更新载荷；② 新建/编辑规则抽屉中的五类媒体技术参数（分辨率、视频编码、音频编码、压制组、动态范围）由平铺复选框改为 <strong>5 个标准下拉多选标签选择器（<code>Select mode="multiple"</code>，不加 <code>1·</code> 序号前缀、不支持拖拽排序）</strong>，严格按用户点选保存的数组顺序持久化至 <code>rss_download_rules.selected_options</code>；③ 同批次多版本择优由全局优先级改为按命中规则（含媒体库亲和切换后的生效规则）<code>selected_options</code> 各分类数组下标比较（下标 <code>0</code> 最优、未限制分类并列、多动态范围取最小命中下标）；④ 保留「媒体参数」页签为<strong>只读参数字典展示</strong>（保留「识别标题」测试与参数收录入口，移除优先级输入框与「保存优先级」按钮）。
+                </td>
+              </tr>
+              <tr>
                 <th scope="row"><code>v1.10</code></th>
                 <td>2026-12-31</td>
-                <td><span class="pill pill-ok">已确认</span></td>
+                <td><span class="pill pill-ok">已实现</span></td>
                 <td>
                   收敛表结构冗余并建立 <strong>qBittorrent Auto TMM 分类目录迁移 + 媒体识别检查联动清理收尾机制</strong>：① 精简两张存量表结构：<code>rss_media</code> 仅保留 <code>rule_id</code>（带索引 <code>IX_rss_media_rule_id</code>，移除 <code>FK_rss_media_rule</code>、<code>jellyfin_library_id</code>、<code>jellyfin_library_name</code>），<code>rss_downloads</code> 不新增任何列（移除 <code>rule_id</code>、<code>FK_rss_downloads_rule</code>、<code>qb_category</code>，仅扩展 <code>type = 'av'</code>），以 <code>rss_media.rule_id -&gt; rss_download_rules</code> 作为唯一事实源；② 增加规则引用保护与类型保护：规则下仍有 <code>rss_media</code> 引用时禁止直接删除规则且禁止跨资源大类修改；③ 所有纳管种子统一开启 qBittorrent <strong>自动 Torrent 管理（Auto TMM）</strong>（手动导入种子若未开启则自动补开）；修改规则 <code>qb_category</code> 时同步对关联存活受管种子执行 <code>setAutoManagement(true) + setCategory(newCategory)</code> 触发自动移动，并将已完成种子的旧路径快照记入 Redis，交由「媒体识别定时/手动检查」统一检测移动落定、防重叠清理 Jellyfin 旧条目与旧识别记录并自动刷新识别新路径（无需独立秒级轮询）。
                 </td>
@@ -615,8 +623,8 @@
               </tr>
               <tr>
                 <th scope="row">画质与无规格资源筛选</th>
-                <td>4K 电影要求严格匹配 <code>2160p + DV/HDR</code>，日常短剧放宽至 <code>1080p</code>，而 M-Team 成人 (AV) 标题不含年份与分辨率/编码标签，强制校验技术参数会导致无法匹配。</td>
-                <td>全局共用<strong>技术参数字典（含默认优先级）</strong>与<strong>公共屏蔽词</strong>；每条规则独立勾选技术参数（AV 规则允许技术参数留空不限），并支持<strong>必含关键词</strong>、附加屏蔽词、最低年份、综艺策略与完结保留天数。</td>
+                <td>4K 电影要求严格匹配 <code>2160p + DV/HDR</code>，日常短剧放宽至 <code>1080p</code>，而 M-Team 成人 (AV) 标题不含年份与分辨率/编码标签，强制校验技术参数会导致无法匹配；全局单一参数优先级也无法表达不同规则的差异化偏好顺序。</td>
+                <td>全局共用<strong>只读技术参数字典</strong>与<strong>公共屏蔽词</strong>；每条规则通过下拉多选标签独立选择技术参数并<strong>直接按所选标签的保存数组顺序决定本规则内多版本择优优先级</strong>（AV 规则允许留空不限），同时支持<strong>必含关键词</strong>、附加屏蔽词、最低年份、综艺策略与完结保留天数。</td>
               </tr>
               <tr>
                 <th scope="row">M-Team 源兼容与后续清理</th>
@@ -643,7 +651,7 @@
             <tbody>
               <tr>
                 <th scope="row">管理员</th>
-                <td>创建、编辑、排序、复制、启停、删除下载规则；执行全局或单规则判定预览；维护全局技术参数优先级、公共配置及下载记录生命周期操作。</td>
+                <td>创建、编辑、排序、复制、启停、删除下载规则；执行全局或单规则判定预览；查看只读技术参数字典并测试识别标题；维护全局公共配置及下载记录生命周期操作。</td>
                 <td>常规请求通过 Redis 校验管理员会话；所有写请求（<code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code>）须携带 <code>X-Media-Workflow-Request: 1</code>。</td>
               </tr>
               <tr>
@@ -763,8 +771,8 @@
                 <td>控制整个 RSS 自动下载模块的后台扫描、队列下发与整季替换；与「定时任务」中的 <code>rss.scan</code> 保持双向同步。</td>
               </tr>
               <tr>
-                <td><strong>技术参数字典与默认优先级</strong><br><code>media_technical_options</code></td>
-                <td>识别发现的新技术参数统一写入全局字典。「媒体参数」页签专职维护各参数的<strong>全局优先级数值</strong>（越小越优先），同集、同片或同番号多版本择优统一按此优先级比较。</td>
+                <td><strong>只读技术参数字典</strong><br><span class="ver-badge v11">v1.11 精简</span> <code>media_technical_options</code></td>
+                <td>标题识别发现的新技术参数自动沉淀写入全局字典（无 <code>priority</code> 列，按 <code>category ASC, value ASC</code> 稳定排序）。「媒体参数」页签作为<strong>只读字典视图</strong>展示五类已收录参数标签，并保留「识别标题」测试与收录入口，不再维护全局参数优先级。</td>
               </tr>
               <tr>
                 <td><strong>公共屏蔽词</strong> <code>blockedWords</code></td>
@@ -772,7 +780,7 @@
               </tr>
               <tr>
                 <td><strong>全局执行参数</strong></td>
-                <td>包含向 qBittorrent 提交种子的全局限速间隔 <code>queueAddIntervalSeconds</code>（默认 10 秒）、剧集/综艺选文件时的「过滤预告/花絮/样片」开关 <code>excludeExtraVideos</code>（默认开启），以及关联规则已被删除（<code>rule_id = null</code>）时的兜底完结保留天数 <code>retentionDays</code>（默认 60 天）。</td>
+                <td>包含向 qBittorrent 提交种子的全局限速间隔 <code>queueAddIntervalSeconds</code>（默认 10 秒）、剧集/综艺选文件时的「过滤预告/花絮/样片」开关 <code>excludeExtraVideos</code>（默认开启），以及无关联规则时的兜底完结保留天数 <code>retentionDays</code>（默认 60 天）。</td>
               </tr>
               <tr>
                 <th scope="row" rowspan="6">单条规则独立层</th>
@@ -784,8 +792,8 @@
                 <td>可选，标签式维护，区分大小写子串匹配。命中任意一个附加屏蔽词（如 <code>水印</code>、<code>有碼</code>）仅跳过当前规则，不影响后续其他规则匹配。</td>
               </tr>
               <tr>
-                <td><strong>技术参数勾选</strong><br><code>selectedOptions</code></td>
-                <td>从全局五类技术参数字典中勾选。同类内 OR、跨已选类别 AND、未选类别不限。<strong>剧集/综艺规则及常规「电影」规则至少须勾选 1 项；「成人 (AV)」单选规则允许全部留空（不限）</strong>。</td>
+                <td><strong>技术参数下拉选择与顺序择优</strong><br><span class="ver-badge v11">v1.11 升级</span> <code>selectedOptions</code></td>
+                <td>五类参数（分辨率、视频编码、音频编码、压制组、动态范围）统一采用标准<strong>下拉多选标签控件（<code>Select mode="multiple"</code>，不加序号前缀、不加拖拽排序）</strong>。准入上同类内 OR、跨已选类别 AND、未选类别不限；<strong>保存的标签数组先后顺序直接决定本规则内同作品多版本的择优优先级（越先选入、数组下标越小的参数优先级越高）</strong>。剧集/综艺规则及常规「电影」规则至少须选择 1 项；「成人 (AV)」单选规则允许全部留空（不限）。</td>
               </tr>
               <tr>
                 <td><strong>最低发行年份</strong> <code>minReleaseYear</code></td>
@@ -806,7 +814,7 @@
         <h3>4. 多规则优先级、首条命中与作品媒体库亲和</h3>
         <ol>
           <li><strong>规则显式排序与首条命中</strong>：所有启用规则按 <code>sortOrder</code> 升序依次评估同一篇文章；因订阅源、关键词、资源类型、年份或技术参数不匹配时继续尝试下一条规则；一旦命中首条可用规则即归属该规则及其 <code>qbCategory</code>，<strong>绝不被低优先级规则重复下载</strong>。</li>
-          <li><strong>同批择优顺序</strong>：同一扫描批次内同一作品（同剧集集号、同电影或同 AV 番号）出现多条命中文章时，按 <code>整季候选优先 → 命中规则优先级（sortOrder 越小越优先） → 全局技术参数优先级 → 发布时间</code> 择优保留 1 条入库，其余标记 <code>duplicate</code>。</li>
+          <li><strong>同批择优顺序（v1.11 按规则保存数组顺序择优）</strong>：同一扫描批次内同一作品（同剧集集号、同电影或同 AV 番号）出现多条命中文章时，按 <code>整季候选优先 → 实际生效规则优先级（sortOrder 越小越优先） → 生效规则 selectedOptions 保存数组顺序优先级 → 发布时间（越新越优先） → 文章 ID</code> 择优保留 1 条入库，其余标记 <code>duplicate</code>。其中 <code>selectedOptions</code> 数组顺序优先级按固定五维向量 <code>[resolution, videoCodec, audioCodec, releaseGroup, dynamicRange]</code> 逐维比较：若生效规则在该类别未选任何标签（不限制该类别），所有候选在该维度并列记为 <code>0</code>；若已选标签数组为 <code>[v0, v1, ...]</code>，取候选作品实际参数命中的最小数组下标（下标 <code>0</code> 优于 <code>1</code>；如文章同时含 <code>DV</code> 与 <code>HDR</code> 多个动态范围标签，取命中的最小下标）；当既有追更作品因媒体库亲和切换至同库规则时，同步采用该生效亲和规则的 <code>selectedOptions</code> 数组顺序计算优先级。</li>
           <li><strong>已入库作品的媒体库亲和（v1.10 事实源收敛）</strong>：作品首次入库在 <code>rss_media</code> 写入归属 <code>rule_id</code>，不再冗余快照媒体库列；后续新分集或整季包通过 <code>rss_media.rule_id -&gt; rss_download_rules.jellyfin_library_id</code> 实时派生目标媒体库并校验亲和性（仅允许由绑定同一 <code>jellyfin_library_id</code> 的启用规则续追），队列投递同样统一读取所属作品规则当前的 <code>qb_category</code>，确保同季分集始终落入同一分类保存目录。</li>
         </ol>
 
@@ -970,8 +978,8 @@
       </section>
 
       <section id="data-model">
-        <h2>数据模型与表结构 <span class="ver-badge">v1.0</span> <span class="ver-badge v12">v1.9 纯净化</span></h2>
-        <p>保持 TypeORM <code>synchronize: false</code>，新增一个显式迁移文件 <code>&lt;13位毫秒时间戳&gt;_upgrade_rss_download_multi_rules.ts</code>，完整支持升级（<code>up</code>）与隔离库回退（<code>down</code>）。<strong>不做旧单规则数据自动转换或存量记录回填</strong>（生产环境部署前全量备份，部署后另行处理存量数据）。</p>
+        <h2>数据模型与表结构 <span class="ver-badge">v1.0</span> <span class="ver-badge v12">v1.9 纯净化</span> <span class="ver-badge v11">v1.11 移除 priority</span></h2>
+        <p>保持 TypeORM <code>synchronize: false</code>，遵循「已执行迁移保留原记录，后续结构变化新增显式迁移」规范：多规则基线迁移 <code>1798704510591_upgrade_rss_download_multi_rules.ts</code> 保持不变，<code>v1.11</code> 新增独立显式可逆迁移 <code>&lt;13位毫秒时间戳&gt;_drop_media_technical_option_priority.ts</code> 纯粹移除 <code>media_technical_options.priority</code> 列，完整支持升级（<code>up</code>）与隔离库回退（<code>down</code>），<strong>不做任何存量数据转换或新旧接口兼容兜底</strong>。</p>
 
         <h3>1. 新增下载规则表 <code>rss_download_rules</code></h3>
         <div class="table-wrap">
@@ -1035,9 +1043,9 @@
                 <td>单规则唯一绑定的 qBittorrent 保存分类名称（如 <code>tv</code>、<code>movies-4k</code>、<code>adult</code>）；剧集库的分集与全集共用此分类，依托 <code>mixed_dir</code> 与 <code>root_dir</code> 隔离目录。</td>
               </tr>
               <tr>
-                <th scope="row">已选技术参数<code>selected_options</code></th>
+                <th scope="row">已选技术参数 <span class="ver-badge v11">v1.11 顺序择优</span><code>selected_options</code></th>
                 <td><code>JSON NOT NULL</code></td>
-                <td>结构为 <code>{"resolution":["2160p"],"videoCodec":["hevc"]}</code>；包含 <code>"av"</code> 的规则允许为 <code>{}</code>（不限技术参数）。</td>
+                <td>结构为 <code>{"resolution":["2160p","1080p"],"videoCodec":["H.265","H.264"]}</code>；去重时严格保留用户下拉点选的原始数组顺序（不重排），<strong>数组下标越小代表该规则内同作品多版本择优优先级越高</strong>；包含 <code>"av"</code> 的规则允许为 <code>{}</code>（不限技术参数）。</td>
               </tr>
               <tr>
                 <th scope="row">必含关键词 <span class="ver-badge v11">v1.1</span><code>required_keywords</code></th>
@@ -1099,6 +1107,13 @@
                 </td>
                 <td>不再在下载记录上冗余存储 <code>rule_id</code> 或 <code>qb_category</code>，统一通过 <code>media_id -&gt; rss_media.rule_id -&gt; rss_download_rules</code> 读取目标 <code>qb_category</code>；动态签名 URL 去重通过 <code>canonicalTorrentUrl</code> 统一规范化查重。</td>
               </tr>
+              <tr>
+                <th scope="row"><code>media_technical_options</code> <span class="ver-badge v11">v1.11</span></th>
+                <td>
+                  新增显式迁移<strong>移除 <code>priority</code> 列</strong>（<code>ALTER TABLE media_technical_options DROP COLUMN priority</code>；<code>down</code> 回退恢复 <code>priority INT UNSIGNED NOT NULL DEFAULT 100 AFTER aliases</code>）
+                </td>
+                <td>保留 <code>category, value, display_name, aliases, enabled</code>（联合主键 <code>(category, value)</code>）；五类技术参数作为全局只读字典（按 <code>category ASC, value ASC</code> 读取），<code>category = 'blockedWord'</code> 继续承载全局公共屏蔽词。</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -1129,8 +1144,8 @@
               </tr>
               <tr>
                 <th scope="row"><code>POST /api/rss/download/rules</code><br><code>PUT /api/rss/download/rules/:ruleId</code></th>
-                <td>新增 (v1.10)</td>
-                <td>新建或编辑下载规则。强制校验 <code>jellyfinLibraryId</code>、<code>qbCategory</code> 非空有效且 <code>feeds</code> 至少选 1 个订阅源；剧集库允许 <code>series</code>/<code>variety</code> 多选，电影库仅允许 <code>["movie"]</code> 或 <code>["av"]</code> 单选；非 <code>av</code> 规则至少勾选 1 项技术参数。编辑规则时若已有 <code>rss_media</code> 引用则禁止跨资源大类切换；<strong>若修改了 <code>qbCategory</code>，同步校验新分类存在于 qBittorrent，对关联存活受管种子调用 <code>setAutoManagement(true) + setCategory(newCategory)</code> 触发目录自动移动，并将已完成种子旧路径快照记入 Redis 待下次媒体识别检查收尾清理</strong>。</td>
+                <td>新增 (v1.10)<br>增强 (v1.11)</td>
+                <td>新建或编辑下载规则。强制校验 <code>jellyfinLibraryId</code>、<code>qbCategory</code> 非空有效且 <code>feeds</code> 至少选 1 个订阅源；剧集库允许 <code>series</code>/<code>variety</code> 多选，电影库仅允许 <code>["movie"]</code> 或 <code>["av"]</code> 单选；非 <code>av</code> 规则至少选择 1 项技术参数，且<strong><code>selectedOptions</code> 各分类数组去重后严格按前端提交顺序原样保存，作为本规则内多版本择优顺序</strong>。编辑规则时若已有 <code>rss_media</code> 引用则禁止跨资源大类切换；<strong>若修改了 <code>qbCategory</code>，同步校验新分类存在于 qBittorrent，对关联存活受管种子调用 <code>setAutoManagement(true) + setCategory(newCategory)</code> 触发目录自动移动，并将已完成种子旧路径快照记入 Redis 待下次媒体识别检查收尾清理</strong>。</td>
               </tr>
               <tr>
                 <th scope="row"><code>PATCH /api/rss/download/rules/:ruleId/state</code><br><code>PUT /api/rss/download/rules/order</code><br><code>DELETE /api/rss/download/rules/:ruleId</code></th>
@@ -1139,8 +1154,8 @@
               </tr>
               <tr>
                 <th scope="row"><code>GET / PUT /api/rss/download/preferences</code></th>
-                <td>重构收敛</td>
-                <td>管理全局公共设置（<code>enabled</code>、<code>queueAddIntervalSeconds</code>、<code>excludeExtraVideos</code>、兜底 <code>retentionDays</code>、公共 <code>blockedWords</code>）及全局技术参数字典优先级 <code>priorities</code>。</td>
+                <td>精简 (v1.11)</td>
+                <td><code>GET</code> 返回全局公共设置（<code>enabled</code>、<code>queueAddIntervalSeconds</code>、<code>excludeExtraVideos</code>、兜底 <code>retentionDays</code>、公共 <code>blockedWords</code>）及只读五类技术参数字典 <code>options</code>（<strong>不再包含 <code>priority</code> 字段</strong>，按 <code>category ASC, value ASC</code> 排序）；<code>PUT</code> 仅接收并更新全局公共设置与公共 <code>blockedWords</code>（<strong>移除 <code>priorities</code> 入参</strong>）。</td>
               </tr>
               <tr>
                 <th scope="row"><code>POST /api/rss/download/preview</code></th>
@@ -1285,7 +1300,7 @@
           <figcaption>图 2：同一个 M-Team 聚合订阅源通过多条规则分别路由电影、剧集/综艺与成人 (AV) 至各自的 Jellyfin 媒体库与 qBittorrent 分类。</figcaption>
         </figure>
 
-        <h3>2. 新建 / 编辑规则抽屉 · 按 Jellyfin 媒体库与资源类型动态联动对比 <span class="ver-badge v12">v1.7 统一单分类</span></h3>
+        <h3>2. 新建 / 编辑规则抽屉 · 按 Jellyfin 媒体库与资源类型动态联动对比 <span class="ver-badge v12">v1.7 统一单分类</span> <span class="ver-badge v11">v1.11 下拉标签顺序择优</span></h3>
         <div class="mock-triple">
           <figure class="mock">
             <div class="mock-top">
@@ -1307,8 +1322,10 @@
                 <div><span class="mock-label">RSS 订阅源 *（必选，可多选）</span><div class="mock-input"><span class="pill pill-gray">M-Team ×</span> <span class="pill pill-gray">HDSky ×</span> <span class="pill pill-gray">HHClub ×</span></div></div>
               </div>
               <div class="form-group">
-                <div class="form-group-title">3. 筛选与策略</div>
-                <div><span class="mock-label">技术参数 *（至少选 1 项）</span><div class="mock-input"><code>2160p</code> <code>1080p</code> · <code>HEVC</code></div></div>
+                <div class="form-group-title">3. 筛选与策略（五类下拉多选标签，按选择先后顺序决定优先级）</div>
+                <div><span class="mock-label">分辨率（未选不限）</span><div class="mock-input"><span class="pill pill-gray">2160p ×</span> <span class="pill pill-gray">1080p ×</span> <span class="muted" style="float:right">▾</span></div></div>
+                <div><span class="mock-label">视频编码（未选不限）</span><div class="mock-input"><span class="pill pill-gray">H.265 ×</span> <span class="pill pill-gray">H.264 ×</span> <span class="muted" style="float:right">▾</span></div></div>
+                <div><span class="mock-label">音频编码 / 压制组 / 动态范围</span><div class="mock-input"><span class="muted">下拉多选标签，留空不限制该维度 ▾</span></div></div>
                 <div><span class="mock-label">必含关键词（可选，满足任一即可）</span><div class="mock-input"><span class="muted">留空不限制（回车添加标签）</span></div></div>
                 <div><span class="mock-label">规则附加屏蔽词（可选）</span><div class="mock-input"><span class="muted">留空不限制</span></div></div>
                 <div><span class="mock-label">新综艺策略</span><div class="mock-input">收录待追更（默认）</div></div>
@@ -1318,7 +1335,7 @@
                 </div>
               </div>
             </div>
-            <figcaption>图 3a：剧集库展示「剧集 / 综艺」及单一 qB 分类（依托 <code>mixed_dir</code> 与 <code>root_dir</code> 隔离分集与全集）。</figcaption>
+            <figcaption>图 3a：剧集库规则采用下拉多选标签选择技术参数（不加序号前缀与拖拽），先选 <code>2160p</code> 后选 <code>1080p</code> 即表示 <code>2160p</code> 优先于 <code>1080p</code>。</figcaption>
           </figure>
 
           <figure class="mock">
@@ -1341,8 +1358,9 @@
                 <div><span class="mock-label">RSS 订阅源 *（必选，可多选）</span><div class="mock-input"><span class="pill pill-gray">M-Team ×</span> <span class="pill pill-gray">HDSky ×</span></div></div>
               </div>
               <div class="form-group">
-                <div class="form-group-title">3. 筛选与策略</div>
-                <div><span class="mock-label">技术参数 *（至少选 1 项）</span><div class="mock-input"><code>2160p</code> · <code>HEVC</code> · <code>DV</code> <code>HDR</code></div></div>
+                <div class="form-group-title">3. 筛选与策略（五类下拉多选标签，至少选 1 项）</div>
+                <div><span class="mock-label">分辨率 / 视频编码</span><div class="mock-input"><span class="pill pill-gray">2160p ×</span> · <span class="pill pill-gray">H.265 ×</span> <span class="muted" style="float:right">▾</span></div></div>
+                <div><span class="mock-label">动态范围（按选择顺序择优）</span><div class="mock-input"><span class="pill pill-gray">DV ×</span> <span class="pill pill-gray">HDR ×</span> <span class="muted" style="float:right">▾</span></div></div>
                 <div><span class="mock-label">必含关键词（可选，满足任一即可）</span><div class="mock-input"><span class="muted">留空不限制（如 中字 / 特效字幕）</span></div></div>
                 <div><span class="mock-label">规则附加屏蔽词（可选）</span><div class="mock-input"><span class="pill pill-err">CAM ×</span></div></div>
                 <div class="form-row-2">
@@ -1351,7 +1369,7 @@
                 </div>
               </div>
             </div>
-            <figcaption>图 3b：电影库采用「电影 / 成人 (AV)」单选与单一 qB 分类，单选「电影」时技术参数必选。</figcaption>
+            <figcaption>图 3b：电影库单选「电影」时五类技术参数下拉框至少选 1 项，动态范围保存为 <code>["DV","HDR"]</code> 时杜比视界版本优先。</figcaption>
           </figure>
 
           <figure class="mock">
@@ -1374,8 +1392,8 @@
                 <div><span class="mock-label">RSS 订阅源 *（必选，可多选）</span><div class="mock-input"><span class="pill pill-gray">M-Team - TP ×</span></div></div>
               </div>
               <div class="form-group">
-                <div class="form-group-title">3. 筛选与策略</div>
-                <div><span class="mock-label">技术参数（可选，留空表示不限）</span><div class="mock-input"><span class="muted">留空不限（兼容无编码标记标题）</span></div></div>
+                <div class="form-group-title">3. 筛选与策略（五类下拉多选标签，AV 可全部留空）</div>
+                <div><span class="mock-label">五类技术参数下拉框（可选）</span><div class="mock-input"><span class="muted">全部留空不限（兼容无编码标记标题） ▾</span></div></div>
                 <div><span class="mock-label">必含关键词（可选，满足任一即可）</span><div class="mock-input"><span class="pill pill-ok">中字 ×</span> <span class="pill pill-ok">中文字幕 ×</span></div></div>
                 <div><span class="mock-label">规则附加屏蔽词（可选）</span><div class="mock-input"><span class="pill pill-err">VR ×</span></div></div>
                 <div class="form-row-2">
@@ -1384,14 +1402,44 @@
                 </div>
               </div>
             </div>
-            <figcaption>图 3c：在 Jellyfin 电影库下勾选「成人 (AV)」时，表单结构一致，免除技术参数必选且仅在正则提取到明确番号时下载。</figcaption>
+            <figcaption>图 3c：在 Jellyfin 电影库下单选「成人 (AV)」时，五个下拉选择框允许全部留空且仅在正则提取到明确番号时下载。</figcaption>
           </figure>
         </div>
 
-        <h3>3.「下载记录」与手机端视图更新 <span class="ver-badge v11">v1.1 更新</span></h3>
+        <h3>3. 只读「媒体参数」字典页签、「下载记录」与手机端视图 <span class="ver-badge v11">v1.11 只读字典</span></h3>
+        <figure class="mock">
+          <div class="mock-top">
+            <div><strong>「媒体参数」页签（v1.11 只读参数字典 + 识别标题测试）</strong></div>
+            <div class="mock-actions">
+              <span class="btn">识别标题</span>
+            </div>
+          </div>
+          <div class="mock-body">
+            <div class="muted">系统在识别 RSS 标题时自动收录新发现的技术参数；各下载规则通过下拉多选标签的保存先后顺序决定版本择优优先级，此处仅作只读查阅。</div>
+            <div class="form-row-2">
+              <div class="rule-card">
+                <div class="mock-row"><strong>分辨率</strong><span class="muted">3 项</span></div>
+                <div class="mock-actions"><span class="pill pill-gray">1080p</span><span class="pill pill-gray">2160p</span><span class="pill pill-gray">720p</span></div>
+              </div>
+              <div class="rule-card">
+                <div class="mock-row"><strong>视频编码</strong><span class="muted">3 项</span></div>
+                <div class="mock-actions"><span class="pill pill-gray">AV1</span><span class="pill pill-gray">H.264</span><span class="pill pill-gray">H.265</span></div>
+              </div>
+              <div class="rule-card">
+                <div class="mock-row"><strong>音频编码</strong><span class="muted">6 项</span></div>
+                <div class="mock-actions"><span class="pill pill-gray">AAC</span><span class="pill pill-gray">AC3</span><span class="pill pill-gray">DDP</span><span class="pill pill-gray">DTS</span><span class="pill pill-gray">FLAC</span><span class="pill pill-gray">TrueHD</span></div>
+              </div>
+              <div class="rule-card">
+                <div class="mock-row"><strong>动态范围</strong><span class="muted">4 项</span></div>
+                <div class="mock-actions"><span class="pill pill-gray">DV</span><span class="pill pill-gray">HDR</span><span class="pill pill-gray">HDR10+</span><span class="pill pill-gray">SDR</span></div>
+              </div>
+            </div>
+          </div>
+          <figcaption>图 3d：「媒体参数」页签保留为只读字典视图，移除优先级数字输入框与「保存优先级」按钮，保留「识别标题」测试入口。</figcaption>
+        </figure>
         <ul>
           <li><strong>「下载记录」类型筛选扩展</strong>：顶部分段筛选扩展为 <code>全部 | 剧集 | 综艺 | 电影 | 成人(AV)</code>，并支持按归属的 Jellyfin 媒体库过滤；成人 (AV) 条目主行展示大写番号（如 <code>DSOD-151</code>）与玫红色 <span class="pill pill-av">成人 (AV)</span> 标签，副行展示可读片名摘要，搜索框支持按番号或标题关键词即时检索。</li>
-          <li><strong>「媒体参数」与「全局配置」收敛</strong>：「媒体参数」移除单规则启用开关，专职维护全局参数优先级与标题识别收录；「全局配置」收敛为自动下载总开关、添加间隔、过滤预告/花絮、历史默认保留天数、全局公共屏蔽词与定时调度只读摘要。</li>
+          <li><strong>「媒体参数」与「全局配置」收敛（v1.11）</strong>：「媒体参数」保留为只读五类技术参数字典标签展示并保留「识别标题」测试收录工具（无优先级输入与保存按钮）；「全局配置」收敛为自动下载总开关、添加间隔、过滤预告/花絮、历史默认保留天数、全局公共屏蔽词与定时调度只读摘要。</li>
         </ul>
 
         <div class="phone-grid">
@@ -1480,57 +1528,48 @@
       </section>
 
       <section id="steps">
-        <h2>交付步骤拆分 <span class="ver-badge v12">v1.10 更新</span></h2>
-        <p>按依赖关系拆分为 3 个可独立编译、测试与验证的交付步骤。每次仅执行已确认步骤，完成后汇报改动、验证结果与预览地址，确认后再进入下一步：</p>
+        <h2>交付步骤拆分 <span class="ver-badge v11">v1.11 增量交付</span></h2>
+        <p><code>v1.10</code> 多规则基线已完成交付并部署生产。针对本次 <code>v1.11</code> 增量需求（移除 <code>media_technical_options.priority</code>、技术参数改下拉多选标签按保存顺序择优、「媒体参数」页签改为只读），按依赖拆分为 2 个可独立验证的步骤。每次只做已确认的步骤，完成后汇报实际改动、验证结果与预览地址，确认后再进入下一步：</p>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th scope="col" style="width:16%">步骤</th>
+                <th scope="col" style="width:18%">步骤</th>
                 <th scope="col" style="width:48%">交付内容</th>
                 <th scope="col">验收条件与确认节点</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <th scope="row">步骤 1<br>数据库迁移、多规则模型与规则管理 API</th>
+                <th scope="row">步骤 1<br>数据库迁移移除 <code>priority</code> 列与后端按保存数组顺序择优改造</th>
                 <td>
-                  1. 新增显式迁移创建全非空必填约束的 <code>rss_download_rules</code>，精简扩展 <code>rss_media</code>（仅增无外键的 <code>rule_id</code> 列与索引，支持 <code>type = 'av'</code>）与 <code>rss_downloads</code>（不新增列，仅扩展 <code>type = 'av'</code>）。<br>
-                  2. 扩展 <code>GET /sources</code> 并行返回 Jellyfin 媒体库与 qB 订阅源/分类；实现规则 CRUD、启停、排序 API（含删除引用保护、已有记录跨资源大类保护，以及修改 <code>qb_category</code> 时联动 qB Auto TMM 分类迁移并写入 Redis 旧路径快照）。
+                  1. 新增显式可逆迁移 <code>&lt;13位毫秒时间戳&gt;_drop_media_technical_option_priority.ts</code> 移除 <code>media_technical_options.priority</code> 列（保留已执行迁移原记录）。<br>
+                  2. 更新 <code>MediaTechnicalOption</code> 实体、<code>TechnicalOption</code> 与 <code>RssDownloadPreferences</code> 模型；更新 <code>RssMediaCatalogService</code> 与 <code>RssDownloadPreferencesService</code>（移除 <code>priority</code> 字段读写及 <code>PUT /preferences</code> 的 <code>priorities</code> 入参，字典统一按 <code>category ASC, value ASC</code> 查询）。<br>
+                  3. 重构 <code>rss-download-match.ts</code> 择优算法：按生效规则（含媒体库亲和切换后的实际生效规则）<code>selectedOptions</code> 各分类数组下标计算 <code>specPriority</code>（未选分类并列为 <code>0</code>，多动态范围取最小命中下标）；确认规则创建/更新去重后严格原样保留 <code>selectedOptions</code> 数组顺序。
                 </td>
                 <td>
-                  在隔离数据库验证迁移 <code>up</code> / <code>down</code> 完整可逆；覆盖两类媒体库与资源类型联动校验、规则引用删除保护、<code>qb_category</code> 修改联动 qB Auto TMM 迁移与 Redis 快照登记单元测试，<code>pnpm lint</code> 与 <code>pnpm build</code> 全部通过。确认后进入步骤 2。
-                </td>
-              </tr>
-              <tr>
-                <th scope="row">步骤 2<br>M-Team 解析适配、多规则引擎与媒体识别收尾联动</th>
-                <td>
-                  1. 完成 M-Team 全套解析与去重增强（<code>canonicalTorrentUrl</code>、成人 AV 全入口零 AI 纯正则番号提取与无番号拦截、<code>E00</code> 先导片、<code>S01E07-S01E08</code> 连号、纯 <code>S01</code> 整季包、<code>MWeb</code> 括号年份、片名后缀清洗与音频/动态范围归一化）。<br>
-                  2. 重构全局偏好接口收敛与多规则匹配引擎（通过 <code>rss_media.rule_id -&gt; rule</code> 实时派生媒体库亲和与目标 <code>qbCategory</code>）；升级队列投递、手动导入（补开 Auto TMM、单分类自动区分四类记录）、按规则保留天数定向清理，并在「媒体识别定时/手动检查」前置集成分类迁移后的旧 Jellyfin 条目防重叠删除、旧识别记录置 <code>removed</code> 与新旧库刷新重识别收尾。
-                </td>
-                <td>
-                  使用 <code>mteam-torrentrss.xml</code>（30 条）、<code>hdsky-torrentrss.xml</code>、<code>hhclub-torrentrss.xml</code> 真实样例及分类迁移联动测试覆盖全流程；<code>pnpm --filter z-media-workflow-backend test</code>、隔离库集成测试、<code>pnpm lint</code> 与 <code>pnpm build</code> 全部通过。确认后进入步骤 3。
+                  在隔离数据库完整验证新增迁移的 <code>up</code>（移除 <code>priority</code> 列）与 <code>down</code>（恢复 <code>priority</code> 列）可逆；新增不同规则相反标签顺序（如规则 A <code>["2160p","1080p"]</code> vs 规则 B <code>["1080p","2160p"]</code>）、未选分类并列及媒体库亲和切换择优单测；<code>pnpm --filter z-media-workflow-backend test</code>、<code>pnpm lint</code> 与 <code>pnpm build</code> 全部通过。确认后进入步骤 2。
                 </td>
               </tr>
               <tr>
-                <th scope="row">步骤 3<br>前端多规则界面改造与浏览器全量验收</th>
+                <th scope="row">步骤 2<br>前端下拉多选标签控件、只读「媒体参数」页签改造与浏览器验收</th>
                 <td>
-                  1. 新增「下载规则」页签与「新建/编辑规则抽屉」（电影库/剧集库动态过滤资源类型、单一 <code>qbCategory</code> 分类选择、订阅源必选、必含关键词与附加屏蔽词、AV 技术参数可选及草稿实时预览）。<br>
-                  2. 重构「媒体参数」与「全局配置」页签；升级「下载中」「下载记录」（新增 <code>成人(AV)</code> 筛选与番号标签、媒体库筛选）及媒体详情抽屉。<br>
-                  3. 执行 <code>pnpm lint</code>、<code>pnpm build</code>、全量后端测试，并使用外部 Chrome 浏览器逐项实测桌面端与移动端交互。
+                  1. 重构新建/编辑规则抽屉中的技术参数选择器为 5 个标准下拉多选标签控件（<code>Select mode="multiple"</code>，支持搜索与一键清空，按点选先后顺序追加并保存标签数组，<strong>不加 <code>1·</code> 序号前缀、不支持拖拽排序</strong>）。<br>
+                  2. 重构「媒体参数」页签（<code>rss-media-parameters.tsx</code>、<code>page.tsx</code>、<code>rss-download-api.ts</code>）为只读五类参数标签字典视图，移除优先级数字输入框与「保存优先级」按钮，保留右上角「识别标题」测试与参数自动收录弹窗。<br>
+                  3. 对本地开发库 <code>z_media_workflow_develop</code> 执行迁移，运行 <code>pnpm lint</code>、<code>pnpm build</code>、<code>node scripts/smoke.mjs</code>，并通过外部 Chrome（Chrome DevTools）实测桌面端与手机端交互。
                 </td>
                 <td>
-                  对照下方验收标准逐项核对通过，交付改动清单、测试与浏览器验收结论及本地预览地址。
+                  对照下方验收标准逐项核对通过：规则抽屉点选不同顺序标签（如先 <code>1080p</code> 后 <code>2160p</code>）保存重开顺序严格一致且预览择优符合保存顺序；「媒体参数」页签只读无输入框且「识别标题」正常可用；桌面端与移动端无溢出报错。交付完整改动清单、测试与验收结论及本地预览地址。
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
-        <p class="note">本需求规格（<code>v1.10</code>）已完成确认定稿，按步骤 1 → 步骤 2 → 步骤 3 依次推进。</p>
+        <p class="note">本增量需求规格（<code>v1.11</code>）已对齐确认，待确认拆分的步骤后按步骤 1 → 步骤 2 依次推进。</p>
       </section>
 
       <section id="acceptance">
-        <h2>验收标准 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 扩展</span> <span class="ver-badge v12">v1.10 收敛</span></h2>
+        <h2>验收标准 <span class="ver-badge">v1.0</span> <span class="ver-badge v11">v1.1 扩展</span> <span class="ver-badge v12">v1.10 收敛</span> <span class="ver-badge v11">v1.11 顺序择优</span></h2>
         <div class="table-wrap">
           <table>
             <thead>
@@ -1540,6 +1579,10 @@
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row">移除 <code>priority</code> 列、下拉标签按保存顺序择优与只读「媒体参数」(v1.11)</th>
+                <td>① 新增显式迁移成功移除 <code>media_technical_options.priority</code> 列，隔离库 <code>up</code> / <code>down</code> 完整可逆，<code>GET / PUT /api/rss/download/preferences</code> 不再读写 <code>priority</code> / <code>priorities</code>；② 规则新建/编辑抽屉中五类技术参数均使用标准下拉多选标签控件（无 <code>1·</code> 前缀、无拖拽控件），按点选先后顺序原样保存至 <code>selected_options</code> 且重开编辑顺序不乱；③ 同一作品同批命中多版本时严格按生效规则 <code>selected_options</code> 数组顺序择优（例如保存 <code>["1080p","2160p"]</code> 时优先选中 <code>1080p</code>，保存 <code>["2160p","1080p"]</code> 时优先选中 <code>2160p</code>；未选分类并列比较下一分类或发布时间）；④「媒体参数」页签保留且为只读标签展示（无优先级输入框与保存按钮），右上角「识别标题」功能正常可用。</td>
+              </tr>
               <tr>
                 <th scope="row">极简表结构、引用保护与 Auto TMM 分类迁移闭环 (v1.10)</th>
                 <td>① <code>rss_media</code> 仅增量新增无外键的 <code>rule_id</code> 列，<code>rss_downloads</code> 不新增任何列（仅 <code>type</code> 扩展 <code>av</code>），隔离库迁移 <code>up</code> / <code>down</code> 完整可逆；② 仍有 <code>rss_media</code> 引用的规则禁止直接删除并禁止跨资源大类修改；③ 所有纳管种子统一开启 Auto TMM，修改规则 <code>qb_category</code> 时自动更新关联存活种子的 qB 分类触发目录移动，并在下次「媒体识别定时/手动检查」确认脱离 <code>moving</code> 后防重叠清理旧 Jellyfin 条目、将旧识别记录标为 <code>removed</code> 且自动刷新识别新路径条目。</td>

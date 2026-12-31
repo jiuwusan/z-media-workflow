@@ -62,30 +62,30 @@ function parseRssXmlSample(relativePath) {
 }
 
 const dictionaryOptions = [
-  { category: 'resolution', value: '2160p', displayName: '2160p', aliases: ['4K'], priority: 10, enabled: true },
-  { category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], priority: 20, enabled: true },
-  { category: 'videoCodec', value: 'hevc', displayName: 'HEVC', aliases: ['H.265', 'H265', 'x265'], priority: 10, enabled: true },
-  { category: 'videoCodec', value: 'avc', displayName: 'AVC', aliases: ['H.264', 'H264', 'x264'], priority: 20, enabled: true },
-  { category: 'audioCodec', value: 'truehd', displayName: 'TRUEHD', aliases: ['TrueHD'], priority: 5, enabled: true },
-  { category: 'audioCodec', value: 'flac', displayName: 'FLAC', aliases: [], priority: 8, enabled: true },
-  { category: 'audioCodec', value: 'dts', displayName: 'DTS', aliases: [], priority: 12, enabled: true },
-  { category: 'audioCodec', value: 'ddp', displayName: 'DDP', aliases: ['DD+'], priority: 15, enabled: true },
-  { category: 'audioCodec', value: 'aac', displayName: 'AAC', aliases: [], priority: 25, enabled: true },
-  { category: 'dynamicRange', value: 'dv', displayName: 'DV', aliases: ['杜比视界'], priority: 5, enabled: true },
-  { category: 'dynamicRange', value: 'hdr', displayName: 'HDR', aliases: ['HDRVi'], priority: 10, enabled: true },
-  { category: 'dynamicRange', value: 'hlg', displayName: 'HLG', aliases: [], priority: 15, enabled: true },
-  { category: 'dynamicRange', value: 'sdr', displayName: 'SDR', aliases: [], priority: 30, enabled: true },
-  { category: 'releaseGroup', value: 'mweb', displayName: 'MWeb', aliases: [], priority: 10, enabled: true },
-  { category: 'releaseGroup', value: 'ubweb', displayName: 'UBWEB', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'longweb', displayName: 'LongWeb', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'depweb', displayName: 'DepWeb', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'chdweb', displayName: 'CHDWEB', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'cczweb', displayName: 'CCZWEB', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'colaweb', displayName: 'COLAWEB', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'adweb', displayName: 'ADWeb', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'frds', displayName: 'FRDS', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'hdsweb', displayName: 'HDSWEB', aliases: [], priority: 15, enabled: true },
-  { category: 'releaseGroup', value: 'hhweb', displayName: 'HHWEB', aliases: [], priority: 15, enabled: true },
+  { category: 'resolution', value: '2160p', displayName: '2160p', aliases: ['4K'], enabled: true },
+  { category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], enabled: true },
+  { category: 'videoCodec', value: 'hevc', displayName: 'HEVC', aliases: ['H.265', 'H265', 'x265'], enabled: true },
+  { category: 'videoCodec', value: 'avc', displayName: 'AVC', aliases: ['H.264', 'H264', 'x264'], enabled: true },
+  { category: 'audioCodec', value: 'truehd', displayName: 'TRUEHD', aliases: ['TrueHD'], enabled: true },
+  { category: 'audioCodec', value: 'flac', displayName: 'FLAC', aliases: [], enabled: true },
+  { category: 'audioCodec', value: 'dts', displayName: 'DTS', aliases: [], enabled: true },
+  { category: 'audioCodec', value: 'ddp', displayName: 'DDP', aliases: ['DD+'], enabled: true },
+  { category: 'audioCodec', value: 'aac', displayName: 'AAC', aliases: [], enabled: true },
+  { category: 'dynamicRange', value: 'dv', displayName: 'DV', aliases: ['杜比视界'], enabled: true },
+  { category: 'dynamicRange', value: 'hdr', displayName: 'HDR', aliases: ['HDRVi'], enabled: true },
+  { category: 'dynamicRange', value: 'hlg', displayName: 'HLG', aliases: [], enabled: true },
+  { category: 'dynamicRange', value: 'sdr', displayName: 'SDR', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'mweb', displayName: 'MWeb', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'ubweb', displayName: 'UBWEB', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'longweb', displayName: 'LongWeb', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'depweb', displayName: 'DepWeb', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'chdweb', displayName: 'CHDWEB', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'cczweb', displayName: 'CCZWEB', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'colaweb', displayName: 'COLAWEB', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'adweb', displayName: 'ADWeb', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'frds', displayName: 'FRDS', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'hdsweb', displayName: 'HDSWEB', aliases: [], enabled: true },
+  { category: 'releaseGroup', value: 'hhweb', displayName: 'HHWEB', aliases: [], enabled: true },
 ];
 
 /** 为测试中非 AV 的 16 条 M-Team 影视标题提供结构化 AI 返回桩（严禁任何成人标题命中此桩）。 */
@@ -325,6 +325,25 @@ test('full 30-item mteam-torrentrss.xml + HDSky/HHClub multi-rule routing, dlv2 
       minReleaseYear: 2000,
       varietyMode: 'candidate',
       retentionDays: 90,
+    },
+    {
+      id: 'rule-tv-hdr',
+      name: '4K 杜比/HDR 高优剧集规则',
+      enabled: true,
+      sortOrder: 15,
+      jellyfinLibraryId: tvLibId,
+      jellyfinLibraryName: '电视剧',
+      jellyfinLibraryType: 'series',
+      resourceTypes: ['series', 'variety'],
+      feeds: [{ uid: 'uid-mteam', name: 'M-Team - TP' }],
+      qbCategory: 'tv',
+      // v1.11 按保存数组顺序 ['dv', 'hdr', 'hlg'] 择优：同批《明日乐园》中 DV5杜比视界（下标 0）胜过发布时间更新的 HDRVi（下标 1）
+      selectedOptions: { resolution: ['2160p'], dynamicRange: ['dv', 'hdr', 'hlg'] },
+      requiredKeywords: [],
+      blockedWords: [],
+      minReleaseYear: 1995,
+      varietyMode: 'candidate',
+      retentionDays: 60,
     },
     {
       id: 'rule-tv-main',
@@ -712,7 +731,7 @@ test('full 30-item mteam-torrentrss.xml + HDSky/HHClub multi-rule routing, dlv2 
 
   // 启用规则追加订阅 HDSky 与 HHClub 后：HDSky 剧集正常路由至 tv，HHClub「集结篇/出发篇」保持 needs_review 绝不误升整季包
   assert.equal(aiAnalyzedTitles.some(t => t.includes('Where Colors Dream') || t.includes('On the Road')), false);
-  rules[1].feeds.push({ uid: 'uid-hdsky', name: 'HDSky' }, { uid: 'uid-hhclub', name: 'HHClub' });
+  rules.find(r => r.id === 'rule-tv-main').feeds.push({ uid: 'uid-hdsky', name: 'HDSky' }, { uid: 'uid-hhclub', name: 'HHClub' });
   const crossSiteScan = await matchService.scan(() => false);
   assert.equal(crossSiteScan.queued, 2);
   assert.ok(mediaRows.some(m => m.nameZh === '画梦录' && m.isEnded === true));

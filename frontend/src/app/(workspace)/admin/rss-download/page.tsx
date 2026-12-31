@@ -62,7 +62,6 @@ import type {
   DownloadFile,
   DownloadMedia,
   DownloadMediaDetail,
-  DownloadOption,
   DownloadPreferenceInput,
   DownloadPreferences,
   DownloadPreview,
@@ -78,8 +77,7 @@ import type {
 import { RssActiveDownloads } from './rss-active-downloads';
 import { RssDownloadNotifications } from './rss-download-notifications';
 import { KeywordsTagInput, RssDownloadRules } from './rss-download-rules';
-import { parameterKey, parameterPriorities, RssMediaParameters } from './rss-media-parameters';
-import type { ParameterEdits } from './rss-media-parameters';
+import { RssMediaParameters } from './rss-media-parameters';
 import styles from './rss-downloads.module.css';
 
 const previewStatus = {
@@ -163,7 +161,6 @@ export default function RssDownloadPage() {
   const [rulesNotice, setRulesNotice] = useState<{ type: 'success' | 'info' | 'warning'; text: string }>();
 
   const [rssScheduleTasks, setRssScheduleTasks] = useState<ScheduledTaskItem[]>([]);
-  const [parameterEdits, setParameterEdits] = useState<ParameterEdits>({});
   const [sources, setSources] = useState<DownloadSources>();
 
   const [preview, setPreview] = useState<DownloadPreview[]>();
@@ -376,30 +373,6 @@ export default function RssDownloadPage() {
       const scheduled = await scheduledTasksRequest<ScheduledTaskOverview>('').catch(() => undefined);
       if (scheduled) setRssScheduleTasks(scheduled.tasks.filter(item => item.taskKey.startsWith('rss.')));
     }
-  }
-
-  /** 保存全局技术参数优先级。 */
-  async function saveMediaParameters() {
-    if (!settings || Object.values(parameterEdits).some(edit => edit.priority === null)) return;
-    const priorities = parameterPriorities(settings.options, parameterEdits);
-    const saved = await savePreferences(
-      { ...downloadConfig(settings), priorities, enabled: settings.enabled },
-      '媒体参数优先级已保存',
-    );
-    if (saved) setParameterEdits({});
-  }
-
-  /** 记录参数优先级编辑，撤回到已保存值时移除对应草稿。 */
-  function editMediaParameter(option: DownloadOption, change: ParameterEdits[string]) {
-    const key = parameterKey(option);
-    setParameterEdits(current => {
-      const edit = { ...current[key], ...change };
-      if (edit.priority === option.priority) delete edit.priority;
-      if (Object.keys(edit).length) return { ...current, [key]: edit };
-      const next = { ...current };
-      delete next[key];
-      return next;
-    });
   }
 
   /** 执行只读判定预览：支持全局启用规则、单条已保存规则（{ ruleId }）及抽屉未保存草稿（{ ruleDraft }）。 */
@@ -1051,10 +1024,6 @@ export default function RssDownloadPage() {
                 {settings ? (
                   <RssMediaParameters
                     options={settings.options}
-                    edits={parameterEdits}
-                    saving={saving}
-                    onEdit={editMediaParameter}
-                    onSave={() => void saveMediaParameters()}
                     onInspect={() => setInspectOpen(true)}
                   />
                 ) : (
