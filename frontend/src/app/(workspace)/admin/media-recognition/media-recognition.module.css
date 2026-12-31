@@ -1,5 +1,6 @@
 .page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -19,6 +20,7 @@
 .recordsHeader {
   justify-content: space-between;
   gap: 12px 16px;
+  min-width: 0;
 }
 
 .controls {
@@ -104,6 +106,7 @@
 .panel {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   padding: 20px;
 }
@@ -152,7 +155,9 @@
 }
 
 .task {
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 14px 16px;
   border: 1px solid var(--line);
@@ -328,6 +333,8 @@
 }
 
 .wallGrid {
+  min-width: 0;
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: 12px;
@@ -468,6 +475,7 @@
 
 .wallBody {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 8px 8px 6px;
   flex: 1 1 auto;
@@ -749,7 +757,10 @@
 
 .pagination:global(.ant-pagination) {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
+  row-gap: 6px;
+  max-width: 100%;
 }
 
 .history + .pagination:global(.ant-pagination) {
