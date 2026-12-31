@@ -32,6 +32,15 @@ const taskTriggers: Record<RecognitionTask['trigger'], string> = {
   completed: '下载完成通知',
   scheduled: '定时检查',
 };
+const recordRibbonClass: Record<RecognitionRecord['status'], string> = {
+  recognized: styles.wallRibbonRecognized,
+  retry: styles.wallRibbonRetry,
+  confirming: styles.wallRibbonConfirming,
+  processing: styles.wallRibbonProcessing,
+  pending: styles.wallRibbonPending,
+  removed: styles.wallRibbonRemoved,
+};
+
 const completionStatus = { completed: '已完成', skipped: '已跳过', failed: '处理失败' };
 type RecordViewMode = 'poster' | 'list';
 const viewModeStorageKey = 'z-media-workflow:recognition-view';
@@ -1002,8 +1011,8 @@ function RecordPosterCard({ libraryId, record, mediaType, busy, repairingItemId,
             {isRecognized && <small>点击上传海报</small>}
           </button>
         )}
-        <span className={styles.wallStatusBadge}>
-          <RecordStatus record={record} />
+        <span className={`${styles.wallRibbon} ${recordRibbonClass[record.status]}`}>
+          {recordStatus[record.status]}
         </span>
         {year && <span className={styles.wallYearBadge}>{year}</span>}
       </div>

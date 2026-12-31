@@ -75,11 +75,11 @@
     .drawer-dl dd { margin: 0; overflow-wrap: anywhere; }
     .wall-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 10px; margin-top: .55rem; }
     .wall-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: #fff; }
-    .wall-poster { position: relative; aspect-ratio: 2 / 3; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: .45rem; background: linear-gradient(155deg, #274c6b 0%, #12283d 65%, #0b1826 100%); color: #eef5f9; font-size: .78rem; }
+    .wall-poster { position: relative; overflow: hidden; aspect-ratio: 2 / 3; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: .45rem; background: linear-gradient(155deg, #274c6b 0%, #12283d 65%, #0b1826 100%); color: #eef5f9; font-size: .78rem; }
     .wall-poster.is-failed { background: #fff7ed; color: #b45309; border-bottom: 1px solid #fed7aa; }
     .wall-poster.is-muted { background: #f3f6fa; color: var(--muted); border-bottom: 1px solid var(--line); }
-    .wall-status { position: absolute; inset: 6px 6px auto auto; padding: 1px 6px; border-radius: 5px; font-size: .68rem; font-weight: 600; background: rgba(232, 247, 238, .94); color: #1f7a44; }
-    .wall-status.is-warn { background: rgba(254, 243, 199, .95); color: #92400e; }
+    .wall-status { position: absolute; top: 11px; right: -21px; width: 84px; height: 20px; display: flex; align-items: center; justify-content: center; transform: rotate(45deg); font-size: .66rem; font-weight: 600; background: linear-gradient(135deg, #22c55e, #16a34a); color: #fff; box-shadow: 0 2px 6px rgba(15, 23, 42, .22); }
+    .wall-status.is-warn { background: linear-gradient(135deg, #f59e0b, #d97706); color: #fff; }
     .wall-year { position: absolute; inset: auto auto 6px 6px; padding: 1px 6px; border-radius: 5px; font-size: .68rem; background: rgba(15, 23, 42, .72); color: #fff; }
     .wall-body { padding: .45rem .5rem; display: grid; gap: .2rem; flex: 1 1 auto; }
     .wall-title { font-weight: 600; font-size: .82rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -641,7 +641,7 @@
           <li><strong>列表视图（纯文字、零海报请求）</strong>：完全沿用现有桌面表格与窄屏单列卡片结构，<strong>不展示海报缩略图，也不发起任何 <code>GET .../poster</code> 请求</strong>。</li>
           <li><strong>海报墙视图布局</strong>：采用紧凑卡片尺寸并按屏幕宽度自适应列数（桌面端 <code>grid-template-columns: repeat(auto-fill, minmax(140px, 1fr))</code>，单卡宽度控制在约 <code>140 ~ 168 px</code>、2:3 海报约 <code>140×210 ~ 168×252 px</code>，宽屏自动排布 6~8 列、中屏 4~5 列、手机端 <code>minmax(124px, 1fr)</code> 自适应 2~3 列；使用 <code>auto-fill</code> 保证搜索仅剩 1~2 条时海报也不会被拉大）。每张卡片包含三部分：
             <ol>
-              <li><strong>顶部 2:3 海报区</strong>：右上角叠加识别状态标签，左下角在存在年份时叠加半透明年份角标（与手动识别候选海报墙视觉一致）。
+              <li><strong>顶部 2:3 海报区</strong>：右上角叠加 45° 斜向状态彩带（按状态区分语义色），左下角在存在年份时叠加半透明年份角标（与手动识别候选海报墙视觉一致）。
                 <ul>
                   <li><code>status === 'recognized'</code> 且 <code>extra?.metadata?.posterStatus !== 'failed'</code>：使用浏览器原生懒加载（<code>loading="lazy"</code>）请求缩略图接口 <code>GET .../poster?size=thumb&amp;v=&lt;lastAttemptAt|recognizedAt&gt;</code>；加载成功后点击图片可打开高清大图预览（按需读取 <code>size=detail</code> 原图）。</li>
                   <li><code>status === 'recognized'</code> 且 <code>extra?.metadata?.posterStatus === 'failed'</code>：直接渲染橙红色「海报写入失败」2:3 占位且<strong>不请求海报接口</strong>；点击占位直接打开详情抽屉方便一键补传本地海报。</li>

@@ -407,20 +407,49 @@
   opacity: .8;
 }
 
-.wallStatusBadge {
+.wallRibbon {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 1;
+  top: 11px;
+  right: -21px;
+  z-index: 2;
+  width: 84px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: rotate(45deg);
   pointer-events: none;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-shadow: 0 1px 1px rgb(15 23 42 / 18%);
+  box-shadow: 0 2px 6px rgb(15 23 42 / 24%);
 }
 
-.wallStatusBadge :global(.ant-tag) {
-  margin-inline-end: 0;
-  font-size: 11px;
-  line-height: 18px;
-  padding-inline: 6px;
-  box-shadow: 0 1px 4px rgb(15 23 42 / 14%);
+.wallRibbonRecognized {
+  background: linear-gradient(135deg, #22c55e, #16a34a);
+}
+
+.wallRibbonRetry {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+}
+
+.wallRibbonConfirming {
+  background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+}
+
+.wallRibbonProcessing {
+  background: linear-gradient(135deg, #0ea5e9, #0284c7);
+}
+
+.wallRibbonPending {
+  background: linear-gradient(135deg, #64748b, #475569);
+}
+
+.wallRibbonRemoved {
+  background: linear-gradient(135deg, #94a3b8, #64748b);
 }
 
 .wallYearBadge {
