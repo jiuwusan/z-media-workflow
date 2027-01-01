@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { test } = require('node:test');
 const { ServiceUnavailableException } = require('@nestjs/common');
-const { JellyfinClient } = require('../src/service/jellyfin.service.ts');
+const { jellyfinAuthHeader, JellyfinClient } = require('../src/service/jellyfin.service.ts');
 const { RssMediaRetentionService } = require('../src/service/rss-media-retention.service.ts');
 const { baseChineseName, extractPathSeasons, extractPathYears, jellyfinSearchTerms, pathMatchesMediaName, pathMatchesMediaYear, relativeSeriesLibraryPath, sameSeasonSet } = require('../src/util/jellyfin-media-match.ts');
 const { nextDailyCheckTime, parseRetentionCheckTime, parseRssDownloadPreferences } = require('../src/util/rss-download-match.ts');
@@ -584,7 +584,8 @@ test('blockMedia and expired cleanup delete owned torrents directly without path
 test('JellyfinClient.deleteItem sends DELETE and treats 404 as idempotent success', async t => {
   const requests = [];
   const server = createServer((req, res) => {
-    requests.push([req.method, req.url, req.headers['x-emby-token']]);
+    assert.equal(req.headers['x-emby-token'], undefined);
+    requests.push([req.method, req.url, req.headers.authorization]);
     if (req.url === '/Items/missing') return res.writeHead(404).end();
     if (req.url === '/Items/existing') return res.writeHead(204).end();
     return res.writeHead(403).end();
@@ -596,10 +597,11 @@ test('JellyfinClient.deleteItem sends DELETE and treats 404 as idempotent succes
   await client.deleteItem('existing');
   await client.deleteItem('missing');
   await assert.rejects(() => client.deleteItem('forbidden'), /403/);
+  const expectedAuth = jellyfinAuthHeader('secret-key');
   assert.deepEqual(requests, [
-    ['DELETE', '/Items/existing', 'secret-key'],
-    ['DELETE', '/Items/missing', 'secret-key'],
-    ['DELETE', '/Items/forbidden', 'secret-key'],
+    ['DELETE', '/Items/existing', expectedAuth],
+    ['DELETE', '/Items/missing', expectedAuth],
+    ['DELETE', '/Items/forbidden', expectedAuth],
   ]);
 });
 

@@ -23,7 +23,7 @@ export async function probeConfiguredService(
   const signal = AbortSignal.timeout(probeTimeoutMs);
   try {
     const authorization = service === SystemConfigServiceName.Jellyfin
-      ? `MediaBrowser Token="${apiKey.replace(/["\\]/g, '\\$&')}"`
+      ? `MediaBrowser Token="${encodeURIComponent(apiKey)}"`
       : `Bearer ${apiKey}`;
     const response = await fetch(baseUrl + probePaths[service], {
       method: 'GET',

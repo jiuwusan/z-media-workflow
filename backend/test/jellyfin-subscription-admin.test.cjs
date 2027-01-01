@@ -8,7 +8,7 @@ const { JellyfinSubscription } = require('../src/model/jellyfin-subscription.ent
 const { JellyfinSubscriptionVersion } = require('../src/model/jellyfin-subscription-version.entity');
 const { jellyfinSubscriptionConfigName } = require('../src/model/jellyfin-subscription.model');
 const { JellyfinUser } = require('../src/model/jellyfin-user.entity');
-const { formatJellyfinLibraryName, JellyfinClient } = require('../src/service/jellyfin.service');
+const { formatJellyfinLibraryName, jellyfinAuthHeader, JellyfinClient } = require('../src/service/jellyfin.service');
 const { JellyfinSubscriptionAdminService } = require('../src/service/jellyfin-subscription-admin.service');
 
 /** 启动本地 HTTP 桩服务模拟 Jellyfin API，并在测试结束时关闭。 */
@@ -228,6 +228,10 @@ test('JellyfinClient reads all libraries, validates user auth, resets password w
 
     const authOk = await client.authenticateUser('mom', 'good-pass');
     assert.deepEqual(authOk, { id: userId, name: 'mom' });
+    for (const call of calls.filter(entry => entry.url !== '/Users/AuthenticateByName')) {
+      assert.equal(call.headers['x-emby-token'], undefined);
+      assert.equal(call.headers.authorization, jellyfinAuthHeader('admin-api-key'));
+    }
 
     await assert.rejects(
       () => client.authenticateUser('mom', 'wrong-pass'),

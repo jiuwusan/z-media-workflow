@@ -17,7 +17,7 @@ const { MediaRecognitionRecord } = require('../src/model/media-recognition.entit
 const { SystemConfig } = require('../src/model/system-config.entity');
 const { DatabaseService } = require('../src/service/database.service');
 const { DeepSeekService } = require('../src/service/deepseek.service');
-const { candidatePosterUrl, JellyfinClient, JellyfinService } = require('../src/service/jellyfin.service');
+const { candidatePosterUrl, jellyfinAuthHeader, JellyfinClient, JellyfinService } = require('../src/service/jellyfin.service');
 const { RssMedia } = require('../src/model/rss-media.entity');
 const { parseEpisodeNumberFromPath } = require('../src/util/episode-number');
 const { downloadRemotePoster, extractDescriptionPayload, isPublicHttpUrl, maxPosterBytes, validateUploadedPoster } = require('../src/util/rss-description');
@@ -378,7 +378,7 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
           };
         return send({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }] });
       }
-      if (req.headers['x-emby-token'] !== 'fixture-key') return send({}, 403);
+      if (req.headers.authorization !== jellyfinAuthHeader('fixture-key') || req.headers['x-emby-token'] !== undefined) return send({}, 403);
       if (['/jellyfin/Items/RemoteSearch/Movie', '/jellyfin/Items/RemoteSearch/Series'].includes(url.pathname)) {
         const { Name, Year = 2024 } = body.SearchInfo;
         searches.push([body.ItemId, Name, Year, Object.hasOwn(body.SearchInfo, 'Year')]);
@@ -413,7 +413,7 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
         return res.writeHead(204).end();
       }
     }
-    if (req.method !== 'GET' || req.headers['x-emby-token'] !== 'fixture-key') return send({}, 403);
+    if (req.method !== 'GET' || req.headers.authorization !== jellyfinAuthHeader('fixture-key') || req.headers['x-emby-token'] !== undefined) return send({}, 403);
     if (url.pathname === '/jellyfin/Library/VirtualFolders') return send([
       { ItemId: movieLibraryId, Name: 'Movies', CollectionType: 'movies', Locations: ['/movies'] },
       { ItemId: seriesLibraryId, Name: 'Shows', CollectionType: 'tvshows', Locations: ['/shows'] },
@@ -1146,7 +1146,8 @@ test('recognized poster endpoint proxies Jellyfin primary image, enforces librar
 
   const mockServer = createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    assert.equal(req.headers['x-emby-token'], 'jf-secret-key');
+    assert.equal(req.headers['x-emby-token'], undefined);
+    assert.equal(req.headers.authorization, jellyfinAuthHeader('jf-secret-key'));
     if (url.pathname === `/Items/${itemOk}/Images/Primary`) {
       assert.equal(url.searchParams.get('fillWidth'), '360');
       assert.equal(url.searchParams.get('quality'), '90');

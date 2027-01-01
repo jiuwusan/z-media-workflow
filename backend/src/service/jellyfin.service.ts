@@ -44,6 +44,11 @@ const authClientHeader = 'MediaBrowser Client="Z Media Workflow", Device="Server
 const maxPosterBytes = 5 * 1024 * 1024;
 const allowedPosterTypes = /^image\/(?:jpeg|jpg|png|webp|gif|avif)$/u;
 
+/** 生成兼容 Jellyfin 10.11 与 12.x 的标准 MediaBrowser 鉴权头（12.0+ 默认禁用 X-Emby-Token，Token 按 URL 解码）。 */
+export function jellyfinAuthHeader(apiKey: string): string {
+  return `${authClientHeader}, Token="${encodeURIComponent(apiKey)}"`;
+}
+
 /** 解析 Jellyfin 用户对象并保留原始 Policy，供后续安全合并写回。 */
 function parseRemoteUser(item: Record<string, unknown>): JellyfinRemoteUser {
   const id = jellyfinId(item.Id);
@@ -550,7 +555,7 @@ export class JellyfinClient {
         {
           method: 'POST',
           headers: {
-            'X-Emby-Token': this.apiKey,
+            Authorization: jellyfinAuthHeader(this.apiKey),
             'Content-Type': image.contentType,
           },
           body: image.buffer.toString('base64'),
@@ -573,7 +578,7 @@ export class JellyfinClient {
     try {
       response = await fetch(
         this.baseUrl + '/Items/' + encodeURIComponent(itemId) + '/Images/Primary?' + query,
-        { method: 'GET', headers: { 'X-Emby-Token': this.apiKey }, redirect: 'error', signal },
+        { method: 'GET', headers: { Authorization: jellyfinAuthHeader(this.apiKey) }, redirect: 'error', signal },
       );
     } catch {
       throw new ServiceUnavailableException(signal.aborted ? '读取 Jellyfin 海报超时' : '无法读取 Jellyfin 海报');
@@ -641,7 +646,7 @@ export class JellyfinClient {
     const httpMethod = method ?? (body === undefined ? 'GET' : 'POST');
     try {
       const response = await fetch(this.baseUrl + path, { method: httpMethod,
-        headers: { 'X-Emby-Token': this.apiKey, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        headers: { Authorization: jellyfinAuthHeader(this.apiKey), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error', signal });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
