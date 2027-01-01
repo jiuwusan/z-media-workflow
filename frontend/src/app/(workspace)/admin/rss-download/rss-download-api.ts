@@ -14,6 +14,7 @@ export type RssRuleLibraryType = 'movie' | 'series';
 export type RssRuleFeedRef = {
   uid: string;
   name: string;
+  enabled?: boolean;
 };
 
 export type DownloadLibraryOption = {
@@ -26,6 +27,7 @@ export type DownloadSources = {
   feeds: RssRuleFeedRef[];
   categories: string[];
   libraries: DownloadLibraryOption[];
+  rssError?: string | null;
   qbittorrentError: string | null;
   jellyfinError: string | null;
 };
@@ -191,9 +193,17 @@ export type DownloadMedia = {
 };
 
 export type FollowMediaResult = {
-  media: DownloadMediaDetail;
+  media: DownloadMediaDetail | null;
+  deletedMedia?: boolean;
   queuedCount: number;
   skippedCount: number;
+};
+
+export type RetryRecordResult = {
+  id: string;
+  skippedExpired?: boolean;
+  deletedRecord?: boolean;
+  deletedMedia?: boolean;
 };
 
 export type DownloadMediaDetail = DownloadMedia & {

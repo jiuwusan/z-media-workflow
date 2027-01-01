@@ -285,7 +285,7 @@ export function RssDownloadRules({
   );
 
   // 合并在线订阅源与编辑规则已存订阅源，避免订阅临时缺失时显示裸 UID。
-  const feedOptionsMap = new Map<string, { uid: string; name: string }>();
+  const feedOptionsMap = new Map<string, { uid: string; name: string; enabled?: boolean }>();
   for (const feed of sources?.feeds ?? []) feedOptionsMap.set(feed.uid, feed);
   if (editingRule) {
     for (const feed of editingRule.feeds) {
@@ -344,7 +344,7 @@ export function RssDownloadRules({
         seriesResourceTypes: ['series'],
         movieResourceType: 'movie',
         qbCategory: sources?.categories?.[0] ?? '',
-        feedUids: (sources?.feeds ?? []).map(feed => feed.uid),
+        feedUids: (sources?.feeds ?? []).filter(feed => feed.enabled !== false).map(feed => feed.uid),
         selectedOptions: buildFormSelectedOptions(),
         requiredKeywords: [],
         blockedWords: [],
@@ -433,7 +433,8 @@ export function RssDownloadRules({
 
     const feeds = values.feedUids
       .map(uid => feedOptionsMap.get(uid))
-      .filter((item): item is { uid: string; name: string } => Boolean(item));
+      .filter((item): item is { uid: string; name: string; enabled?: boolean } => Boolean(item))
+      .map(({ uid, name }) => ({ uid, name }));
     if (!feeds.length) {
       setDrawerError('请至少选择 1 个 RSS 订阅源');
       return null;
@@ -502,7 +503,7 @@ export function RssDownloadRules({
   const onlineCategories = sources && !sources.qbittorrentError
     ? new Set(sources.categories)
     : null;
-  const onlineFeedKeys = sources && !sources.qbittorrentError
+  const onlineFeedKeys = sources && !sources.rssError
     ? new Set(sources.feeds.flatMap(feed => [feed.uid, `name:${feed.name}`]))
     : null;
 
@@ -519,12 +520,20 @@ export function RssDownloadRules({
           title={notice.text}
         />
       )}
+      {sources?.rssError && (
+        <Alert
+          className={styles.sourcesAlert}
+          type="warning"
+          showIcon
+          title={`RSS 订阅源读取异常：${sources.rssError}`}
+        />
+      )}
       {sources?.qbittorrentError && (
         <Alert
           className={styles.sourcesAlert}
           type="warning"
           showIcon
-          title={`qBittorrent 读取异常：${sources.qbittorrentError}`}
+          title={`qBittorrent 分类读取异常：${sources.qbittorrentError}`}
         />
       )}
       {sources?.jellyfinError && (
@@ -944,7 +953,7 @@ export function RssDownloadRules({
                   getPopupContainer={trigger => trigger.parentElement ?? document.body}
                   options={allFeedOptions.map(feed => ({
                     value: feed.uid,
-                    label: feed.name,
+                    label: feed.enabled === false ? `${feed.name}（已停用）` : feed.name,
                   }))}
                 />
               </Form.Item>

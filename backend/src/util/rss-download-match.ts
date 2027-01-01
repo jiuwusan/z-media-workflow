@@ -171,7 +171,7 @@ export function rssDownloadFeedId(feed: Pick<RssItem, 'uid' | 'name'>): string {
   return typeof feed.uid === 'string' && feed.uid.trim() ? feed.uid : 'rss-name:' + feed.name;
 }
 
-/** 规范化携带动态时间戳与签名（如 M-Team dlv2?sign=...&t=...&tid=...）的种子地址，用于稳定游标与跨轮去重。 */
+/** 规范化携带动态时间戳与签名（如 M-Team dlv2?sign=...&t=...&tid=...）的种子地址；含固定 passkey 且无时间戳 t 的静态链接原样保留。 */
 export function canonicalTorrentUrl(rawUrl: string | null | undefined): string | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
@@ -180,7 +180,8 @@ export function canonicalTorrentUrl(rawUrl: string | null | undefined): string |
   const parsed = URL.parse(trimmed);
   if (!parsed) return trimmed;
   const hasStableTorrentId = Boolean(parsed.searchParams.get('tid')?.trim() || parsed.searchParams.get('id')?.trim());
-  const hasDynamicSignature = parsed.searchParams.has('t') || parsed.searchParams.has('sign');
+  const hasPasskey = Boolean(parsed.searchParams.get('passkey')?.trim());
+  const hasDynamicSignature = parsed.searchParams.has('t') || (parsed.searchParams.has('sign') && !hasPasskey);
   if (!hasStableTorrentId || !hasDynamicSignature) return trimmed;
   parsed.searchParams.delete('t');
   parsed.searchParams.delete('sign');
@@ -196,6 +197,53 @@ export function dynamicTorrentUrlPrefix(rawUrl: string | null | undefined): stri
   if (!canonical || canonical === trimmed) return null;
   const parsed = URL.parse(trimmed);
   return parsed ? `${parsed.origin}${parsed.pathname}?` : null;
+}
+
+export const dynamicSignatureMaxAgeMs = 10 * 60_000;
+
+/** 提取动态签名种子链接中的签发时间戳（毫秒），非动态签名或未携带合法 t 参数时返回 null。 */
+export function parseDynamicTorrentIssuedAtMs(rawUrl: string | null | undefined): number | null {
+  if (typeof rawUrl !== 'string' || !dynamicTorrentUrlPrefix(rawUrl)) return null;
+  const parsed = URL.parse(rawUrl.trim());
+  const rawT = parsed?.searchParams.get('t')?.trim() ?? '';
+  if (!/^\d{9,13}$/u.test(rawT)) return null;
+  const num = Number(rawT);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return rawT.length >= 13 ? num : num * 1000;
+}
+
+/** 判断动态签名种子链接是否已超出 10 分钟有效期（静态 Passkey 链接与磁力链接恒返回 false）。 */
+export function isDynamicTorrentUrlExpired(
+  rawUrl: string | null | undefined,
+  lastSyncedAt?: Date | string | number | null,
+  nowMs = Date.now(),
+): boolean {
+  if (typeof rawUrl !== 'string' || !dynamicTorrentUrlPrefix(rawUrl)) return false;
+  const issuedMs = parseDynamicTorrentIssuedAtMs(rawUrl);
+  if (issuedMs !== null) {
+    return nowMs - issuedMs >= dynamicSignatureMaxAgeMs;
+  }
+  const syncedMs = lastSyncedAt instanceof Date
+    ? lastSyncedAt.getTime()
+    : typeof lastSyncedAt === 'number'
+      ? lastSyncedAt
+      : typeof lastSyncedAt === 'string'
+        ? Date.parse(lastSyncedAt)
+        : Number.NaN;
+  if (!Number.isFinite(syncedMs)) return true;
+  return nowMs - syncedMs >= dynamicSignatureMaxAgeMs;
+}
+
+/** 在记录既有动态链接与本地文章缓存链接之间选取签发时间更新的一条（纯本地比较，不发网络请求）。 */
+export function pickFresherDynamicTorrentUrl(storedUrl: string, cachedUrl: string | null | undefined): string {
+  const trimmedCached = typeof cachedUrl === 'string' ? cachedUrl.trim() : '';
+  if (!trimmedCached) return storedUrl;
+  const storedIssued = parseDynamicTorrentIssuedAtMs(storedUrl);
+  const cachedIssued = parseDynamicTorrentIssuedAtMs(trimmedCached);
+  if (storedIssued !== null && cachedIssued !== null) {
+    return cachedIssued >= storedIssued ? trimmedCached : storedUrl;
+  }
+  return trimmedCached;
 }
 
 /** 判断 RSS 文章是否携带可交给 qBittorrent 的原始种子地址。 */

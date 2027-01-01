@@ -16,6 +16,7 @@ import {
   dynamicTorrentUrlPrefix,
   evaluateRssCandidateWithRules,
   hasRssTorrent,
+  isDynamicTorrentUrlExpired,
   matchesBlockedRssMedia,
   planRssDownloads,
   preFilterCandidateBeforeInspect,
@@ -30,6 +31,7 @@ import { isJsonObject } from '../util/rss-items';
 import { isMovieCollectionYear, parseSeasonList } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { JellyfinService } from './jellyfin.service';
+import { QBittorrentDownloadService } from './qbittorrent-download.service';
 import { RedisService } from './redis.service';
 import { RssDownloadPreferencesService } from './rss-download-preferences.service';
 import { RssMediaRecognitionService } from './rss-media-recognition.service';
@@ -56,10 +58,40 @@ type FeedBatch = {
   decisions: RssDownloadDecision[];
 };
 
+/** 生成指定订阅源标识在 Redis 中的匹配游标键。 */
+export function rssMatchCursorKey(feedId: string): string {
+  return 'rss-download:match-cursor:v3:' + createHash('sha256').update(feedId).digest('hex');
+}
+
 /** 对标题与规范化种子地址（剥离动态时间戳/签名）计算稳定指纹，避免动态签名每次刷新失效游标。 */
-export function articleVersion(article: RssArticle): string {
+export function articleVersion(article: Pick<RssArticle, 'id' | 'title' | 'torrentURL'>): string {
   const stableUrl = canonicalTorrentUrl(article.torrentURL) ?? article.torrentURL;
   return createHash('sha256').update(JSON.stringify([article.id, article.title, stableUrl])).digest('base64url');
+}
+
+/** 当动态签名任务因超期被跳过并删除记录时，从对应订阅源游标中剔除该条目，允许下轮刷出新签名后正常重扫。 */
+export async function evictRssMatchCursorVersion(
+  redis: Pick<RedisService, 'get' | 'set'>,
+  feedId: string,
+  version: string,
+): Promise<void> {
+  const key = rssMatchCursorKey(feedId);
+  const raw = await redis.get(key);
+  if (!raw) return;
+  let parsed: Cursor;
+  try {
+    parsed = JSON.parse(raw) as Cursor;
+  } catch {
+    return;
+  }
+  if (!parsed || parsed.version !== cursorVersion || !Array.isArray(parsed.versions)) return;
+  if (!parsed.versions.includes(version)) return;
+  const nextVersions = parsed.versions.filter(item => item !== version);
+  await redis.set(key, JSON.stringify({
+    ...parsed,
+    updatedAt: new Date().toISOString(),
+    versions: nextVersions,
+  }));
 }
 
 /** 游标失效或规则/偏好版本变更后重扫当前快照，队列写入仍按数据库记录去重。 */
@@ -88,7 +120,7 @@ function deliveryUrl({ status, article }: RssDownloadDecision): string | undefin
 
 @Injectable()
 export class RssDownloadMatchService {
-  /** 复用共享连接、多规则仓储和识别服务，保持三种预览模式与后台扫描的判断严格一致。 */
+  /** 复用本地自管 RSS、qBittorrent 分类、多规则仓储与识别服务，保持预览与后台扫描判断一致。 */
   constructor(
     private readonly preferences: RssDownloadPreferencesService,
     private readonly rss: RssService,
@@ -98,15 +130,19 @@ export class RssDownloadMatchService {
     private readonly replacements: RssReplacementCacheService,
     private readonly delivery: RssQueueDeliveryService,
     @Optional() private readonly jellyfin?: JellyfinService,
+    @Optional() private readonly qbittorrent?: QBittorrentDownloadService,
   ) {}
 
-  /** 支持全局启用规则预览（空或 {}）、已保存单规则（{ ruleId }）预览及未保存草稿（{ ruleDraft }）只读预览。 */
+  /** 纯本地只读预览：支持全局启用规则（空或 {}）、已保存单规则（{ ruleId }）及未保存草稿（{ ruleDraft }）预览，绝不请求 PT 站。 */
   async preview(body?: unknown) {
     const { options } = await this.preferences.snapshot();
     const { rules, ignoreRuleEnabled } = await this.resolvePreviewRules(body, options);
     if (!rules.length) return { items: [] };
 
-    const snapshot = await this.rss.readDownloadSnapshot();
+    const [snapshot, categories] = await Promise.all([
+      this.rss.readSnapshot(),
+      this.readCategoriesForPreview(rules),
+    ]);
     const relevantFeeds = snapshot.items.filter(feed => {
       const feedRef = { uid: rssDownloadFeedId(feed), name: feed.name };
       return rules.some(rule => (ignoreRuleEnabled || rule.enabled) && ruleMatchesFeed(rule, feedRef));
@@ -118,14 +154,14 @@ export class RssDownloadMatchService {
     for (let offset = 0; offset < candidates.length; offset += 4) {
       const batch = candidates.slice(offset, offset + 4);
       decisions.push(...await Promise.all(batch.map(({ feed, article }) =>
-        this.inspect(feed, article, rules, options, snapshot.categories, true, ignoreRuleEnabled))));
+        this.inspect(feed, article, rules, options, categories, true, ignoreRuleEnabled))));
     }
 
     const [media, downloads] = await Promise.all([
       this.database.getRepository(RssMedia),
       this.database.getRepository(RssMediaRecord),
     ]);
-    const plan = await this.plan(decisions, media, downloads, snapshot.categories);
+    const plan = await this.plan(decisions, media, downloads, categories);
     return {
       items: plan.decisions.map(decision => ({
         feedUid: decision.feed.uid,
@@ -148,11 +184,16 @@ export class RssDownloadMatchService {
     };
   }
 
-  /** 只在自动下载开启且存在已启用规则时按需扫描其绑定的订阅源，入库并提交后推进正式匹配游标。 */
+  /** 自动下载开启时：先自动同步所有已启用订阅源最新 XML（遵守 60s 冷却），再按启用规则匹配本地文章入库投递并推进游标。 */
   async scan(stopped: () => boolean) {
     const { settings, options } = await this.preferences.snapshot();
     const result = { processed: 0, failed: 0, queued: 0 };
     if (stopped() || !settings.enabled) return result;
+
+    if (typeof this.rss.sync === 'function') {
+      await this.rss.sync();
+    }
+    if (stopped()) return result;
 
     const ruleRepo = await this.database.getRepository(RssDownloadRule);
     const enabledRules = await ruleRepo.find({
@@ -161,8 +202,12 @@ export class RssDownloadMatchService {
     });
     if (!enabledRules.length) return result;
 
-    const { items, categories } = await this.rss.readDownloadSnapshot();
+    const [{ items }, categories] = await Promise.all([
+      this.rss.readSnapshot(),
+      this.readCategoriesForScan(),
+    ]);
     const subscribedFeeds = items.filter(feed => {
+      if (feed.enabled === false) return false;
       const feedRef = { uid: rssDownloadFeedId(feed), name: feed.name };
       return enabledRules.some(rule => ruleMatchesFeed(rule, feedRef));
     });
@@ -235,6 +280,26 @@ export class RssDownloadMatchService {
       }
     }
     return result;
+  }
+
+  /** 扫描阶段读取 qBittorrent 实时分类，用于严格核对规则绑定的分类是否存在。 */
+  private async readCategoriesForScan(): Promise<string[]> {
+    if (!this.qbittorrent) return [];
+    const qb = await this.qbittorrent.connect();
+    return qb.categories();
+  }
+
+  /** 预览阶段优先读取 qBittorrent 实时分类；当 qBittorrent 未配置或离线时回退规则自身分类名，保证纯本地预览可用。 */
+  private async readCategoriesForPreview(rules: EvaluableDownloadRule[]): Promise<string[]> {
+    if (this.qbittorrent) {
+      try {
+        const qb = await this.qbittorrent.connect();
+        return await qb.categories();
+      } catch {
+        // qBittorrent 离线时不阻断本地规则匹配预览。
+      }
+    }
+    return [...new Set(rules.map(rule => rule.qbCategory).filter(Boolean))];
   }
 
   /** 解析预览入参：空参取全部启用规则，ruleId 取单条已存规则，ruleDraft 校验未保存草稿规则。 */
@@ -434,7 +499,7 @@ export class RssDownloadMatchService {
     );
   }
 
-  /** 前置检查全局/规则关键词与资源大类，必要时才调用识别服务（AV 走本地纯正则，绝不调 AI），再按规则优先级评估。 */
+  /** 前置检查关键词、资源大类及动态签名 10 分钟有效期，必要时才调用识别服务（AV 走纯正则，绝不调 AI），再按规则优先级评估。 */
   private async inspect(
     feed: RssItem,
     article: RssArticle,
@@ -453,6 +518,10 @@ export class RssDownloadMatchService {
     if (preFiltered) return preFiltered;
     if (preview && !hasRssTorrent(article)) {
       return { ...candidate, status: 'needs_review', reason: '文章缺少可用种子地址' };
+    }
+    // 正式扫描中：已滑出上游最新 XML 且本地缓存动态签名满 10 分钟的陈旧文章直接前置跳过，不调 AI、不重复入队。
+    if (!preview && article.torrentURL && isDynamicTorrentUrlExpired(article.torrentURL, feed.lastSyncedAt)) {
+      return { ...candidate, status: 'filtered', reason: '种子动态下载链接已超 10 分钟有效期，已跳过' };
     }
     try {
       const analysis = await this.recognition.inspect(
@@ -476,7 +545,7 @@ export class RssDownloadMatchService {
     categories: string[],
     stopped: () => boolean,
   ): Promise<FeedBatch> {
-    const key = 'rss-download:match-cursor:v3:' + createHash('sha256').update(rssDownloadFeedId(feed)).digest('hex');
+    const key = rssMatchCursorKey(rssDownloadFeedId(feed));
     const articles = feed.articles
       .map(article => ({ article, version: articleVersion(article) }))
       .sort((a, b) => (Date.parse(a.article.date ?? '') || 0) - (Date.parse(b.article.date ?? '') || 0) || a.article.id.localeCompare(b.article.id));

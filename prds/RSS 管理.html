@@ -7,91 +7,339 @@
   <style>
     :root {
       color-scheme: light;
-      --ink: #17263a;
-      --muted: #52647a;
-      --line: #d9e2ec;
-      --accent: #124d74;
-      --tint: #eef5f9;
-      --paper: #fff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #dbe3ee;
+      --accent: #0f5c8c;
+      --accent-dark: #0b466b;
+      --tint: #eef6fb;
+      --subtle: #f8fafc;
+      --paper: #ffffff;
+      --violet: #5750b7;
+      --ok-bg: #ecfdf5;
+      --ok-ink: #047857;
+      --ok-line: #a7f3d0;
+      --warn-bg: #fffbeb;
+      --warn-ink: #b45309;
+      --warn-line: #fde68a;
+      --err-bg: #fef2f2;
+      --err-ink: #b91c1c;
+      --err-line: #fecaca;
     }
     * { box-sizing: border-box; }
-    html { scroll-padding-top: 1rem; }
+    html { scroll-padding-top: 16px; }
     body {
       margin: 0;
       color: var(--ink);
-      background: #f4f7fa;
-      font: 16px/1.72 system-ui, "Microsoft YaHei", sans-serif;
+      background: #f1f5f9;
+      font: 15px/1.72 "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
     }
-    .document { max-width: 980px; margin: 28px auto; background: var(--paper); }
-    header { padding: 34px 48px 30px; background: var(--tint); border-top: 6px solid var(--accent); }
-    header p { margin: 0; }
-    .meta { color: var(--muted); font-size: .9rem; }
-    h1 { margin: .48rem 0 .52rem; font-size: clamp(1.9rem, 4vw, 2.7rem); line-height: 1.23; }
-    nav { display: flex; flex-wrap: wrap; gap: .35rem 1.15rem; padding: 16px 48px; border-bottom: 1px solid var(--line); }
-    nav a { color: var(--accent); text-underline-offset: .22em; }
-    main { padding: 0 48px 42px; }
-    section { margin-top: 32px; }
-    h2 { font-size: 1.36rem; margin: 0 0 .6rem; }
-    p, ul, ol { margin: .55rem 0 .9rem; }
-    ul, ol { padding-inline-start: 1.55rem; }
-    li + li { margin-top: .34rem; }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: .94rem; }
-    caption { text-align: left; color: var(--muted); margin-bottom: .35rem; }
-    th, td { border-bottom: 1px solid var(--line); padding: .55rem .7rem; text-align: left; vertical-align: top; }
-    thead th { background: var(--tint); }
-    tbody th { font-weight: 620; }
-    code { color: var(--accent); font-size: .93em; }
-    .rule { margin: 1rem 0; padding: .6rem .9rem; background: var(--tint); border-left: 3px solid var(--accent); }
-    @media (max-width: 620px) {
-      .document { margin: 0; }
-      header, nav, main { padding-inline: 18px; }
-      header { padding-block: 22px; }
-      th, td { padding: .4rem .5rem; }
+    .document {
+      max-width: 1080px;
+      margin: 28px auto;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05);
     }
-    @media print {
-      @page { margin: 14mm; }
-      body, .document { background: white; margin: 0; }
-      header, nav, main { padding-inline: 0; }
-      header { padding-block: 12px; }
-      nav { display: none; }
-      h2 { break-after: avoid; }
-      tr { break-inside: avoid; }
-      thead { display: table-header-group; }
+    header {
+      padding: 32px 44px 26px;
+      background: linear-gradient(180deg, var(--tint) 0%, #f7fbfe 100%);
+      border-top: 6px solid var(--accent);
+      border-bottom: 1px solid var(--line);
     }
-    .mock { margin: 12px 0 16px; border: 1px solid #e2e2ed; border-radius: 12px; overflow: hidden; background: #f7f7fb; color: #24243a; font-size: .86rem; }
-    .mock-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border-bottom: 1px solid #e2e2ed; background: #fff; }
-    .mock-shell { display: grid; grid-template-columns: 112px minmax(0, 1fr); }
-    .mock-navigation { margin: 0; padding: 12px 8px; list-style: none; background: #fff; border-right: 1px solid #e2e2ed; }
-    .mock-navigation li, .mock-feed-list li { margin: 0 0 3px; padding: 5px 7px; border-radius: 6px; }
-    .mock-selected { color: #4941a2; background: #eeecfa; font-weight: 650; }
+    header h1 {
+      margin: 0.35rem 0 0.55rem;
+      font-size: clamp(1.75rem, 3.6vw, 2.35rem);
+      line-height: 1.24;
+      letter-spacing: -0.02em;
+    }
+    header p { margin: 0; color: #1e293b; }
+    .doc-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem 1.3rem;
+      margin-bottom: 0.4rem;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .doc-meta strong { color: var(--ink); font-weight: 600; }
+    .doc-links {
+      margin-top: 0.75rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    nav.toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem 1.15rem;
+      padding: 13px 44px;
+      border-bottom: 1px solid var(--line);
+      background: var(--paper);
+      font-size: 0.92rem;
+    }
+    a { color: var(--accent); text-decoration: none; text-underline-offset: 0.2em; }
+    a:hover { text-decoration: underline; }
+    nav.toc a { font-weight: 500; }
+    main { padding: 4px 44px 46px; }
+    section { margin-top: 34px; }
+    h2 {
+      font-size: 1.32rem;
+      margin: 0 0 0.75rem;
+      padding-bottom: 0.4rem;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    h3 {
+      font-size: 1.06rem;
+      margin: 1.3rem 0 0.5rem;
+      color: #1e293b;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    p, ul, ol { margin: 0.5rem 0 0.85rem; }
+    ul, ol { padding-inline-start: 1.45rem; }
+    li + li { margin-top: 0.32rem; }
+    code {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--tint);
+      color: var(--accent-dark);
+      font-size: 0.88em;
+      overflow-wrap: anywhere;
+    }
+    .ver-badge {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--tint);
+      color: var(--accent-dark);
+      border: 1px solid #bae6fd;
+      font-size: 0.75rem;
+      font-weight: 600;
+      vertical-align: middle;
+    }
+    .ver-badge.v20 {
+      background: var(--ok-bg);
+      color: var(--ok-ink);
+      border-color: var(--ok-line);
+    }
+    .ver-badge.v21 {
+      background: #f5f3ff;
+      color: #6d28d9;
+      border-color: #ddd6fe;
+    }
+    .ver-badge.v22 {
+      background: var(--warn-bg);
+      color: var(--warn-ink);
+      border-color: var(--warn-line);
+    }
+    .ver-badge.v23 {
+      background: #e0f2fe;
+      color: #0369a1;
+      border-color: #bae6fd;
+    }
+    .pill {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      white-space: nowrap;
+      line-height: 1.5;
+    }
+    .pill-blue { background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; }
+    .pill-ok { background: var(--ok-bg); color: var(--ok-ink); border: 1px solid var(--ok-line); }
+    .pill-warn { background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-line); }
+    .pill-err { background: var(--err-bg); color: var(--err-ink); border: 1px solid var(--err-line); }
+    .pill-gray { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .note {
+      margin: 0.9rem 0;
+      padding: 0.72rem 1rem;
+      background: var(--tint);
+      border-left: 3px solid var(--accent);
+      border-radius: 0 8px 8px 0;
+      font-size: 0.92rem;
+    }
+    .note.warn {
+      background: var(--warn-bg);
+      border-left-color: #d97706;
+      color: #78350f;
+    }
+    .table-wrap { overflow-x: auto; margin: 0.75rem 0 1.15rem; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.91rem; }
+    th, td {
+      border-bottom: 1px solid var(--line);
+      padding: 0.58rem 0.72rem;
+      text-align: left;
+      vertical-align: top;
+      overflow-wrap: anywhere;
+    }
+    thead th { background: var(--subtle); color: #334155; font-weight: 600; }
+    tbody th { font-weight: 600; color: #1e293b; }
+    .fields tbody th { width: 24%; }
+    .fields tbody th code { display: block; margin-top: 2px; font-weight: 400; width: fit-content; }
+
+    /* 架构流图 */
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin: 1rem 0 1.25rem;
+    }
+    .flow-card {
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--subtle);
+    }
+    .flow-card strong { display: block; color: var(--accent-dark); margin-bottom: 4px; font-size: 0.93rem; }
+    .flow-card p { margin: 0; font-size: 0.84rem; color: var(--muted); }
+
+    /* 页面原型样式 */
+    .mock {
+      margin: 12px 0 16px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #f6f8fb;
+      color: #1e293b;
+      font-size: 0.85rem;
+    }
+    .mock-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line);
+      background: #fff;
+    }
+    .mock-shell { display: grid; grid-template-columns: 126px minmax(0, 1fr); }
+    .mock-nav {
+      margin: 0;
+      padding: 12px 8px;
+      list-style: none;
+      background: #fff;
+      border-right: 1px solid var(--line);
+    }
+    .mock-nav li, .mock-feed-list li {
+      margin: 0 0 4px;
+      padding: 6px 8px;
+      border-radius: 6px;
+    }
+    .mock-selected { color: #4941a2; background: #eeecfa; font-weight: 600; }
     .mock-content { padding: clamp(10px, 2vw, 18px); min-width: 0; }
-    .mock-title { display: block; margin-bottom: 10px; font-size: 1.2rem; font-weight: 650; }
-    .mock-split { display: grid; grid-template-columns: minmax(130px, 31%) minmax(0, 1fr); gap: 10px; }
-    .mock-panel { min-width: 0; padding: 12px; border: 1px solid #e2e2ed; border-radius: 9px; background: #fff; }
-    .mock-panel-title { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 8px; }
-    .mock-panel-title strong { color: #24243a; font-size: .95rem; }
-    .mock-button { display: inline-block; padding: 2px 7px; border: 1px solid #dedee8; border-radius: 6px; color: #24243a; white-space: nowrap; font-size: .8rem; }
-    .mock-primary { color: #fff; background: #5750b7; border-color: #5750b7; }
+    .mock-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .mock-title { font-size: 1.15rem; font-weight: 650; }
+    .mock-split { display: grid; grid-template-columns: minmax(170px, 30%) minmax(0, 1fr); gap: 10px; }
+    .mock-panel {
+      min-width: 0;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: #fff;
+    }
+    .mock-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 8px;
+      margin-bottom: 8px;
+    }
+    .mock-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .mock-btn {
+      display: inline-block;
+      padding: 2px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #fff;
+      color: #1e293b;
+      white-space: nowrap;
+      font-size: 0.79rem;
+    }
+    .mock-btn.primary { color: #fff; background: var(--violet); border-color: var(--violet); }
+    .mock-btn.danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
     .mock-feed-list, .mock-articles { margin: 0; padding: 0; list-style: none; }
-    .mock-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
-    .mock-toolbar .mock-title { margin-bottom: 0; }
-    .mock-actions, .mock-article-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-    .mock-article-heading { justify-content: space-between; }
-    .mock-filters { margin-bottom: 8px; }
-    .mock-unread { padding: 0 6px; border-radius: 6px; background: #eeecfa; color: #4941a2; font-size: .74rem; }
-    .mock-text-action { color: #4941a2; font-size: .77rem; }
-    .mock-filter-preview { display: grid; align-content: end; position: relative; min-height: 252px; padding: 0; background: #e8e8ef; }
-    .mock-filter-backdrop { position: absolute; top: 14px; left: 14px; color: #626375; }
-    .mock-drawer { z-index: 1; border-radius: 12px 12px 0 0; }
-    .mock-articles li { display: grid; gap: 2px; margin: 0; padding: 7px 0; border-top: 1px solid #eeeef4; }
-    .mock-secondary { color: #606178; font-size: .77rem; }
-    .mock figcaption { padding: 8px 12px; border-top: 1px solid #e2e2ed; background: #fff; color: #606178; }
-    .phones { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 300px)); gap: 12px; }
-    .phones .mock { margin: 0; }
-    @media (max-width: 620px) {
+    .mock-feed-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .mock-articles li {
+      display: grid;
+      gap: 3px;
+      padding: 8px 0;
+      border-top: 1px solid #eef2f6;
+    }
+    .mock-article-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mock-secondary { color: var(--muted); font-size: 0.77rem; }
+    .mock-unread {
+      padding: 0 6px;
+      border-radius: 6px;
+      background: #eeecfa;
+      color: #4941a2;
+      font-size: 0.73rem;
+      white-space: nowrap;
+    }
+    .mock-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+      gap: 12px;
+      margin: 12px 0 16px;
+    }
+    .mock-grid-2 .mock { margin: 0; }
+    .mock-field { margin-bottom: 8px; }
+    .mock-field label { display: block; font-weight: 600; font-size: 0.8rem; margin-bottom: 3px; }
+    .mock-input {
+      padding: 5px 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      background: #fff;
+      color: #334155;
+      font-size: 0.8rem;
+    }
+    .switch-on, .switch-off {
+      display: inline-flex;
+      align-items: center;
+      width: 30px;
+      height: 16px;
+      padding: 2px;
+      border-radius: 999px;
+      vertical-align: middle;
+    }
+    .switch-on { justify-content: flex-end; background: var(--accent); }
+    .switch-off { justify-content: flex-start; background: #cbd5e1; }
+    .switch-dot { width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+    .mock figcaption {
+      padding: 8px 12px;
+      border-top: 1px solid var(--line);
+      background: #fff;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+    @media (max-width: 720px) {
+      .document { margin: 0; border-radius: 0; }
+      header, nav.toc, main { padding-inline: 18px; }
+      .flow-grid { grid-template-columns: minmax(0, 1fr); }
       .mock-shell { grid-template-columns: minmax(0, 1fr); }
-      .mock-navigation { display: flex; flex-wrap: wrap; gap: 4px; border-right: 0; border-bottom: 1px solid #e2e2ed; }
+      .mock-nav { display: flex; flex-wrap: wrap; gap: 4px; border-right: 0; border-bottom: 1px solid var(--line); }
       .mock-split { grid-template-columns: minmax(0, 1fr); }
     }
   </style>
@@ -99,223 +347,695 @@
 <body>
   <article class="document">
     <header>
-      <p class="meta">Z Media Workflow · 需求文档待确认 · 2026-12-10</p>
-      <h1>RSS 管理</h1>
-      <p>管理员可在本系统浏览 qBittorrent 根目录订阅当前保存的 RSS 文章，并维护这些订阅。文章随 qBittorrent 定时拉取更新。自动下载规则作为后续独立功能。</p>
+      <div class="doc-meta" aria-label="文档元信息">
+        <span><strong>所属项目：</strong>Z Media Workflow</span>
+        <span><strong>当前版本：</strong><code>v2.3</code></span>
+        <span><strong>文档状态：</strong><span class="pill pill-ok">已实现</span></span>
+        <span><strong>最后更新：</strong><time datetime="2027-01-02">2027-01-02</time></span>
+      </div>
+      <h1>RSS 管理（系统自建持久化与独立同步）</h1>
+      <p>彻底移除对 qBittorrent 内置实验性 RSS 模块的依赖，由 <code>z-media-workflow</code> 自行持久化维护 RSS 订阅源与文章缓存、按控频防刷站策略直接请求上游订阅链接并原地刷新动态签名种子地址，使 qBittorrent 回归纯粹的种子下载执行器。</p>
+      <div class="doc-links">
+        <strong>关联子文档：</strong>
+        <a href="RSS 下载.html">RSS 下载</a> ·
+        <a href="RSS多规则下载.html">RSS 多规则下载</a> ·
+        <a href="定时任务.html">定时任务</a> ·
+        <a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a>
+      </div>
     </header>
 
-    <nav aria-label="文档目录">
-      <a href="#scope">范围与权限</a>
+    <nav class="toc" aria-label="文档目录">
+      <a href="#changelog">版本记录</a>
+      <a href="#background">背景与范围</a>
+      <a href="#architecture">核心机制与业务规则</a>
+      <a href="#data-model">数据模型与迁移</a>
+      <a href="#api">接口约定</a>
       <a href="#design">页面设计</a>
-      <a href="#behavior">业务规则</a>
-      <a href="#integration">接口与数据</a>
+      <a href="#exceptions">异常与边界场景</a>
+      <a href="#steps">拆分交付步骤</a>
       <a href="#acceptance">验收标准</a>
-      <a href="#implementation">开发步骤</a>
     </nav>
 
     <main>
-      <section id="scope">
-        <h2>范围与权限</h2>
-        <p>管理员可从系统侧栏进入「RSS 管理」。普通用户看不到入口，直接访问页面提示权限不足，管理接口返回业务码 <code>1403</code>。未登录或会话失效沿用 <code>1401</code> 登录跳转。</p>
+      <section id="changelog">
+        <h2>版本变更记录</h2>
         <div class="table-wrap">
           <table>
-            <thead><tr><th scope="col">对象</th><th scope="col">首期功能</th></tr></thead>
+            <thead>
+              <tr>
+                <th scope="col" style="width:9%">版本号</th>
+                <th scope="col" style="width:13%">变更日期</th>
+                <th scope="col" style="width:12%">状态</th>
+                <th scope="col">变更摘要与影响范围</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr><th scope="row">订阅</th><td>查看、新增、修改订阅地址和删除根目录订阅。</td></tr>
-              <tr><th scope="row">文章</th><td>按订阅来源浏览文章，支持刷新列表、单篇标记已读和整源标记已读。</td></tr>
+              <tr>
+                <th scope="row"><code>v2.3</code></th>
+                <td>2027-01-02</td>
+                <td><span class="pill pill-ok">已实现</span></td>
+                <td>
+                  <strong>收敛本期改造边界并完成全链路交付（暂不修改队列 <code>awaiting_add</code> 回查机制）：</strong>移除对 <code>RssDownloadQueueService.add()</code> 异常透传及 <code>awaiting_add</code> <code>10s × 12</code> 主动短轮询收敛的改造项，完全保持既有方式 A 提交、qBittorrent <code>added</code> 回调与 <code>rss.sync_fallback</code> 定时补偿状态机不变；精确区分含固定 <code>passkey</code> 且无时间戳 <code>t</code> 的静态防篡改签名链接（如 HDSky，永不过期）与限时动态签名链接（如 M-Team <code>dlv2</code>），完成前后端开发、隔离库升降级迁移与桌面/移动端浏览器验收。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v2.2</code></th>
+                <td>2027-01-01</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  <strong>收紧动态签名超期处理策略（不反拉订阅、直接跳过并删除记录）：</strong>在出队添加（<code>add</code>）、待追更晋升（<code>followMedia</code>）与失败重试（<code>retry</code>）时，仅纯本地读取 <code>rss_articles</code> 已缓存的最新链接，<strong>绝不反向触发上游订阅源拉取或回写</strong>；若动态签名链接的时间戳 <code>t</code>（无 <code>t</code> 时取所属订阅 <code>last_synced_at</code>）距今 <strong>≥ 10 分钟</strong>，直接跳过提交并物理删除该 <code>rss_downloads</code> 记录（若所属 <code>rss_media</code> 已无剩余下载记录且非 <code>blocked</code> 状态则一并删除空壳媒体，否则重算完结状态），同时清理对应匹配游标；扫描器对本地缓存中签名已满 10 分钟的陈旧动态链接同样前置跳过（不调 AI、不重复入队）。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v2.1</code></th>
+                <td>2027-01-01</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  <strong>单源滚动保留文章数量升级为可配置：</strong>在 <code>rss_feeds</code> 表新增 <code>max_articles</code> 字段（整数范围 <code>10–1000</code>，默认 <code>100</code>），「新增 / 编辑订阅」弹窗支持按订阅源自定义保留上限（如高频聚合源可调大至 <code>300–500</code> 篇，普通源保持 <code>100</code> 篇）；每次同步落库及编辑调小上限时，自动按该订阅源各自的 <code>max_articles</code> 滚动裁剪陈旧缓存文章。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v2.0</code></th>
+                <td>2027-01-01</td>
+                <td><span class="pill pill-gray">已修订</span></td>
+                <td>
+                  <strong>纯净化重构为系统自建 RSS 订阅管理，彻底移除 qBittorrent RSS 耦合：</strong><br>
+                  1. 新增 MariaDB 表 <code>rss_feeds</code> 与 <code>rss_articles</code>，不再调用任何 qBittorrent <code>/api/v2/rss/*</code> 接口，不保留任何 qBittorrent RSS 兼容或导入代码；宿主机网络经旁路由透明代理直连上游站点，无需额外代理配置。<br>
+                  2. 读写分离防刷站：日常浏览、标记已读、下载规则预览 100% 只读本地数据库；仅在新增/变更订阅地址、手动点击「同步」或 <code>rss.scan</code> 定时任务触发时请求上游 XML（内置单源 60 秒冷却与并发合并）。<br>
+                  3. 根治动态签名过期：同 <code>(feed_id, article_guid)</code> 重拉时原地覆盖刷新 <code>torrent_url</code>（保留 <code>is_read</code>）；继续采用<strong>方式 A（向 qBittorrent 传种子 URL）</strong>，在出队添加、待追更晋升与失败重试前自动读取本地最新签名 URL（临期自动按需重拉单源 XML），并将 <code>awaiting_add</code> 无回调回查收敛由 60 分钟缩短至约 2 分钟（<code>10s × 12</code>）。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v1.0</code></th>
+                <td>2026-12-10</td>
+                <td><span class="pill pill-gray">已演进</span></td>
+                <td>首期基线：零数据库表设计，完全代理读取与维护 qBittorrent 根目录 RSS 订阅和缓存文章。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="background">
+        <h2>背景、功能范围与角色权限 <span class="ver-badge v20">v2.0 重构</span></h2>
+        <p>在 <code>v1.0</code> 借用 qBittorrent 内置 RSS 的架构下，存在两个根本缺陷：① qBittorrent 按文章 <code>&lt;guid&gt;</code> 去重后<strong>永不更新已缓存文章的 <code>torrentURL</code></strong>，导致 M-Team <code>/api/rss/dlv2?sign=...&amp;t=...</code> 等短时效动态签名链接在缓存中全部过期（上游返回 HTTP 200 JSON <code>"連結不可用！ 超出有效期"</code>，qBittorrent 报 <code>[bdecode:4]</code> 丢弃任务）；② qBittorrent 异步下载 URL 失败无回调通知，任务在页面卡在「等待确认」长达 60 分钟。此外还受限于 qBittorrent 新增订阅只能以含密钥 URL 为名、单源硬上限 31 篇、双层定时器滞后等约束。</p>
+        <p><code>v2.0</code> 将 RSS 订阅源管理、XML 拉取解析与文章持久化完全收归 <code>z-media-workflow</code> 自身管理，qBittorrent 仅承担分类查询与种子下载职责。</p>
+
+        <div class="flow-grid" aria-label="自管 RSS 架构闭环">
+          <div class="flow-card">
+            <strong>1. 本地持久化与防刷站</strong>
+            <p><code>rss_feeds</code> 维护订阅源与稳定 UUID；<code>rss_articles</code> 按单源可配置上限（默认 100 篇）滚动缓存。浏览、已读、规则预览纯读 MariaDB。</p>
+          </div>
+          <div class="flow-card">
+            <strong>2. 原地刷新动态签名</strong>
+            <p>定时扫描或手动同步直连 PT 站拉取 XML，同 <code>article_guid</code> 原地覆盖最新 <code>torrent_url</code>，保留已读状态。</p>
+          </div>
+          <div class="flow-card">
+            <strong>3. 方式 A 超期跳过并删记录</strong>
+            <p>出队、追更、重试仅查本地缓存不反拉订阅；动态签名距今 ≥ 10 分钟直接跳过并清理对应下载及空壳媒体记录。</p>
+          </div>
+          <div class="flow-card">
+            <strong>4. 沿用既有下载队列机制</strong>
+            <p>有效链接继续走既有方式 A <code>qb.add(url)</code>、<code>added</code> 回调与 <code>rss.sync_fallback</code> 补偿，队列状态机保持稳定。</p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:18%">角色 / 场景</th>
+                <th scope="col" style="width:24%">权限控制</th>
+                <th scope="col">v2.0 功能范围</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">管理员</th>
+                <td>已登录会话（写接口须携带 <code>X-Media-Workflow-Request: 1</code>）</td>
+                <td>查看订阅源与文章列表、预览消毒后的正文 HTML、标记单篇/整源已读；新增订阅（支持自定义名称或自动提取频道标题、自定义单源保留篇数上限并即时首拉校验）、编辑订阅（名称/地址/保留篇数上限/启停开关）、删除未被规则引用的订阅；手动触发单源或全部启用源同步。</td>
+              </tr>
+              <tr>
+                <th scope="row">未登录访客</th>
+                <td>接口返回业务码 <code>1401</code></td>
+                <td>无权访问任何 <code>/api/rss/*</code> 接口，前端统一跳转至登录页。</td>
+              </tr>
+              <tr>
+                <th scope="row">外部依赖解耦</th>
+                <td>独立于 qBittorrent 状态</td>
+                <td>「RSS 管理」所有功能不再依赖 <code>integration.qbittorrent</code> 是否已配置或在线，不再检查或要求开启 qBittorrent <code>rss_processing_enabled</code>。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="architecture">
+        <h2>核心机制与业务规则 <span class="ver-badge v20">v2.0 重构</span></h2>
+
+        <h3>1. 订阅源维护与命名规则</h3>
+        <ul>
+          <li><strong>稳定主键与规则绑定</strong>：每条订阅源拥有不可变的 UUID 主键 <code>id</code>（对外同时提供 <code>uid: id</code>）。<code>rss_download_rules.feeds</code> 保存 <code>[{ uid, name }]</code>；管理员修改订阅源 <code>name</code> 或更换含新 Passkey 的 <code>url</code> 时，<code>id</code> 保持不变，且后端在同一事务内自动同步更新所有关联下载规则 <code>feeds</code> 数组中的冗余显示名 <code>name</code>，规则永不断联。</li>
+          <li><strong>订阅名称约束（兼容 qBittorrent 标签）</strong>：因 <code>rss_downloads.rss_name</code> 同时作为 qBittorrent 任务的永久归属标签，订阅名称裁剪首尾空白后长度须为 <code>1–128</code> 字符，严禁包含控制字符及英文逗号 <code>,</code>（qBittorrent 多标签分隔符），且全局唯一（不区分大小写唯一索引）。</li>
+          <li><strong>新增即时校验与自动命名</strong>：新增订阅提交 <code>url</code>、可选 <code>name</code>、可选 <code>maxArticles</code>（整数 <code>10–1000</code>，默认 <code>100</code>）与可选 <code>enabled</code>（默认 <code>true</code>）。后端先拉取一次该 <code>url</code> 验证为合法 RSS 2.0 或 Atom XML：若管理员未填 <code>name</code>，自动取 XML 频道标题 <code>&lt;title&gt;</code>（自动将英文逗号替换为空格并裁剪，若缺失则取 URL 域名）；校验名称与地址均无重复冲突后，将订阅源与按 <code>maxArticles</code> 裁剪后的首批文章一并落库。若上游不可达或响应不是合法 RSS/Atom XML，直接拒绝创建并提示脱敏后的具体原因。</li>
+          <li><strong>修改与删除保护</strong>：修改订阅时，支持调整 <code>name</code>、<code>url</code>、<code>maxArticles</code> 与 <code>enabled</code>；若 <code>url</code> 发生变更，先执行一次拉取校验并刷新最新文章；若 <code>maxArticles</code> 被调小，在同一事务内立即按新上限裁剪该订阅源超出数量的旧文章。删除订阅前，后端检查 <code>rss_download_rules</code> 是否有规则引用该订阅（匹配 <code>uid === feed.id</code> 或 <code>name === feed.name</code>）：若存在引用，返回业务码 <code>1409</code> 并列明引用该订阅的规则名称，防止误删导致规则失效；无引用时物理删除订阅并级联清理其 <code>rss_articles</code>。</li>
+        </ul>
+
+        <h3>2. XML 拉取解析、防刷站控频与滚动保留</h3>
+        <ul>
+          <li><strong>标准兼容解析</strong>：使用项目内置无外部命令调用的安全 XML 解析器（禁用外部实体 XXE），完整支持 RSS 2.0（<code>&lt;rss&gt;&lt;channel&gt;&lt;item&gt;</code>）与 Atom（<code>&lt;feed&gt;&lt;entry&gt;</code>），正确处理 <code>&lt;![CDATA[...]]&gt;</code> 及命名/十进制/十六进制字符实体（如 <code>&amp;amp;</code> 解码为 <code>&amp;</code>）。种子地址优先读取 <code>&lt;enclosure url="..."/&gt;</code>（或 Atom <code>rel="enclosure"</code>），缺失且 <code>&lt;link&gt;</code> 为 <code>magnet:</code> 或 <code>.torrent</code> 地址时回退 <code>&lt;link&gt;</code>；完整提取 HDSky、HHClub、M-Team 等 NEXUSPHP / mTorrent 站点的 <code>guid</code>、<code>title</code>、<code>link</code>、<code>description</code>、<code>category</code>、<code>author</code>、<code>comments</code> 与 <code>pubDate</code>。</li>
+          <li><strong>网络请求安全边界</strong>：直连请求超时 <code>15 秒</code>，最多跟随 <code>3</code> 次 HTTP(S) 重定向，单次 XML 响应体上限 <code>8 MB</code>。任何写入数据库 <code>last_error</code>、接口报错消息或后端日志的文本，<strong>一律剥离订阅 URL 查询串中的敏感凭据</strong>（仅保留协议、域名与路径，不泄露 <code>passkey</code>、<code>sign</code>、<code>uid</code>、<code>token</code>、<code>key</code> 等参数）。</li>
+          <li><strong>读写分离与 60 秒单源冷却（防刷站）</strong>：
+            <ul>
+              <li>打开「RSS 管理」、切换来源、点击「刷新列表」、标记已读、以及「RSS 下载」的全局/单规则/草稿预览，<strong>100% 仅查询 MariaDB 本地数据，绝不发起任何上游 HTTP 请求</strong>。</li>
+              <li>同一订阅源在进程内共享单飞锁（并发同步请求复用同一次拉取）；距离上次成功拉取 <code>last_synced_at</code> <strong>未满 60 秒</strong>时，定时同步与常规手动同步直接跳过上游请求并复用本地最新缓存（仅修改订阅 URL 时的即时校验不受冷却限制）。</li>
+            </ul>
+          </li>
+          <li><strong>同 GUID 原地覆盖与单源可配置上限滚动裁剪 <span class="ver-badge v21">v2.1 调整</span></strong>：同步落库按 <code>(feed_id, article_guid)</code> 执行 upsert——已存在文章原地更新 <code>torrent_url</code>、<code>canonical_torrent_url</code>、<code>title</code>、<code>link</code>、<code>category</code>、<code>description</code>、<code>published_at</code>、<code>raw_date</code> 与 <code>fetched_at</code>，<strong>严格保留原有的 <code>is_read</code> 与首次 <code>created_at</code></strong>；随后按 <code>COALESCE(published_at, created_at) DESC, created_at DESC, id DESC</code> 仅保留该订阅源排名前 <code>rss_feeds.max_articles</code>（默认 <code>100</code>，可配置范围 <code>10–1000</code>）的文章，自动物理删除超出上限的陈旧缓存。</li>
+        </ul>
+
+        <h3>3. 与「RSS 下载」联动及方式 A 动态签名过期跳过清理 <span class="ver-badge v23">v2.3 收敛</span></h3>
+        <ul>
+          <li><strong><code>rss.scan</code> 一体化流水线</strong>：定时任务 <code>rss.scan</code>（默认 <code>*/15 * * * *</code>）触发时，先自动同步所有 <code>enabled = true</code> 的订阅源（遵守 60 秒冷却；单源同步失败仅记录该源 <code>last_error</code>，不阻塞其余订阅源继续同步和匹配），随后立即读取本地最新文章执行多规则判定与入队，消除以往双层定时器的滞后。</li>
+          <li><strong>可选源与分类解耦</strong>：<code>GET /api/rss/download/sources</code> 改为并行独立读取三路数据源——订阅源列表从本地 <code>RssService</code> 读取（仅返回已保存订阅的 <code>{ uid: id, name, enabled }</code>），保存分类从 <code>QBittorrentDownloadService.categories()</code> 读取，媒体库从 <code>JellyfinService</code> 读取，任一路故障互不影响。</li>
+          <li><strong>方式 A（传种子 URL 给 qBittorrent）动态签名超期跳过与记录清理 <span class="ver-badge v22">v2.2 调整</span></strong>：
+            <ul>
+              <li>继续采用向 qBittorrent <code>/api/v2/torrents/add</code> 提交 <code>urls</code> 参数的方式 A，<strong>保持既有 <code>qb.add(url)</code> 提交、qBittorrent <code>added</code> 回调绑定与 <code>rss.sync_fallback</code> 定时补偿机制不变</strong>；固定 Passkey 静态链接（如 HDSky、HHClub，不含动态签名）不受 10 分钟时效限制。</li>
+              <li><strong>严格禁止下载消费侧反拉订阅源</strong>：在<strong>队列出队调用 <code>qb.add(url, ...)</code> 前</strong>、<strong>「待追更」综艺点击追更（<code>followMedia</code>）</strong>以及<strong>失败任务点击重试（<code>retry</code>）</strong>三个节点，若记录 <code>torrentURL</code> 命中动态签名格式（<code>dynamicTorrentUrlPrefix</code>，如 M-Team <code>dlv2</code>）：<br>
+                ① 仅纯本地按所属订阅（<code>rssName</code>）与 <code>canonicalTorrentUrl</code> 查询 <code>rss_articles</code> 已缓存的最新 <code>torrent_url</code>（不向 PT 站发起任何拉取请求）；<br>
+                ② 检查选用的最新链接时效：若链接携带时间戳 <code>t</code> 且距当前时间已 <strong>≥ 10 分钟</strong>（或无 <code>t</code> 的动态签名链接其所属订阅 <code>last_synced_at</code> 距今 ≥ 10 分钟 / 为空），<strong>不刷新订阅、不回写、不提交 qBittorrent，直接跳过并物理删除该 <code>rss_downloads</code> 记录</strong>（若在有效期内且本地 <code>rss_articles</code> 有更新的签名 URL，则使用本地最新 URL 提交）；<br>
+                ③ <strong>联动清理与防死循环</strong>：删除该 <code>rss_downloads</code> 记录的同时清除其 Redis 队列任务及对应订阅匹配游标项，并在同一配置锁事务内检查所属 <code>rss_media</code>——若已无任何剩余关联 <code>rss_downloads</code> 记录且媒体非 <code>blocked</code> 屏蔽状态，一并物理删除该空壳 <code>rss_media</code> 记录（仍有其余记录则保留并重算 <code>is_ended</code> / <code>ended_at</code>）；同时 <code>rss.scan</code> 扫描器对本地 <code>rss_articles</code> 中动态签名已满 10 分钟（即已滑出上游最新 XML 未被刷新）的旧缓存文章前置跳过，既不调用 AI 也不重复入队，而仍在活跃 XML 内被刷出新签名的文章可在下轮定时扫描正常重新入队。</li>
+            </ul>
+          </li>
+        </ul>
+      </section>
+
+      <section id="data-model">
+        <h2>数据模型与显式迁移 <span class="ver-badge v20">v2.0 新增</span></h2>
+        <p>遵循 <code>synchronize: false</code> 与显式迁移规范，新增可逆迁移文件 <code>&lt;13位毫秒时间戳&gt;_create_self_managed_rss_tables.ts</code> 创建以下两张表（回退 <code>down</code> 时先删子表 <code>rss_articles</code> 再删父表 <code>rss_feeds</code>）：</p>
+
+        <h3>1. 订阅源表 <code>rss_feeds</code></h3>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead>
+              <tr>
+                <th scope="col">字段名</th>
+                <th scope="col">类型与约束</th>
+                <th scope="col">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">主键<code>id</code></th>
+                <td><code>uuid</code> PK</td>
+                <td>订阅源稳定唯一标识，对外兼容映射为 <code>uid</code> 供下载规则绑定。</td>
+              </tr>
+              <tr>
+                <th scope="row">订阅名称<code>name</code></th>
+                <td><code>varchar(128)</code> NOT NULL, <code>UQ_rss_feeds_name</code></td>
+                <td>管理员可读的唯一订阅名称（不含控制字符与英文逗号 <code>,</code>），同时写入 <code>rss_downloads.rss_name</code> 作为 qBittorrent 种子归属标签。</td>
+              </tr>
+              <tr>
+                <th scope="row">订阅地址<code>url</code></th>
+                <td><code>text</code> NOT NULL</td>
+                <td>上游 HTTP/HTTPS RSS 或 Atom 订阅源完整链接。</td>
+              </tr>
+              <tr>
+                <th scope="row">频道原标题<code>site_title</code></th>
+                <td><code>varchar(255)</code> NULL</td>
+                <td>最近一次从 XML <code>&lt;channel&gt;&lt;title&gt;</code> 提取的原始站点标题。</td>
+              </tr>
+              <tr>
+                <th scope="row">启用状态<code>enabled</code></th>
+                <td><code>tinyint(1)</code> NOT NULL DEFAULT <code>1</code></td>
+                <td>启用时参与 <code>rss.scan</code> 定时同步与「同步全部」；停用后跳过自动拉取与规则扫描。</td>
+              </tr>
+              <tr>
+                <th scope="row">保留篇数上限<code>max_articles</code> <span class="ver-badge v21">v2.1</span></th>
+                <td><code>int unsigned</code> NOT NULL DEFAULT <code>100</code></td>
+                <td>该订阅源本地滚动保留的最大缓存文章数，允许配置 <code>10–1000</code> 的整数（默认 <code>100</code>）；每次同步完成或编辑调小该值时自动裁剪超出部分。</td>
+              </tr>
+              <tr>
+                <th scope="row">上游构建时间<code>last_build_date</code></th>
+                <td><code>varchar(128)</code> NULL</td>
+                <td>XML 中的 <code>lastBuildDate</code> 或频道级 <code>pubDate</code> 文本。</td>
+              </tr>
+              <tr>
+                <th scope="row">最近成功同步<code>last_synced_at</code></th>
+                <td><code>datetime(3)</code> NULL</td>
+                <td>最近一次成功解析落库的时间，用于 60 秒冷却判断与界面状态展示。</td>
+              </tr>
+              <tr>
+                <th scope="row">最近尝试时间<code>last_attempt_at</code></th>
+                <td><code>datetime(3)</code> NULL</td>
+                <td>最近一次发起上游同步请求的时间。</td>
+              </tr>
+              <tr>
+                <th scope="row">最近同步错误<code>last_error</code></th>
+                <td><code>varchar(255)</code> NULL</td>
+                <td>最近一次同步失败的脱敏说明；下次同步成功后置空为 <code>null</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">创建 / 更新时间<code>created_at / updated_at</code></th>
+                <td><code>datetime(3)</code> NOT NULL</td>
+                <td>记录创建与配置更新时间，列表默认按 <code>created_at ASC, id ASC</code> 稳定排序。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>2. 订阅文章缓存表 <code>rss_articles</code></h3>
+        <div class="table-wrap">
+          <table class="fields">
+            <thead>
+              <tr>
+                <th scope="col">字段名</th>
+                <th scope="col">类型与约束</th>
+                <th scope="col">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">主键<code>id</code></th>
+                <td><code>uuid</code> PK</td>
+                <td>文章缓存行主键。</td>
+              </tr>
+              <tr>
+                <th scope="row">所属订阅<code>feed_id</code></th>
+                <td><code>uuid</code> NOT NULL, FK → <code>rss_feeds.id</code> (<code>ON DELETE CASCADE</code>)</td>
+                <td>所属订阅源，删除订阅时自动级联清理。</td>
+              </tr>
+              <tr>
+                <th scope="row">文章唯一标识<code>article_guid</code></th>
+                <td><code>varchar(512)</code> NOT NULL, 联合唯一 <code>UQ_rss_articles_feed_guid (feed_id, article_guid)</code></td>
+                <td>上游 <code>&lt;guid&gt;</code>（缺失时回退规范化种子地址或链接哈希），对外映射为 <code>RssArticle.id</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">文章标题<code>title</code></th>
+                <td><code>text</code> NOT NULL</td>
+                <td>解码后的原始种子/文章标题。</td>
+              </tr>
+              <tr>
+                <th scope="row">详情链接<code>link</code></th>
+                <td><code>text</code> NULL</td>
+                <td>文章详情页地址。</td>
+              </tr>
+              <tr>
+                <th scope="row">种子下载链接<code>torrent_url</code></th>
+                <td><code>text</code> NULL</td>
+                <td>最新抓取到的种子 HTTP(S) 下载地址或 <code>magnet:</code> 链接；同 <code>article_guid</code> 重拉时原地覆盖更新。</td>
+              </tr>
+              <tr>
+                <th scope="row">规范化种子键<code>canonical_torrent_url</code></th>
+                <td><code>varchar(512)</code> NULL, 索引 <code>IX_rss_articles_feed_canonical</code></td>
+                <td>剥离动态时间戳 <code>t</code> 与签名 <code>sign</code> 后的稳定键，供出队/追更/重试快速反查最新 <code>torrent_url</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row">分类 / 作者 / 评论<code>category / author / comments</code></th>
+                <td><code>varchar(255)</code> / <code>varchar(255)</code> / <code>text</code> NULL</td>
+                <td>保留 XML 分类（供成人 AV 等分类前置识别）、作者与评论链接。</td>
+              </tr>
+              <tr>
+                <th scope="row">正文 HTML<code>description</code></th>
+                <td><code>mediumtext</code> NULL</td>
+                <td>文章原始 HTML 描述，供正文预览消毒渲染及媒体识别简介/海报兜底提取。</td>
+              </tr>
+              <tr>
+                <th scope="row">发布时间<code>published_at / raw_date</code></th>
+                <td><code>datetime(3)</code> NULL / <code>varchar(128)</code> NULL, 索引 <code>IX_rss_articles_feed_published</code></td>
+                <td>解析后的标准发布时间与原始时间文本；无效或缺失时间在列表中排在末尾显示「—」。</td>
+              </tr>
+              <tr>
+                <th scope="row">已读状态<code>is_read</code></th>
+                <td><code>tinyint(1)</code> NOT NULL DEFAULT <code>0</code></td>
+                <td>管理员标记的已读状态，重拉覆盖元数据与签名链接时保持不变。</td>
+              </tr>
+              <tr>
+                <th scope="row">抓取 / 创建时间<code>fetched_at / created_at</code></th>
+                <td><code>datetime(3)</code> NOT NULL</td>
+                <td>最近一次被上游 XML 命中的时间与首次入库时间。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="api">
+        <h2>接口约定 <span class="ver-badge v20">v2.0 重构</span></h2>
+        <p>所有接口统一返回 HTTP <code>200</code> 与 <code>{ code, message, data? }</code>，仅管理员会话可访问，写请求须带 <code>X-Media-Workflow-Request: 1</code> 与 <code>Content-Type: application/json</code>，响应头加 <code>Cache-Control: no-store</code>。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" style="width:24%">方法与路径</th>
+                <th scope="col" style="width:28%">请求参数</th>
+                <th scope="col">行为与响应说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>GET /api/rss</code></th>
+                <td>无</td>
+                <td><strong>纯本地只读</strong>：返回全部订阅源及其本地缓存文章（按发布时间倒序），每项含 <code>id</code>、<code>uid</code>（同 <code>id</code>）、<code>name</code>、<code>url</code>、<code>title</code>（<code>siteTitle</code>）、<code>enabled</code>、<code>maxArticles</code>、<code>lastBuildDate</code>、<code>lastSyncedAt</code>、<code>hasError</code>、<code>lastError</code>、<code>articles</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/rss/feeds</code></th>
+                <td><code>{ url: string, name?: string, maxArticles?: number, enabled?: boolean }</code></td>
+                <td>校验 URL、名称及 <code>maxArticles</code>（省略时默认 <code>100</code>，须为 <code>10–1000</code> 整数，否则返回 <code>1400</code>；名称重名或地址重复返回 <code>1409</code>），即时拉取一次上游 XML 校验有效性（上游不可达或 XML 无效返回 <code>1503</code> / <code>1400</code>），自动补全留空的 <code>name</code> 并保存订阅与按上限裁剪的首批文章。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>PATCH /api/rss/feeds/:id</code></th>
+                <td><code>{ name?: string, url?: string, maxArticles?: number, enabled?: boolean }</code></td>
+                <td>编辑指定 UUID 的订阅：修改 <code>name</code> 时同步更新关联 <code>rss_download_rules.feeds</code> 显示名；修改 <code>url</code> 时即时拉取校验新地址并刷新文章；修改 <code>maxArticles</code>（<code>10–1000</code> 整数）且调小时立即裁剪超出文章；支持单独切换 <code>enabled</code>。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>DELETE /api/rss/feeds/:id</code></th>
+                <td>无（路径传订阅 <code>id</code>）</td>
+                <td>检查是否被任何 <code>rss_download_rules</code> 引用；若被引用返回 <code>1409</code> 并说明引用规则名称；未引用时删除订阅及级联文章。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/rss/sync</code></th>
+                <td><code>{ feedId?: string }</code></td>
+                <td><strong>显式上游同步</strong>：传 <code>feedId</code> 时同步单个订阅源（即使已停用也允许管理员手动测试同步）；省略时同步全部 <code>enabled = true</code> 的订阅源。遵守单源 60 秒冷却，返回 <code>{ total, synced, skippedCooldown, failed, items }</code> 逐源结果摘要。</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>PATCH /api/rss/articles/read</code></th>
+                <td><code>{ feedId: string, articleId?: string }</code>（兼容传 <code>name</code>）</td>
+                <td><strong>纯本地更新</strong>：传 <code>articleId</code> 时将该篇标为已读，省略时将该订阅源当前全部缓存文章标为已读。</td>
+              </tr>
             </tbody>
           </table>
         </div>
       </section>
 
       <section id="design">
-        <h2>页面设计</h2>
-        <p>进入「RSS 管理」时默认选中列表中的第一个订阅。文章区显示该订阅已保存的结果，按发布时间倒序排列。每篇显示标题、订阅来源、发布时间和已读状态。点击标题在当前页面打开正文抽屉，渲染 <code>description</code> 中的 HTML。手机上抽屉占满屏幕宽度，关闭后保留当前的文章列表和来源选择。</p>
+        <h2>页面设计 <span class="ver-badge v20">v2.0 升级</span></h2>
+        <p>延续项目简洁紧凑的 Ant Design 视觉风格与响应式双端布局，清晰区分<strong>「同步订阅」（请求上游拉取最新 XML）</strong>与<strong>「刷新列表」（仅重读本地数据库）</strong>，并在左侧来源栏与维护弹窗直观展示各订阅源的启用状态、未读篇数、最近同步时间与同步异常提示。</p>
 
-        <h3>桌面端</h3>
-        <p>复用系统顶栏和侧栏。内容区左边按接口顺序列出各订阅源，右边显示所选来源的文章、篇数和「整源标为已读」。顶部提供「刷新列表」与「管理订阅」。</p>
-        <figure class="mock" aria-labelledby="rss-desktop-caption">
+        <h3>1. 桌面端主界面（<code>/admin/rss</code>）</h3>
+        <figure class="mock" aria-labelledby="rss-v2-desktop-caption">
           <div class="mock-top"><strong>Z Media Workflow</strong><span class="mock-secondary">管理员</span></div>
           <div class="mock-shell">
-            <ul class="mock-navigation" aria-label="主菜单示意">
-              <li>首页</li><li>用户管理</li><li>系统配置</li><li class="mock-selected">RSS 管理</li>
+            <ul class="mock-nav" aria-label="主菜单示意">
+              <li>首页</li>
+              <li>系统配置</li>
+              <li class="mock-selected">RSS 管理</li>
+              <li>RSS 下载</li>
+              <li>媒体识别</li>
+              <li>定时任务</li>
             </ul>
             <div class="mock-content">
               <div class="mock-toolbar">
-                <strong class="mock-title">RSS 管理</strong>
-                <div class="mock-actions"><span class="mock-button">管理订阅</span><span class="mock-button mock-primary">刷新列表</span></div>
+                <span class="mock-title">RSS 管理</span>
+                <div class="mock-actions">
+                  <span class="mock-btn">管理订阅</span>
+                  <span class="mock-btn">刷新列表</span>
+                  <span class="mock-btn primary">同步全部</span>
+                </div>
               </div>
               <div class="mock-split">
                 <div class="mock-panel">
-                  <div class="mock-panel-title"><strong>订阅来源</strong></div>
+                  <div class="mock-panel-head"><strong>订阅来源</strong><span class="mock-secondary">3 个源</span></div>
                   <ul class="mock-feed-list">
-                    <li class="mock-selected">项目更新</li><li>社区动态</li>
+                    <li class="mock-selected">
+                      <div class="mock-feed-row"><span>M-Team - TP</span><span class="mock-unread">12</span></div>
+                      <div class="mock-secondary">刚刚同步</div>
+                    </li>
+                    <li>
+                      <div class="mock-feed-row"><span>HDSky Torrents</span><span class="pill pill-gray">0</span></div>
+                      <div class="mock-secondary">5 分钟前同步</div>
+                    </li>
+                    <li>
+                      <div class="mock-feed-row"><span>HHCLUB Torrents</span><span class="pill pill-err">异常</span></div>
+                      <div class="mock-secondary">连接超时 · 20 分钟前</div>
+                    </li>
                   </ul>
                 </div>
                 <div class="mock-panel">
-                  <div class="mock-panel-title"><strong>项目更新</strong><span class="mock-secondary">3 篇</span><span class="mock-button">整源标为已读</span></div>
+                  <div class="mock-panel-head">
+                    <div class="mock-actions">
+                      <strong>M-Team - TP</strong>
+                      <span class="pill pill-ok">已启用</span>
+                      <span class="mock-secondary">31 篇（未读 12） · 最近同步 22:45</span>
+                    </div>
+                    <div class="mock-actions">
+                      <span class="mock-btn">同步本源</span>
+                      <span class="mock-btn">整源标为已读</span>
+                    </div>
+                  </div>
                   <ul class="mock-articles">
                     <li>
-                      <div class="mock-article-heading"><strong>本周项目更新</strong><span class="mock-unread">未读</span></div>
-                      <span class="mock-secondary">项目更新 · 12-10 09:30</span>
-                      <span class="mock-text-action">标为已读</span>
+                      <div class="mock-article-head">
+                        <strong>[AV(無碼)/HD Uncensored]STARS-910 芸能人が5つ星のおもてなしで極上射精...</strong>
+                        <span class="mock-unread">未读</span>
+                      </div>
+                      <div class="mock-article-head">
+                        <span class="mock-secondary">M-Team - TP · 2027-01-01 20:33 · AV(無碼)/HD Uncensored</span>
+                        <span style="color:#0f5c8c;font-size:0.78rem">标为已读</span>
+                      </div>
                     </li>
                     <li>
-                      <div class="mock-article-heading"><span>版本发布说明</span><span class="mock-secondary">已读</span></div>
-                      <span class="mock-secondary">项目更新 · 12-09 18:00</span>
-                    </li>
-                    <li>
-                      <div class="mock-article-heading"><strong>维护时间公告</strong><span class="mock-unread">未读</span></div>
-                      <span class="mock-secondary">项目更新 · 12-08 12:15</span>
-                      <span class="mock-text-action">标为已读</span>
+                      <div class="mock-article-head">
+                        <span>[TV Series/HD]Hide and See 2026 S01 2160p NF WEB-DL DUAL DV H.265-DepWeb[谜藏真相 第1季]</span>
+                        <span class="mock-secondary">已读</span>
+                      </div>
+                      <span class="mock-secondary">M-Team - TP · 2026-12-31 13:16 · TV Series/HD</span>
                     </li>
                   </ul>
                 </div>
               </div>
             </div>
           </div>
-          <figcaption id="rss-desktop-caption">桌面端默认展示第一个订阅的文章。订阅名称与文章内容为示例。</figcaption>
+          <figcaption id="rss-v2-desktop-caption">图 1：桌面端「RSS 管理」。左侧展示订阅源、未读计数及同步健康状态；右侧支持单源同步、整源已读及点击标题打开消毒后的 HTML 正文预览抽屉。</figcaption>
         </figure>
 
-        <h3>手机端</h3>
-        <p>默认显示第一个订阅的文章。点「订阅来源」打开底部抽屉，选中来源后返回文章列表，并在按钮上显示当前选择。点「管理订阅」进入独立视图，返回文章时保留来源和滚动位置。</p>
-        <div class="phones">
-          <figure class="mock" aria-labelledby="rss-mobile-articles-caption">
-            <div class="mock-top"><strong>Z Media Workflow</strong><span class="mock-button">菜单</span></div>
+        <h3>2.「管理订阅」弹窗与「新增 / 编辑订阅」表单</h3>
+        <div class="mock-grid-2">
+          <figure class="mock" aria-labelledby="rss-v2-manager-caption">
+            <div class="mock-top"><strong>管理订阅</strong><span class="mock-btn primary">+ 新增订阅</span></div>
             <div class="mock-content">
-              <div class="mock-toolbar"><strong class="mock-title">RSS 管理</strong><span class="mock-button">管理订阅</span></div>
-              <div class="mock-actions mock-filters"><span class="mock-button">订阅来源 · 项目更新</span><span class="mock-button mock-primary">刷新列表</span></div>
-              <div class="mock-panel">
-                <div class="mock-panel-title"><strong>项目更新</strong><span class="mock-secondary">3 篇</span><span class="mock-button">整源标为已读</span></div>
+              <div class="mock-panel" style="padding:8px 12px">
                 <ul class="mock-articles">
-                  <li>
-                    <div class="mock-article-heading"><strong>本周项目更新</strong><span class="mock-unread">未读</span></div>
-                    <span class="mock-secondary">项目更新 · 12-10 09:30</span>
-                    <span class="mock-text-action">标为已读</span>
+                  <li style="border-top:0">
+                    <div class="mock-article-head">
+                      <div><strong>M-Team - TP</strong> <span class="pill pill-ok">已启用</span> <span class="pill pill-blue">保留 300 篇</span></div>
+                      <div class="mock-actions"><span class="switch-on"><span class="switch-dot"></span></span><span class="mock-btn">编辑</span><span class="mock-btn danger">删除</span></div>
+                    </div>
+                    <span class="mock-secondary">https://rss.m-team.cc/api/rss/fetch?categories=410%2C429&amp;...</span>
                   </li>
                   <li>
-                    <div class="mock-article-heading"><span>版本发布说明</span><span class="mock-secondary">已读</span></div>
-                    <span class="mock-secondary">项目更新 · 12-09 18:00</span>
+                    <div class="mock-article-head">
+                      <div><strong>HDSky Torrents</strong> <span class="pill pill-ok">已启用</span> <span class="pill pill-gray">保留 100 篇</span></div>
+                      <div class="mock-actions"><span class="switch-on"><span class="switch-dot"></span></span><span class="mock-btn">编辑</span><span class="mock-btn danger">删除</span></div>
+                    </div>
+                    <span class="mock-secondary">https://hdsky.me/torrentrss.php?rows=30&amp;...</span>
+                  </li>
+                  <li>
+                    <div class="mock-article-head">
+                      <div><strong>备用测试源</strong> <span class="pill pill-gray">已停用</span> <span class="pill pill-gray">保留 100 篇</span></div>
+                      <div class="mock-actions"><span class="switch-off"><span class="switch-dot"></span></span><span class="mock-btn">编辑</span><span class="mock-btn danger">删除</span></div>
+                    </div>
+                    <span class="mock-secondary">https://example.org/rss.xml</span>
                   </li>
                 </ul>
               </div>
             </div>
-            <figcaption id="rss-mobile-articles-caption">手机默认打开文章列表。</figcaption>
+            <figcaption id="rss-v2-manager-caption">图 2a：管理订阅列表支持一键启停、编辑与带规则引用校验的安全删除。</figcaption>
           </figure>
-          <figure class="mock" aria-labelledby="rss-mobile-filter-caption">
-            <div class="mock-top"><strong>Z Media Workflow</strong><span class="mock-button">菜单</span></div>
-            <div class="mock-content mock-filter-preview">
-              <div class="mock-filter-backdrop" aria-hidden="true"><strong class="mock-title">RSS 管理</strong><span>本周项目更新</span></div>
-              <div class="mock-panel mock-drawer">
-                <div class="mock-panel-title"><strong>订阅来源</strong><span class="mock-button">关闭</span></div>
-                <ul class="mock-feed-list">
-                  <li class="mock-selected">项目更新</li><li>社区动态</li>
+
+          <figure class="mock" aria-labelledby="rss-v2-editor-caption">
+            <div class="mock-top"><strong>新增 / 编辑订阅</strong><span class="mock-secondary">即时校验 XML</span></div>
+            <div class="mock-content">
+              <div class="mock-panel">
+                <div class="mock-field">
+                  <label>订阅地址（必填）</label>
+                  <div class="mock-input">https://rss.m-team.cc/api/rss/fetch?categories=...</div>
+                </div>
+                <div class="mock-field">
+                  <label>订阅名称（选填，留空自动提取频道标题）</label>
+                  <div class="mock-input">M-Team - TP</div>
+                  <div class="mock-secondary" style="margin-top:2px">同时作为 qBittorrent 种子标签，不可包含英文逗号 <code>,</code>。</div>
+                </div>
+                <div class="mock-field">
+                  <label>单源保留篇数 <span class="ver-badge v21">v2.1</span></label>
+                  <div class="mock-input" style="width:140px">100</div>
+                  <div class="mock-secondary" style="margin-top:2px">范围 <code>10–1000</code> 篇（默认 <code>100</code>），超出后按发布时间滚动清理旧文章。</div>
+                </div>
+                <div class="mock-field" style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
+                  <label style="margin:0">启用自动同步与扫描</label>
+                  <span class="switch-on"><span class="switch-dot"></span></span>
+                </div>
+                <div class="mock-actions" style="justify-content:flex-end;margin-top:12px">
+                  <span class="mock-btn">取消</span>
+                  <span class="mock-btn primary">保存并拉取</span>
+                </div>
+              </div>
+            </div>
+            <figcaption id="rss-v2-editor-caption">图 2b：新增订阅支持留空名称自动从 XML <code>&lt;title&gt;</code> 提取，告别冗长密钥 URL 命名。</figcaption>
+          </figure>
+        </div>
+
+        <h3>3. 手机端响应式视图</h3>
+        <div class="mock-grid-2">
+          <figure class="mock" aria-labelledby="rss-v2-mobile-caption">
+            <div class="mock-top"><strong>Z Media Workflow</strong><span class="mock-btn">菜单</span></div>
+            <div class="mock-content">
+              <div class="mock-toolbar">
+                <span class="mock-title">RSS 管理</span>
+                <div class="mock-actions">
+                  <span class="mock-btn">管理订阅</span>
+                  <span class="mock-btn primary">同步全部</span>
+                </div>
+              </div>
+              <div class="mock-actions" style="margin-bottom:8px">
+                <span class="mock-btn">订阅来源 · M-Team - TP (12)</span>
+                <span class="mock-btn">刷新列表</span>
+              </div>
+              <div class="mock-panel">
+                <div class="mock-panel-head">
+                  <strong>M-Team - TP</strong>
+                  <div class="mock-actions"><span class="mock-btn">同步本源</span><span class="mock-btn">整源已读</span></div>
+                </div>
+                <ul class="mock-articles">
+                  <li style="border-top:0">
+                    <div class="mock-article-head"><strong>[AV(無碼)]STARS-910 ...</strong><span class="mock-unread">未读</span></div>
+                    <span class="mock-secondary">2027-01-01 20:33 · 标为已读</span>
+                  </li>
                 </ul>
               </div>
             </div>
-            <figcaption id="rss-mobile-filter-caption">来源抽屉按顺序列出订阅，点选后切换到该来源。</figcaption>
+            <figcaption id="rss-v2-mobile-caption">图 3：手机端通过底部抽屉切换订阅源、全屏抽屉维护订阅，退出后保留当前选中源与列表滚动位置。</figcaption>
           </figure>
         </div>
-
-        <h3>订阅维护</h3>
-        <p>桌面从「管理订阅」打开维护弹窗，手机进入全宽维护视图。顶部提供「新增订阅」。订阅行的「更多」提供修改地址和删除。</p>
-        <figure class="mock" aria-labelledby="rss-manage-caption">
-          <div class="mock-content">
-            <div class="mock-toolbar">
-              <strong class="mock-title">管理订阅</strong>
-              <span class="mock-button mock-primary">新增订阅</span>
-            </div>
-            <div class="mock-panel">
-              <ul class="mock-articles">
-                <li><div class="mock-article-heading"><strong>项目更新</strong><span class="mock-button">更多</span></div><span class="mock-secondary">https://feeds.example.org/project.xml</span></li>
-                <li><div class="mock-article-heading"><strong>社区动态</strong><span class="mock-button">更多</span></div><span class="mock-secondary">https://feeds.example.org/community.xml</span></li>
-              </ul>
-            </div>
-          </div>
-          <figcaption id="rss-manage-caption">维护视图集中展示订阅地址与编辑入口。</figcaption>
-        </figure>
-        <p>新增订阅时只填写地址。删除确认显示订阅名称。没有根目录订阅时显示「暂无订阅」和新增入口。已有订阅但当前范围没有文章时显示「暂无文章」和刷新入口。</p>
       </section>
 
-      <section id="behavior">
-        <h2>业务规则</h2>
-        <ul>
-          <li>订阅地址接受有效的 <code>http://</code> 或 <code>https://</code> URL。同名、相同订阅地址等以 qBittorrent 判定的冲突为准，失败时保留弹窗和输入。</li>
-          <li>新增订阅一律放在根目录，以订阅地址作为初始名称。修改地址时保留原名称。修改地址和删除按根目录订阅名称定位，成功后重新读取列表。</li>
-          <li>删除订阅前展示名称并要求确认。</li>
-          <li>页面打开和点击「刷新列表」时读取 qBittorrent 已保存的订阅与文章。筛选使用当前结果。上述操作均不请求订阅源、不触发 qBittorrent 立即拉取。新增订阅和修改地址后的抓取由 qBittorrent 自行处理。</li>
-          <li>文章列表一次显示一个订阅的结果。无有效发布时间的文章排在末尾，时间显示「—」。</li>
-          <li>刷新保留仍存在的来源。若已选订阅已删除，则选中列表中的第一个订阅。读取失败时保留已展示的文章并提示重试。单篇或整源标记已读成功后重新读取结果。</li>
-          <li>分别提示 qBittorrent 未配置、鉴权失败、连接失败或超时、RSS 未启用。只读检查可提示到 qBittorrent 开启 RSS 处理。已有自动下载规则仍按 qBittorrent 当前设置运行。</li>
-          <li>文章标题按文本渲染。正文保留常见排版和 HTTPS 图片，过滤脚本、事件属性、链接跳转和嵌入页面。正文缺失或清理后无可显示内容时，提示「暂无正文」。订阅 URL 可能包含访问参数，日志只记录必要的操作和结果。</li>
-        </ul>
-      </section>
-
-      <section id="integration">
-        <h2>接口与数据</h2>
-        <p><code>GET /api/rss</code> 仅允许管理员访问。成功响应的 <code>data.items</code> 是根目录订阅数组。每项的 <code>name</code> 来自上游对象的顶层键。订阅原样保留 qBittorrent 提供的 <code>uid</code>、<code>title</code>、<code>url</code>、<code>lastBuildDate</code>、<code>isLoading</code>、<code>hasError</code>、<code>refreshInterval</code>、<code>articles</code> 等字段。<code>title</code> 是订阅源提供的标题。<code>articles</code> 中的文章也保留原始字段和原值。上游省略的订阅和文章字段保持省略。</p>
-        <p>页面按需读取文章字段。展示和排序时解析 <code>date</code>，缺失或无效的时间显示「—」。文章预览使用列表已返回的 <code>description</code>，无需再次请求文章。<code>isRead</code> 为 <code>true</code> 时显示已读，省略时显示未读。</p>
-        <p>前端继续通过同源 <code>/api</code> 请求 NestJS。后端通过 <code>SystemConfigService</code> 读取 <code>integration.qbittorrent</code>，保留服务地址的路径前缀，并使用 API Key 调用固定的 Web API。订阅、文章和已读状态以 qBittorrent 为准，项目无需新增数据库表。当前已从开发环境只读获取 2 个订阅、62 篇文章。</p>
+      <section id="exceptions">
+        <h2>异常与边界场景 <span class="ver-badge v20">v2.0 新增</span></h2>
         <div class="table-wrap">
           <table>
-            <thead><tr><th scope="col">业务操作</th><th scope="col">qBittorrent Web API</th></tr></thead>
+            <thead>
+              <tr>
+                <th scope="col" style="width:26%">异常 / 边界场景</th>
+                <th scope="col">系统处理与提示约定</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr><th scope="row">读取订阅和文章</th><td><code>rss/items</code>。使用 <code>withData=true</code> 读取当前结果。文章标题、发布时间、正文与标识来自 <code>title</code>、<code>date</code>、<code>description</code>、<code>id</code>，订阅来源取自所属订阅。qBittorrent 5.2.3 将省略的 <code>isRead</code> 视为未读。</td></tr>
-              <tr><th scope="row">新增和修改</th><td><code>rss/addFeed</code>、<code>rss/setFeedURL</code>。</td></tr>
-              <tr><th scope="row">删除与已读</th><td><code>rss/removeItem</code>、<code>rss/markAsRead</code>。</td></tr>
-              <tr><th scope="row">检查 RSS 是否启用</th><td>只读 <code>app/preferences</code>，只提取 <code>rss_processing_enabled</code>。</td></tr>
+              <tr>
+                <th scope="row">上游返回非 XML（如 Cloudflare 502、HTML 登录页或过期 JSON）</th>
+                <td>新增/修改 URL 时拒绝保存并返回明确错误（<code>1400</code>/<code>1503</code>）；后台或手动同步已有订阅时，保留本地既有缓存文章不清空，仅写入脱敏后的 <code>last_error</code> 并在来源栏展示红色「异常」角标。</td>
+              </tr>
+              <tr>
+                <th scope="row">短时间连续点击「同步」</th>
+                <td>距离 <code>last_synced_at</code> 未满 60 秒的订阅源直接跳过网络请求，在同步结果提示「已在 60 秒内同步，已跳过重复拉取」，保护 PT 站账号与 IP。</td>
+              </tr>
+              <tr>
+                <th scope="row">删除已被下载规则绑定的订阅源</th>
+                <td>拦截删除并返回业务码 <code>1409</code>，提示「该订阅源已被下载规则『xxx』绑定，请先在规则中移除或删除对应规则」。</td>
+              </tr>
+              <tr>
+                <th scope="row">动态签名链接距今 ≥ 10 分钟 <span class="ver-badge v22">v2.2</span></th>
+                <td>出队 <code>add()</code>、追更 <code>followMedia()</code> 或重试 <code>retry()</code> 核对本地最新动态签名链接时，一旦时间戳 <code>t</code>（无 <code>t</code> 时看所属订阅 <code>last_synced_at</code>）距今 ≥ 10 分钟，绝不反拉上游订阅，直接跳过提交并物理删除该 <code>rss_downloads</code> 记录（若所属 <code>rss_media</code> 无其余下载记录且非 <code>blocked</code> 则同步删除空壳媒体）；<code>rss.scan</code> 对本地缓存中签名已 ≥ 10 分钟的陈旧文章同样前置跳过，杜绝死循环重扫。</td>
+              </tr>
+              <tr>
+                <th scope="row">qBittorrent 未配置或临时离线</th>
+                <td>「RSS 管理」页面及订阅同步、文章浏览、标记已读完全不受影响；「RSS 下载」的 <code>sources</code> 接口仍正常返回本地订阅源与 Jellyfin 媒体库，仅单独提示 qBittorrent 分类暂不可读。</td>
+              </tr>
             </tbody>
           </table>
         </div>
-        <h3>系统写入接口</h3>
-        <p>以下路径均以 <code>/api/rss</code> 为前缀，仅管理员可调用。请求体为 JSON，并带 <code>X-Media-Workflow-Request: 1</code>。写入成功返回业务码 <code>200</code>，页面随后重新读取 <code>GET /api/rss</code>。</p>
+      </section>
+
+      <section id="steps">
+        <h2>拆分交付步骤与确认节点 <span class="ver-badge v20">v2.0</span></h2>
+        <p class="note">按依赖拆分为以下 3 个可独立验证的交付步骤。每次仅执行已确认的步骤，提交改动与验证结果并经确认后再进入下一步。</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th scope="col">方法与路径</th><th scope="col">请求体字段</th><th scope="col">用途</th></tr></thead>
+            <thead>
+              <tr>
+                <th scope="col" style="width:18%">步骤</th>
+                <th scope="col" style="width:44%">交付内容</th>
+                <th scope="col">验收条件与确认节点</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr><th scope="row"><code>POST /feeds</code></th><td><code>url</code></td><td>在根目录新增订阅。传入 <code>name</code> 时返回业务码 <code>1400</code>。</td></tr>
-              <tr><th scope="row"><code>PATCH /feeds/url</code></th><td><code>name</code>、<code>url</code></td><td>修改指定订阅的地址。</td></tr>
-              <tr><th scope="row"><code>DELETE /feeds</code></th><td><code>name</code></td><td>删除指定订阅，服务端重新核对根目录订阅是否存在。</td></tr>
-              <tr><th scope="row"><code>PATCH /articles/read</code></th><td><code>name</code>，可选 <code>articleId</code></td><td>标记单篇已读，省略文章 ID 时标记该订阅的所有文章已读。</td></tr>
+              <tr>
+                <th scope="row">步骤 1<br>自管 RSS 数据层、XML 解析与管理接口</th>
+                <td>
+                  1. 新增显式迁移创建 <code>rss_feeds</code>（含可配置 <code>max_articles</code>）与 <code>rss_articles</code> 表及实体。<br>
+                  2. 实现内置 RSS 2.0 / Atom XML 安全解析器与上游拉取器（支持 CDATA/实体解码、URL 凭据脱敏、单飞锁、60 秒冷却、按单源 <code>max_articles</code> 滚动裁剪、同 GUID 原地更新 <code>torrent_url</code> 且保留 <code>is_read</code>）。<br>
+                  3. 纯净化重写 <code>RssService</code> 与 <code>RssController</code>（彻底移除 qBittorrent RSS 调用，实现订阅 CRUD、保留上限校验与调小即时裁剪、自动提取频道名、规则引用保护、手动单源/全量同步与已读接口）。
+                </td>
+                <td>
+                  • 隔离数据库验证迁移 <code>up</code> 与 <code>down</code> 回退通过。<br>
+                  • 基于 <code>prds/hdsky-torrentrss.xml</code>、<code>hhclub-torrentrss.xml</code>、<code>mteam-torrentrss.xml</code> 三份真实样本的单元测试全部通过。<br>
+                  • 汇报结果并经用户确认后进入步骤 2。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 2<br>RSS 下载链路解耦与动态签名超期跳过清理</th>
+                <td>
+                  1. <code>RssDownloadPreferencesService.sources()</code> 解耦为本地订阅源 + <code>QBittorrentDownloadService.categories()</code> 独立容错读取；订阅重命名同步更新关联规则显示名。<br>
+                  2. <code>rss.scan</code> 定时扫描升级为「先同步启用订阅源最新 XML → 再本地匹配入队」（对本地缓存中动态签名已 ≥ 10 分钟的旧文章前置跳过），预览模式纯读本地文章。<br>
+                  3. 在出队 <code>add()</code>、追更 <code>followMedia()</code> 与重试 <code>retry()</code> 接入纯本地动态签名时效校验：<code>t</code>（或 <code>last_synced_at</code>）&lt; 10 分钟时使用本地最新有效 URL 按既有方式 A 提交，≥ 10 分钟时不刷新订阅回写，直接跳过并删除对应 <code>rss_downloads</code> 及空壳 <code>rss_media</code> 记录（保持既有队列回调与补偿状态机不变）。
+                </td>
+                <td>
+                  • <code>pnpm --filter z-media-workflow-backend test</code> 全量通过。<br>
+                  • 单元测试覆盖：动态签名 ≥ 10 分钟零上游请求跳过并清理下载与空壳媒体记录、陈旧缓存文章扫描防死循环跳过、qB 离线不影响 RSS 管理。<br>
+                  • 汇报结果并经用户确认后进入步骤 3。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">步骤 3<br>前端页面升级与浏览器全流程联调验收</th>
+                <td>
+                  1. 升级前端「RSS 管理」（<code>/admin/rss</code>）与「管理订阅」弹窗/抽屉，接入「同步全部」「同步本源」、状态/异常展示、自定义命名及启停编辑。<br>
+                  2. 适配「RSS 下载」（<code>/admin/rss-download</code>）订阅源与 qB 分类独立错误提示。<br>
+                  3. 执行 Lint、前后端构建、冒烟脚本及外部 Chrome 浏览器桌面/手机端逐项验收，同步回写 PRD 状态。
+                </td>
+                <td>
+                  • <code>pnpm lint</code>、<code>pnpm build</code> 与 <code>node scripts/smoke.mjs</code> 通过。<br>
+                  • 浏览器实测桌面端与移动端新增/编辑/启停/同步/已读/正文预览/规则绑定全链路符合 PRD。<br>
+                  • 交付验收清单与预览地址供用户最终确认。
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>
-        <p>RSS 业务响应沿用项目统一结构。后端区分输入无效、权限、操作冲突与上游不可用。对照 <a href="https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29#rss-experimental">qBittorrent Web API</a>、<a href="https://github.com/qbittorrent/qBittorrent/blob/release-5.2.3/src/webui/api/rsscontroller.cpp">5.2.3 RSS 接口源码</a>、<a href="https://github.com/qbittorrent/qBittorrent/blob/release-5.2.3/src/base/rss/rss_article.cpp">5.2.3 文章已读状态源码</a>以及 <a href="https://github.com/qbittorrent/qBittorrent/wiki/API-Key-Authentication-%28%E2%89%A5v5.2.0%29">API Key 鉴权文档</a>。</p>
       </section>
 
       <section id="acceptance">
-        <h2>验收标准</h2>
+        <h2>验收标准 <span class="ver-badge v20">v2.0</span></h2>
         <div class="table-wrap">
           <table>
-            <thead><tr><th scope="col">场景</th><th scope="col">预期结果</th></tr></thead>
+            <thead>
+              <tr>
+                <th scope="col" style="width:22%">验收项</th>
+                <th scope="col">通过标准</th>
+              </tr>
+            </thead>
             <tbody>
-              <tr><th scope="row">权限与连接</th><td>管理员可进入并读取已配置的 qBittorrent RSS。普通用户无入口且接口返回 <code>1403</code>，匿名返回 <code>1401</code>。</td></tr>
-              <tr><th scope="row">订阅操作</th><td>新增表单仅有地址，维护菜单提供修改地址和删除。新增、修改地址和删除的结果与 qBittorrent 一致。无效 URL 或重复订阅按实际结果提示。</td></tr>
-              <tr><th scope="row">根目录范围</th><td>上游同时存在根目录订阅和嵌套订阅时，列表只显示根目录订阅。写入接口拒绝包含层级分隔符的订阅名称。</td></tr>
-              <tr><th scope="row">文章</th><td>默认展示第一个订阅，按发布时间倒序排列。切换订阅后仅显示所选来源的文章与篇数，缺失时间和空状态按设计展示。单篇或整源标记已读后能读到上游更新。</td></tr>
-              <tr><th scope="row">正文预览</th><td>点击标题在当前页面打开正文抽屉，地址栏不变。正文 HTML 的排版可见，图片按比例缩小以适应桌面或手机。脚本、事件属性和链接跳转被过滤，无正文时显示「暂无正文」。关闭后保留来源筛选。</td></tr>
-              <tr><th scope="row">原始订阅与文章字段</th><td>只读接口保留 qBittorrent 返回的订阅和文章字段及其原值。平铺的根目录订阅列表为每项提供名称，缺失的上游字段保持省略。</td></tr>
-              <tr><th scope="row">刷新列表</th><td>模拟 qBittorrent 定时拉取前后返回不同数据，点击刷新可读到新增文章并保留筛选。页面打开、筛选与刷新均不触发 qBittorrent 主动拉取，也不请求订阅源。</td></tr>
-              <tr><th scope="row">异常与重试</th><td>未配置、鉴权失败、连接失败、超时及 RSS 未启用有明确提示。输入或连接问题修复后可重新操作。</td></tr>
-              <tr><th scope="row">桌面与手机</th><td>桌面可从订阅列表切换来源，手机可从底部抽屉切换来源。手机退出维护视图后保留来源和滚动位置，两种宽度均无整页横向溢出。</td></tr>
+              <tr>
+                <th scope="row">零 qBittorrent RSS 依赖</th>
+                <td>代码库不再调用任何 <code>/api/v2/rss/*</code> 接口或检查 <code>rss_processing_enabled</code>；qBittorrent 未配置或停机时，「RSS 管理」仍可正常增删改查、同步 XML、浏览文章与标记已读。</td>
+              </tr>
+              <tr>
+                <th scope="row">订阅维护、保留上限与规则联动</th>
+                <td>新增订阅可留空名称自动取 XML <code>&lt;title&gt;</code>、支持配置 <code>maxArticles</code>（<code>10–1000</code> 整数，默认 <code>100</code>）并写入首批文章；编辑调小 <code>maxArticles</code> 时即时裁剪超出旧文章；名称禁止英文逗号 <code>,</code>；修改订阅名称后关联下载规则的订阅标签名称自动同步更新；删除被规则引用的订阅返回 <code>1409</code> 并提示规则名称。</td>
+              </tr>
+              <tr>
+                <th scope="row">防刷站读写分离</th>
+                <td>打开「RSS 管理」、点击「刷新列表」、切换订阅、标记已读、以及执行下载规则预览时，上游 HTTP 请求次数严格为 <code>0</code>；60 秒内重复点击「同步」自动命中冷却保护跳过请求。</td>
+              </tr>
+              <tr>
+                <th scope="row">动态签名原地刷新与超期跳过删记录 <span class="ver-badge v22">v2.2</span></th>
+                <td>重拉 M-Team XML 后，同 <code>guid</code> 文章的 <code>torrent_url</code>（<code>t</code> 与 <code>sign</code>）原地更新为最新值且 <code>is_read</code> 不丢失；出队、追更、重试仅查本地缓存不反拉订阅，若动态签名时间戳 <code>t</code>（无 <code>t</code> 时取订阅 <code>last_synced_at</code>）距今 ≥ 10 分钟，直接跳过提交并物理删除该 <code>rss_downloads</code> 记录（所属 <code>rss_media</code> 无剩余下载记录且非 <code>blocked</code> 时同步删除空壳媒体），且不触发死循环重扫；有效期内提交继续沿用既有 <code>qb.add(url)</code>、<code>added</code> 回调与定时补偿逻辑。</td>
+              </tr>
+              <tr>
+                <th scope="row">安全消毒与凭据脱敏</th>
+                <td>文章正文预览过滤脚本、事件属性与危险协议；所有错误信息与日志均剥离订阅 URL 查询串中的 <code>passkey</code>/<code>sign</code>/<code>uid</code> 等敏感参数；桌面与手机端界面无横向溢出。</td>
+              </tr>
             </tbody>
           </table>
         </div>
-      </section>
-
-      <section id="implementation">
-        <h2>开发步骤与确认节点</h2>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th scope="col">步骤</th><th scope="col">交付与验证</th></tr></thead>
-            <tbody>
-              <tr><th scope="row">1. 只读接入</th><td>复用 qBittorrent 配置，完成管理员接口、根目录订阅列表、文章读取与 RSS 状态。用模拟服务验证响应格式、鉴权、来源路径前缀和连接异常。</td></tr>
-              <tr><th scope="row">2. 订阅与文章操作</th><td>实现根目录订阅的新增、修改地址、删除和已读操作，用专用测试订阅覆盖冲突、目标校验和状态回读。</td></tr>
-              <tr><th scope="row">3. 页面与整体联调</th><td>接入侧栏、桌面与手机文章视图、来源筛选、刷新列表和订阅维护，对照验收表逐项验证。</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="rule">本文确认后启动第 1 步。每步完成后提供验证结果，收到确认后进入下一步。</p>
       </section>
     </main>
   </article>

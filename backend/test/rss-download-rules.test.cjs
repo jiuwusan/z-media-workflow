@@ -321,43 +321,54 @@ test('rule validation enforces library/resourceType pairing, single-select movie
   assert.throws(() => parseRuleOrderInput({ ruleIds: [randomUUID(), 'not-a-uuid'] }), /无效的规则标识/);
 });
 
-test('GET /sources reads qBittorrent and Jellyfin libraries in parallel with independent fault tolerance', async () => {
+test('GET /sources reads self-managed RSS feeds, qBittorrent categories, and Jellyfin libraries in parallel with independent fault tolerance', async () => {
   const healthyService = new RssDownloadPreferencesService(
     {},
     {},
     {
-      readDownloadSnapshot: async () => ({
-        items: [{ uid: 'uid-mteam', name: 'M-Team - TP', url: 'https://example.com/rss' }],
-        categories: ['tv', 'movies-4k', 'adult'],
-      }),
+      listFeeds: async () => [
+        { id: 'uid-mteam', uid: 'uid-mteam', name: 'M-Team - TP', enabled: true, maxArticles: 100, lastSyncedAt: null },
+        { id: 'uid-paused', uid: 'uid-paused', name: '备用源', enabled: false, maxArticles: 100, lastSyncedAt: null },
+      ],
     },
     {
       connect: async () => ({
         libraries: async () => jellyfinLibraries,
       }),
     },
+    {
+      connect: async () => ({
+        categories: async () => ['tv', 'movies-4k', 'adult'],
+      }),
+    },
   );
   const healthy = await healthyService.sources();
-  assert.deepEqual(healthy.feeds, [{ uid: 'uid-mteam', name: 'M-Team - TP' }]);
+  assert.deepEqual(healthy.feeds, [
+    { uid: 'uid-mteam', name: 'M-Team - TP', enabled: true },
+    { uid: 'uid-paused', name: '备用源', enabled: false },
+  ]);
   assert.deepEqual(healthy.categories, ['tv', 'movies-4k', 'adult']);
   assert.deepEqual(healthy.libraries, [
     { id: tvLibId, name: '电视剧', mediaType: 'series' },
     { id: movieLibId, name: '4K 电影', mediaType: 'movie' },
     { id: avLibId, name: '私人电影', mediaType: 'movie' },
   ]);
+  assert.equal(healthy.rssError, null);
   assert.equal(healthy.qbittorrentError, null);
   assert.equal(healthy.jellyfinError, null);
 
-  // 一端离线不影响另一端可用列表返回
+  // qBittorrent 离线时，本地自管 RSS 订阅源与 Jellyfin 媒体库依然正常返回
   const partialService = new RssDownloadPreferencesService(
     {},
     {},
-    { readDownloadSnapshot: async () => { throw new Error('qBittorrent 连接超时'); } },
+    { listFeeds: async () => [{ id: 'uid-mteam', uid: 'uid-mteam', name: 'M-Team - TP', enabled: true, maxArticles: 100, lastSyncedAt: null }] },
     { connect: async () => ({ libraries: async () => [jellyfinLibraries[0]] }) },
+    { connect: async () => { throw new Error('qBittorrent 连接超时'); } },
   );
   const partial = await partialService.sources();
-  assert.deepEqual(partial.feeds, []);
+  assert.deepEqual(partial.feeds, [{ uid: 'uid-mteam', name: 'M-Team - TP', enabled: true }]);
   assert.deepEqual(partial.categories, []);
+  assert.equal(partial.rssError, null);
   assert.equal(partial.qbittorrentError, 'qBittorrent 连接超时');
   assert.equal(partial.libraries.length, 1);
   assert.equal(partial.jellyfinError, null);

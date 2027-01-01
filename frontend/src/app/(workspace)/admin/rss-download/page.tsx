@@ -71,6 +71,7 @@ import type {
   DownloadSources,
   FollowMediaResult,
   MediaRetentionResult,
+  RetryRecordResult,
   RssMediaType,
   UnblockMediaResult,
 } from './rss-download-api';
@@ -500,21 +501,32 @@ export default function RssDownloadPage() {
     try {
       const result = await downloadRequest<FollowMediaResult>('/media/' + media.id + '/follow', 'POST', {});
       if (result) {
+        if (result.deletedMedia || !result.media) {
+          setMediaItems(current => current.filter(item => item.id !== media.id));
+          if (selectedMedia.current?.id === media.id) closeRecords();
+          setMediaNotice({
+            type: 'warning',
+            text: `待追更候选的种子动态下载链接已超 10 分钟有效期，已自动跳过并清理 ${result.skippedCount} 条失效记录`,
+          });
+          void loadActive({ silent: true });
+          return;
+        }
+        const updatedMedia = result.media;
         setMediaItems(current => current.map(item => item.id === media.id ? {
           ...item,
-          status: result.media.status,
-          statusUpdatedAt: result.media.statusUpdatedAt,
-          cleanupNote: result.media.cleanupNote,
-          isEnded: result.media.isEnded,
-          endedAt: result.media.endedAt,
+          status: updatedMedia.status,
+          statusUpdatedAt: updatedMedia.statusUpdatedAt,
+          cleanupNote: updatedMedia.cleanupNote,
+          isEnded: updatedMedia.isEnded,
+          endedAt: updatedMedia.endedAt,
           candidateCount: 0,
         } : item));
         if (selectedMedia.current?.id === media.id) {
-          void loadRecords(result.media);
+          void loadRecords(updatedMedia);
         }
         const summary = result.queuedCount > 0
           ? result.skippedCount > 0
-            ? `已开始追更（已按全季包优先入队 ${result.queuedCount} 条，跳过 ${result.skippedCount} 条冗余分集），后续新期将自动下载`
+            ? `已开始追更（已入队 ${result.queuedCount} 条，跳过并清理 ${result.skippedCount} 条冗余或过期记录），后续新期将自动下载`
             : `已开始追更（已入队 ${result.queuedCount} 条下载任务），后续新期将自动下载`
           : '已开始追更，后续新期将自动下载';
         setMediaNotice({ type: 'success', text: summary });
@@ -705,7 +717,22 @@ export default function RssDownloadPage() {
     setBusy(id);
     showError();
     try {
-      const result = await downloadRequest('/queue/' + id + '/' + action, 'POST', {});
+      const result = await downloadRequest<RetryRecordResult>('/queue/' + id + '/' + action, 'POST', {});
+      if (result?.skippedExpired) {
+        if (result.deletedMedia) {
+          setMediaItems(current => current.filter(item => item.id !== media.id));
+          if (selectedMedia.current?.id === media.id) closeRecords();
+        } else {
+          void loadMedia();
+          if (selectedMedia.current?.id === media.id) await loadRecords(media);
+        }
+        setMediaNotice({
+          type: 'warning',
+          text: '该任务的种子动态下载链接已超 10 分钟有效期，已跳过重试并清理失效记录',
+        });
+        void loadActive({ silent: true });
+        return;
+      }
       if (result && selectedMedia.current?.id === media.id) await loadRecords(media);
       if (result) void loadActive({ silent: true });
     } catch (err) {

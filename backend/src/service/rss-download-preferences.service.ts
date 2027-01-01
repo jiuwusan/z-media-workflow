@@ -8,17 +8,19 @@ import { SystemConfig } from '../model/system-config.entity';
 import { defaultRssDownloadSettings, parseRssDownloadPreferences, rssDownloadFeedId } from '../util/rss-download-match';
 import { DatabaseService } from './database.service';
 import { formatJellyfinLibraryName, JellyfinService } from './jellyfin.service';
+import { QBittorrentDownloadService } from './qbittorrent-download.service';
 import { RssService } from './rss.service';
 import { SystemConfigService } from './system-config.service';
 
 @Injectable()
 export class RssDownloadPreferencesService {
-  /** 复用系统配置的事务和缓存失效机制，并可选接入 Jellyfin 读取可用媒体库。 */
+  /** 复用系统配置的事务和缓存失效机制，并独立接入本地自管 RSS、qBittorrent 分类与 Jellyfin 媒体库。 */
   constructor(
     private readonly configs: SystemConfigService,
     private readonly database: DatabaseService,
     private readonly rss: RssService,
     @Optional() private readonly jellyfin?: JellyfinService,
+    @Optional() private readonly qbittorrent?: QBittorrentDownloadService,
   ) {}
 
   /** 获取后台扫描或管理员预览所需的一致全局配置与字典。 */
@@ -61,19 +63,36 @@ export class RssDownloadPreferencesService {
     };
   }
 
-  /** 并行查询 qBittorrent 根目录订阅/保存分类及 Jellyfin 电影库/剧集库（独立容错）。 */
+  /** 并行独立查询本地自管 RSS 订阅源、qBittorrent 保存分类及 Jellyfin 电影库/剧集库（任一路故障互不影响）。 */
   async sources() {
-    const [qbResult, jfResult] = await Promise.allSettled([
-      this.rss.readDownloadSnapshot(),
+    const readLocalFeeds = async () => {
+      if (typeof this.rss.listFeeds === 'function') {
+        return this.rss.listFeeds();
+      }
+      const snapshot = await this.rss.readSnapshot();
+      return snapshot.items;
+    };
+
+    const [rssResult, qbResult, jfResult] = await Promise.allSettled([
+      readLocalFeeds(),
+      this.qbittorrent ? this.qbittorrent.connect().then(qb => qb.categories()) : Promise.resolve([]),
       this.jellyfin ? this.jellyfin.connect().then(client => client.libraries()) : Promise.resolve([]),
     ]);
 
-    const feeds = qbResult.status === 'fulfilled'
-      ? qbResult.value.items.map(feed => ({ uid: rssDownloadFeedId(feed), name: feed.name }))
+    const feeds = rssResult.status === 'fulfilled'
+      ? rssResult.value.map(feed => ({
+        uid: rssDownloadFeedId(feed),
+        name: feed.name,
+        enabled: feed.enabled !== false,
+      }))
       : [];
-    const categories = qbResult.status === 'fulfilled' ? qbResult.value.categories : [];
+    const rssError = rssResult.status === 'rejected'
+      ? (rssResult.reason instanceof Error ? rssResult.reason.message : '无法读取本地 RSS 订阅源')
+      : null;
+
+    const categories = qbResult.status === 'fulfilled' ? qbResult.value : [];
     const qbittorrentError = qbResult.status === 'rejected'
-      ? (qbResult.reason instanceof Error ? qbResult.reason.message : '无法读取 qBittorrent 订阅源与分类')
+      ? (qbResult.reason instanceof Error ? qbResult.reason.message : '无法读取 qBittorrent 保存分类')
       : null;
 
     const libraries = jfResult.status === 'fulfilled'
@@ -87,7 +106,7 @@ export class RssDownloadPreferencesService {
       ? (jfResult.reason instanceof Error ? jfResult.reason.message : '无法读取 Jellyfin 媒体库')
       : null;
 
-    return { feeds, categories, libraries, qbittorrentError, jellyfinError };
+    return { feeds, categories, libraries, rssError, qbittorrentError, jellyfinError };
   }
 
   /** 保存全局公共下载设置与公共屏蔽词，并推进匹配版本号。 */

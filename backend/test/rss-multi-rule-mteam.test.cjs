@@ -11,7 +11,7 @@ const { RssMediaRetentionService } = require('../src/service/rss-media-retention
 const { parseEpisodeNumberFromPath } = require('../src/util/episode-number.ts');
 const { pathMatchesAvCode } = require('../src/util/jellyfin-media-match.ts');
 const { fileSeasonEpisodes, planTorrentFiles } = require('../src/util/rss-download-files.ts');
-const { canonicalTorrentUrl } = require('../src/util/rss-download-match.ts');
+const { canonicalTorrentUrl, dynamicTorrentUrlPrefix, isDynamicTorrentUrlExpired } = require('../src/util/rss-download-match.ts');
 const {
   canonicalSpec,
   cleanChineseMediaName,
@@ -387,7 +387,11 @@ test('full 30-item mteam-torrentrss.xml + HDSky/HHClub multi-rule routing, dlv2 
   const downloadRows = [];
   const cursorStore = new Map();
   const aiAnalyzedTitles = [];
-  let currentArticles = mteamArticles.map(item => ({ ...item }));
+  const freshNowSec = Math.floor(Date.now() / 1000);
+  let currentArticles = mteamArticles.map(item => ({
+    ...item,
+    torrentURL: item.torrentURL.replace(/t=\d+/iu, `t=${freshNowSec}`),
+  }));
 
   const recognition = new RssMediaRecognitionService(
     {
@@ -473,16 +477,19 @@ test('full 30-item mteam-torrentrss.xml + HDSky/HHClub multi-rule routing, dlv2 
     return downloadRepo;
   };
 
+  let syncCalls = 0;
   const rssSnapshotService = {
-    readDownloadSnapshot: async () => ({
-      clientKey: 'qbt',
+    sync: async () => {
+      syncCalls++;
+      return { total: 1, synced: 1, skippedCooldown: 0, failed: 0, items: [] };
+    },
+    readSnapshot: async () => ({
       items: [
-        { uid: 'uid-mteam', name: 'M-Team - TP', url: 'https://rss.m-team.cc/rss', articles: currentArticles },
+        { id: 'uid-mteam', uid: 'uid-mteam', name: 'M-Team - TP', url: 'https://rss.m-team.cc/rss', enabled: true, articles: currentArticles },
         // 未被任何启用规则选中的 HDSky / HHClub 订阅源应被按需跳过，零 AI 调用！
-        { uid: 'uid-hdsky', name: 'HDSky', url: 'https://hdsky.me/rss', articles: hdskyArticles },
-        { uid: 'uid-hhclub', name: 'HHClub', url: 'https://hhanclub.net/rss', articles: hhclubArticles },
+        { id: 'uid-hdsky', uid: 'uid-hdsky', name: 'HDSky', url: 'https://hdsky.me/rss', enabled: true, articles: hdskyArticles },
+        { id: 'uid-hhclub', uid: 'uid-hhclub', name: 'HHClub', url: 'https://hhanclub.net/rss', enabled: true, articles: hhclubArticles },
       ],
-      categories: ['movies-4k', 'tv', 'adult'],
     }),
   };
 
@@ -494,10 +501,13 @@ test('full 30-item mteam-torrentrss.xml + HDSky/HHClub multi-rule routing, dlv2 
     { get: async key => cursorStore.get(key) ?? null, set: async (key, val) => { cursorStore.set(key, val); } },
     { getMany: async () => new Map() },
     { deliver: async () => new Set() },
+    undefined,
+    { connect: async () => ({ categories: async () => ['movies-4k', 'tv', 'adult'] }) },
   );
 
-  // 第 1 轮扫描：25 条真实 M-Team 数据全部分流
+  // 第 1 轮扫描：先自动调用 rss.sync()，随后 25 条真实 M-Team 数据全部分流
   const firstScan = await matchService.scan(() => false);
+  assert.equal(syncCalls, 1);
   // 断言 9 条 AV 全部通过纯正则识别，0 条 AV 进入 AI，全部通过 rss_media.ruleId 关联 rule-av-cn
   assert.equal(aiAnalyzedTitles.some(t => isAdultRssItem(t)), false);
   const avMedias = mediaRows.filter(m => m.type === 'av');
@@ -737,4 +747,273 @@ test('full 30-item mteam-torrentrss.xml + HDSky/HHClub multi-rule routing, dlv2 
   assert.ok(mediaRows.some(m => m.nameZh === '画梦录' && m.isEnded === true));
   assert.ok(mediaRows.some(m => m.nameZh === '大盛来了个女法医' && m.isEnded === false));
   assert.equal(mediaRows.some(m => m.nameZh === '向野的我们'), false);
+});
+
+test('dynamic signature >= 10 minutes is pre-skipped in scan (0 AI calls) and skipped+deleted in add(), followMedia(), and retry() without refreshing feeds', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expiredSec = nowSec - 600; // 恰好满 10 分钟
+  const freshSec = nowSec - 60;    // 仅过去 1 分钟
+
+  // HDSky 携带固定 passkey + 静态防篡改 sign（无时间戳 t）属于静态 Passkey 链接，永不过期
+  const hdskyStaticSignUrl = 'https://hdsky.me/download.php?id=648655&passkey=testpasskey&sign=staticsign';
+  assert.equal(dynamicTorrentUrlPrefix(hdskyStaticSignUrl), null);
+  assert.equal(isDynamicTorrentUrlExpired(hdskyStaticSignUrl, null), false);
+
+  const feedId = '11111111-1111-4111-8111-111111111111';
+  const avRule = {
+    id: 'rule-av-exp',
+    name: '成人规则',
+    enabled: true,
+    sortOrder: 10,
+    jellyfinLibraryId: '3'.repeat(32),
+    jellyfinLibraryName: '私人电影',
+    jellyfinLibraryType: 'movie',
+    resourceTypes: ['av'],
+    feeds: [{ uid: feedId, name: 'M-Team - TP' }],
+    qbCategory: 'adult',
+    selectedOptions: {},
+    requiredKeywords: [],
+    blockedWords: [],
+    minReleaseYear: null,
+    varietyMode: 'candidate',
+    retentionDays: 15,
+  };
+  const tvRule = {
+    id: 'rule-tv-exp',
+    name: '剧集与综艺规则',
+    enabled: true,
+    sortOrder: 20,
+    jellyfinLibraryId: '1'.repeat(32),
+    jellyfinLibraryName: '剧集',
+    jellyfinLibraryType: 'series',
+    resourceTypes: ['series', 'variety'],
+    feeds: [{ uid: feedId, name: 'M-Team - TP' }],
+    qbCategory: 'tv',
+    selectedOptions: { resolution: ['1080p', '2160p'] },
+    requiredKeywords: [],
+    blockedWords: [],
+    minReleaseYear: 1995,
+    varietyMode: 'candidate',
+    retentionDays: 60,
+  };
+
+  let aiCalls = 0;
+  let rssSyncCalls = 0;
+  const qbAdds = [];
+  const mediaStore = new Map();
+  const downloadStore = new Map();
+  const cursorStore = new Map();
+  const cachedArticles = new Map();
+
+  const matchesClause = (row, clause) => Object.entries(clause ?? {}).every(([k, v]) => {
+    if (v && typeof v === 'object' && v._type === 'in') return v.value.includes(row[k]);
+    if (v && typeof v === 'object' && v._type === 'like') return Boolean(row[k]?.startsWith(String(v.value).replace(/%$/u, '')));
+    return row[k] === v;
+  });
+  const matchesWhere = (row, where) => !where || (Array.isArray(where) ? where.some(c => matchesClause(row, c)) : matchesClause(row, where));
+
+  const mediaRepo = {
+    find: async ({ where } = {}) => [...mediaStore.values()].filter(r => matchesWhere(r, where)),
+    findBy: async where => [...mediaStore.values()].filter(r => matchesWhere(r, where)),
+    findOneBy: async ({ id }) => mediaStore.get(id) ?? null,
+    insert: async entries => {
+      for (const item of Array.isArray(entries) ? entries : [entries]) {
+        const id = item.id ?? randomUUID();
+        mediaStore.set(id, { id, status: 'active', isEnded: false, endedAt: null, ...item });
+      }
+    },
+    update: async ({ id }, patch) => {
+      if (!mediaStore.has(id)) return { affected: 0 };
+      mediaStore.set(id, { ...mediaStore.get(id), ...patch });
+      return { affected: 1 };
+    },
+    delete: async ({ id }) => { mediaStore.delete(id); return { affected: 1 }; },
+  };
+  const downloadRepo = {
+    find: async ({ where } = {}) => [...downloadStore.values()].filter(r => matchesWhere(r, where)),
+    findOne: async ({ where } = {}) => {
+      const row = downloadStore.get(where.id);
+      return row ? { ...row, media: mediaStore.get(row.mediaId) } : null;
+    },
+    findOneBy: async ({ id }) => downloadStore.get(id) ?? null,
+    existsBy: async ({ torrentHash }) => [...downloadStore.values()].some(r => r.torrentHash === torrentHash),
+    insert: async entries => {
+      for (const item of Array.isArray(entries) ? entries : [entries]) {
+        const id = item.id ?? randomUUID();
+        downloadStore.set(id, { id, status: 'pending', source: 'rss', torrentHash: null, torrentFiles: null, message: null, ...item });
+      }
+    },
+    update: async (where, patch) => {
+      let affected = 0;
+      for (const [id, row] of downloadStore.entries()) {
+        if (matchesWhere(row, where)) {
+          downloadStore.set(id, { ...row, ...patch });
+          affected++;
+        }
+      }
+      return { affected };
+    },
+    delete: async where => {
+      for (const [id, row] of [...downloadStore.entries()]) {
+        if (matchesWhere(row, where)) downloadStore.delete(id);
+      }
+    },
+  };
+  const settings = { enabled: true, scanIntervalMinutes: 15, queueAddIntervalSeconds: 0, revision: 'rev-exp-1' };
+  const getRepository = entity => {
+    if (entity.name === 'SystemConfig') return { findOne: async () => ({ value: settings }) };
+    if (entity.name === 'RssDownloadRule') return { find: async () => [avRule, tvRule], findOneBy: async ({ id }) => [avRule, tvRule].find(r => r.id === id) ?? null };
+    if (entity.name === 'RssMedia') return mediaRepo;
+    return downloadRepo;
+  };
+  const db = {
+    withAdvisoryLock: async (_k, work) => work(),
+    getRepository: async entity => getRepository(entity),
+    transaction: async work => work({ getRepository }),
+  };
+  const redis = {
+    get: async key => cursorStore.get(key) ?? null,
+    set: async (key, val) => { cursorStore.set(key, val); },
+  };
+  const rssStub = {
+    sync: async () => { rssSyncCalls++; return { total: 1, synced: 1, skippedCooldown: 0, failed: 0, items: [] }; },
+    readSnapshot: async () => ({
+      items: [{
+        id: feedId,
+        uid: feedId,
+        name: 'M-Team - TP',
+        url: 'https://rss.m-team.cc/rss',
+        enabled: true,
+        lastSyncedAt: new Date(freshSec * 1000).toISOString(),
+        articles: [...cachedArticles.values()],
+      }],
+    }),
+    lookupCachedTorrentUrl: async (rssName, canonical) => {
+      assert.equal(rssName, 'M-Team - TP');
+      const found = [...cachedArticles.values()].find(a => canonicalTorrentUrl(a.torrentURL) === canonical);
+      return {
+        feedFound: true,
+        feedId,
+        articleGuid: found?.id ?? null,
+        articleTitle: found?.title ?? null,
+        lastSyncedAt: new Date(freshSec * 1000),
+        torrentUrl: found?.torrentURL ?? null,
+      };
+    },
+  };
+
+  // 1. 扫描阶段：本地缓存中已滑出最新 XML、时间戳满 10 分钟的陈旧影视文章直接前置跳过，AI 调用为 0！
+  cachedArticles.set('stale-tv', {
+    id: 'stale-tv',
+    title: '[TV Series/HD]Stale Show 2026 S01E01 1080p WEB-DL H.264 AAC-MWeb[陈旧剧集 第1集]',
+    category: 'TV Series/HD',
+    torrentURL: `https://rss.m-team.cc/api/rss/dlv2?sign=aaaa&t=${expiredSec}&tid=900001&uid=264393`,
+  });
+  cachedArticles.set('fresh-av', {
+    id: 'fresh-av',
+    title: '[AV(無碼)/HD Uncensored]DSOD-999 中字测试',
+    category: 'AV(無碼)/HD Uncensored',
+    torrentURL: `https://rss.m-team.cc/api/rss/dlv2?sign=bbbb&t=${freshSec}&tid=900002&uid=264393`,
+  });
+
+  const recognition = new RssMediaRecognitionService(
+    { listOptions: async () => [{ category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], enabled: true }], listKnownMedia: async () => [], remember: async () => {} },
+    { analyze: async () => { aiCalls++; throw new Error('stale dynamic URL must not call AI'); } },
+  );
+  const matchService = new RssDownloadMatchService(
+    { snapshot: async () => ({ settings, options: [{ category: 'resolution', value: '1080p', displayName: '1080p', aliases: [], enabled: true }] }) },
+    rssStub,
+    recognition,
+    db,
+    redis,
+    { getMany: async () => new Map() },
+    { deliver: async () => new Set() },
+    undefined,
+    { connect: async () => ({ categories: async () => ['adult', 'tv'] }) },
+  );
+
+  const scan1 = await matchService.scan(() => false);
+  assert.equal(aiCalls, 0);
+  assert.equal(scan1.queued, 1);
+  assert.equal(rssSyncCalls, 1);
+  const queuedAv = [...downloadStore.values()][0];
+  assert.equal(queuedAv.type, 'av');
+
+  // 2. 出队 add() 阶段：模拟任务在队列停留超过 10 分钟，不触发 rss.sync()、不调 qb.add()，直接删除下载记录与空壳媒体并清理游标！
+  const expiredAvUrl = `https://rss.m-team.cc/api/rss/dlv2?sign=bbbb&t=${expiredSec}&tid=900002&uid=264393`;
+  downloadStore.set(queuedAv.id, { ...queuedAv, torrentURL: expiredAvUrl });
+  cachedArticles.set('fresh-av', { ...cachedArticles.get('fresh-av'), torrentURL: expiredAvUrl });
+
+  const jobs = new Map([[queuedAv.id, { id: queuedAv.id, attempts: 0, probes: 0 }]]);
+  const queueStore = {
+    claim: async () => jobs.values().next().value ?? null,
+    renew: async () => true,
+    reserveAddition: async () => 0,
+    finish: async ({ id }) => { jobs.delete(id); return true; },
+    reschedule: async () => true,
+    discard: async id => { jobs.delete(id); },
+    enqueue: async id => { jobs.set(id, { id, attempts: 0, probes: 0 }); },
+  };
+  const queueService = new RssDownloadQueueService(
+    db,
+    { get: async () => settings },
+    { snapshot: async () => ({ settings, options: [] }) },
+    {
+      connect: async () => ({
+        torrents: async () => [],
+        categories: async () => ['adult', 'tv'],
+        addMode: async () => 'stopped',
+        add: async url => { qbAdds.push(url); return null; },
+      }),
+    },
+    { getMany: async () => new Map(), delete: async () => {} },
+    { deliver: async () => new Set(), queue: queueStore },
+    undefined,
+    rssStub,
+    redis,
+  );
+
+  await queueService.runOnce();
+  assert.equal(rssSyncCalls, 1); // 绝不反向触发订阅拉取！
+  assert.deepEqual(qbAdds, []);  // 绝不向 qB 提交过期 URL！
+  assert.equal(downloadStore.size, 0);
+  assert.equal(mediaStore.size, 0); // 空壳媒体已同步删除！
+  assert.equal(jobs.size, 0);
+
+  // 若下轮 rss.scan 从上游同步回全新有效签名（t < 10 分钟），因游标已清理可正常重新入队并提交 qB！
+  const renewedUrl = `https://rss.m-team.cc/api/rss/dlv2?sign=cccc&t=${nowSec}&tid=900002&uid=264393`;
+  cachedArticles.set('fresh-av', { ...cachedArticles.get('fresh-av'), torrentURL: renewedUrl });
+  const scan2 = await matchService.scan(() => false);
+  assert.equal(scan2.queued, 1);
+  const requeued = [...downloadStore.values()][0];
+  jobs.set(requeued.id, { id: requeued.id, attempts: 0, probes: 0 });
+  await queueService.runOnce();
+  assert.deepEqual(qbAdds, [renewedUrl]);
+
+  // 3. 待追更综艺 followMedia() 与失败记录 retry() 遇到超 10 分钟动态签名同样不反拉订阅、直接跳过并删除记录与空壳媒体！
+  const syncBeforeFollow = rssSyncCalls;
+  mediaStore.set('var-exp', { id: 'var-exp', type: 'variety', name: 'VarExp', status: 'candidate', ruleId: tvRule.id, isEnded: false, endedAt: null });
+  downloadStore.set('cand-exp', {
+    id: 'cand-exp', mediaId: 'var-exp', type: 'episode', episodes: '01', rssName: 'M-Team - TP', source: 'rss', status: 'candidate',
+    torrentURL: `https://rss.m-team.cc/api/rss/dlv2?sign=dddd&t=${expiredSec}&tid=900003&uid=264393`,
+  });
+  const followExpired = await queueService.followMedia('var-exp');
+  assert.equal(followExpired.queuedCount, 0);
+  assert.equal(followExpired.skippedCount, 1);
+  assert.equal(followExpired.deletedMedia, true);
+  assert.equal(downloadStore.has('cand-exp'), false);
+  assert.equal(mediaStore.has('var-exp'), false);
+
+  mediaStore.set('fail-media', { id: 'fail-media', type: 'av', name: 'SONE-777', status: 'active', ruleId: avRule.id, isEnded: true, endedAt: new Date() });
+  downloadStore.set('fail-exp', {
+    id: 'fail-exp', mediaId: 'fail-media', type: 'av', episodes: '', rssName: 'M-Team - TP', source: 'rss', status: 'failed', torrentHash: null,
+    torrentURL: `https://rss.m-team.cc/api/rss/dlv2?sign=eeee&t=${expiredSec}&tid=900004&uid=264393`,
+  });
+  const retryExpired = await queueService.retry('fail-exp');
+  assert.equal(retryExpired.skippedExpired, true);
+  assert.equal(retryExpired.deletedRecord, true);
+  assert.equal(retryExpired.deletedMedia, true);
+  assert.equal(downloadStore.has('fail-exp'), false);
+  assert.equal(mediaStore.has('fail-media'), false);
+  assert.equal(rssSyncCalls, syncBeforeFollow); // 全程 0 次订阅拉取
 });

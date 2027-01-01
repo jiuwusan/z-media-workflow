@@ -28,7 +28,16 @@ import {
   planSeasonDirectoryRename,
   planTorrentFiles,
 } from '../util/rss-download-files';
-import { canonicalTorrentUrl, defaultRetentionDays, hasRssTorrent, rssMediaType } from '../util/rss-download-match';
+import {
+  canonicalTorrentUrl,
+  defaultRetentionDays,
+  dynamicTorrentUrlPrefix,
+  hasRssTorrent,
+  isDynamicTorrentUrlExpired,
+  pickFresherDynamicTorrentUrl,
+  rssDownloadFeedId,
+  rssMediaType,
+} from '../util/rss-download-match';
 import { isJsonObject } from '../util/rss-items';
 import { isMovieCollectionYear, normalizeReleaseYear, normalizeSeasons } from '../util/rss-media-title';
 import { activeRssStatuses, ownsRssTorrent, rssQueuePhase, runnableRssStatuses, temporaryRssTag } from '../util/rss-queue-records';
@@ -36,6 +45,8 @@ import { observedTorrentStatus } from '../util/rss-torrent-sync';
 import { DatabaseService } from './database.service';
 import { QBittorrentAddRejected, QBittorrentDownloadService, QBittorrentRenameRejected } from './qbittorrent-download.service';
 import type { QBittorrentDownloadClient } from './qbittorrent-download.service';
+import { RedisService } from './redis.service';
+import { articleVersion, evictRssMatchCursorVersion } from './rss-download-match.service';
 import { RssDownloadPreferencesService } from './rss-download-preferences.service';
 import { RssQueueDeliveryService } from './rss-queue-delivery.service';
 import { rssFileCheckIntervalMs } from './rss-redis-queue.service';
@@ -80,6 +91,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     private readonly delivery: RssQueueDeliveryService,
     private readonly alerts?: WorkflowNotificationService,
     @Optional() private readonly rss?: RssService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   /** 启用 Redis 执行器后才定时领取任务。 */
@@ -211,23 +223,128 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     };
   }
 
-  /** 将待追更综艺转为追更中，自动刷新动态签名 URL 后批量晋升入队（若含全季候选则优先全季并清理冗余分集）。 */
-  async followMedia(mediaId: string) {
-    const latestUrlsByCanonical = new Map<string, string>();
+  /** 纯本地核对动态签名种子链接时效（绝不反拉上游订阅）：有效期内返回最新本地链接，满 10 分钟标记为过期。 */
+  private async evaluateDynamicRecordUrl(
+    row: Pick<RssMediaRecord, 'source' | 'rssName' | 'torrentURL'>,
+  ): Promise<
+    | { expired: false; url: string }
+    | { expired: true; feedId: string | null; cursorVersion: string | null }
+  > {
+    const rawUrl = row.torrentURL?.trim() ?? '';
+    if (row.source !== 'rss' || !rawUrl || !dynamicTorrentUrlPrefix(rawUrl)) {
+      return { expired: false, url: rawUrl };
+    }
+
+    const canonical = canonicalTorrentUrl(rawUrl) ?? rawUrl;
+    let feedId: string | null = null;
+    let articleGuid: string | null = null;
+    let articleTitle: string | null = null;
+    let lastSyncedAt: Date | string | null = null;
+    let cachedUrl: string | null = null;
+
     if (this.rss) {
       try {
-        const snapshot = await this.rss.readDownloadSnapshot();
-        for (const feed of snapshot.items) {
-          for (const article of feed.articles) {
-            const canonical = canonicalTorrentUrl(article.torrentURL);
-            if (canonical && article.torrentURL) latestUrlsByCanonical.set(canonical, article.torrentURL);
+        if (typeof this.rss.lookupCachedTorrentUrl === 'function') {
+          const lookedUp = await this.rss.lookupCachedTorrentUrl(row.rssName, canonical);
+          feedId = lookedUp.feedId;
+          articleGuid = lookedUp.articleGuid;
+          articleTitle = lookedUp.articleTitle;
+          lastSyncedAt = lookedUp.lastSyncedAt;
+          cachedUrl = lookedUp.torrentUrl;
+        } else if (typeof this.rss.readSnapshot === 'function') {
+          const snapshot = await this.rss.readSnapshot();
+          const feed = snapshot.items.find(item => item.name === row.rssName);
+          if (feed) {
+            feedId = rssDownloadFeedId(feed);
+            lastSyncedAt = feed.lastSyncedAt ?? null;
+            const matched = feed.articles.find(a => (canonicalTorrentUrl(a.torrentURL) ?? a.torrentURL) === canonical);
+            if (matched) {
+              articleGuid = matched.id;
+              articleTitle = matched.title;
+              cachedUrl = matched.torrentURL ?? null;
+            }
           }
         }
       } catch {
-        // 快照暂时不可读时不阻断追更，沿用入库时保存的种子地址。
+        // 本地文章缓存读取异常时回退按记录自身保存的动态链接校验时间戳。
       }
     }
 
+    const bestUrl = pickFresherDynamicTorrentUrl(rawUrl, cachedUrl);
+    if (!isDynamicTorrentUrlExpired(bestUrl, lastSyncedAt)) {
+      return { expired: false, url: bestUrl };
+    }
+
+    const cursorVersion = feedId && articleGuid && articleTitle
+      ? articleVersion({ id: articleGuid, title: articleTitle, torrentURL: canonical })
+      : null;
+    return { expired: true, feedId, cursorVersion };
+  }
+
+  /** 物理删除已超 10 分钟有效期的动态签名下载记录，联动清理空壳媒体记录（保留已屏蔽媒体）并剔除匹配游标。 */
+  private async purgeExpiredDynamicRecords(
+    mediaId: string,
+    expiredItems: Array<{ recordId: string; feedId: string | null; cursorVersion: string | null }>,
+  ): Promise<{ deletedMedia: boolean }> {
+    const recordIds = [...new Set(expiredItems.map(item => item.recordId))];
+    if (!recordIds.length) return { deletedMedia: false };
+
+    const outcome = await this.database.transaction(async manager => {
+      const configRepo = manager.getRepository(SystemConfig);
+      if (typeof configRepo?.findOne === 'function') {
+        await configRepo.findOne({
+          where: { name: rssDownloadConfigName }, lock: { mode: 'pessimistic_write' },
+        });
+      }
+      const txDownloads = manager.getRepository(RssMediaRecord);
+      const txMedia = manager.getRepository(RssMedia);
+
+      if (recordIds.length === 1) {
+        await txDownloads.delete({ id: recordIds[0] });
+      } else {
+        await txDownloads.delete({ id: In(recordIds) });
+      }
+
+      const media = await txMedia.findOneBy({ id: mediaId });
+      if (!media) return { deletedMedia: false };
+
+      const remaining = typeof txDownloads.find === 'function'
+        ? (await txDownloads.find({ where: { mediaId }, order: { createdAt: 'ASC' } }))
+          .filter(item => !recordIds.includes(item.id))
+        : [];
+
+      if (remaining.length === 0 && media.status !== 'blocked' && typeof txMedia.delete === 'function') {
+        await txMedia.delete({ id: mediaId });
+        return { deletedMedia: true };
+      }
+
+      if (remaining.length > 0 && typeof txMedia.update === 'function') {
+        const endRecordType = media.type === 'av' ? 'av' : media.type === 'movie' ? 'movie' : 'season';
+        const oldestEnded = remaining.find(item => item.type === endRecordType && item.status !== 'candidate') ?? null;
+        await txMedia.update({ id: mediaId }, {
+          isEnded: Boolean(oldestEnded),
+          endedAt: oldestEnded?.createdAt ?? null,
+        });
+      }
+      return { deletedMedia: false };
+    });
+
+    for (const recordId of recordIds) {
+      await this.delivery.queue?.discard?.(recordId)?.catch?.(() => undefined);
+      await this.replacements?.delete?.(recordId)?.catch?.(() => undefined);
+    }
+    if (this.redis) {
+      for (const item of expiredItems) {
+        if (item.feedId && item.cursorVersion) {
+          await evictRssMatchCursorVersion(this.redis, item.feedId, item.cursorVersion).catch(() => undefined);
+        }
+      }
+    }
+    return outcome;
+  }
+
+  /** 将待追更综艺转为追更中：纯本地核对动态签名时效，有效期内批量晋升入队，超 10 分钟跳过并删除对应记录。 */
+  async followMedia(mediaId: string) {
     const outcome = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
       const [mediaRepo, ruleMap] = await Promise.all([
         this.database.getRepository(RssMedia),
@@ -242,7 +359,10 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         where: { mediaId, status: 'candidate' },
         order: { createdAt: 'ASC', id: 'ASC' },
       });
-      if (previewCandidates.length > 0) {
+      const previewChecks = await Promise.all(previewCandidates.map(row => this.evaluateDynamicRecordUrl(row)));
+      const hasValidPreviewCandidate = previewChecks.some(check => !check.expired);
+
+      if (hasValidPreviewCandidate) {
         const qb = await this.qbittorrent.connect();
         const availableCategories = await qb.categories();
         const targetCategory = (existingMedia.ruleId ? ruleMap.get(existingMedia.ruleId)?.qbCategory : '')?.trim() ?? '';
@@ -269,12 +389,51 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
           where: { mediaId, status: 'candidate' },
           order: { createdAt: 'ASC', id: 'ASC' },
         });
-        const seasonCandidates = candidates.filter(row => row.type === 'season');
+        const evaluated = await Promise.all(
+          candidates.map(async row => ({ row, check: await this.evaluateDynamicRecordUrl(row) })),
+        );
+        const expiredItems = evaluated
+          .filter((entry): entry is { row: RssMediaRecord; check: { expired: true; feedId: string | null; cursorVersion: string | null } } => entry.check.expired)
+          .map(entry => ({
+            recordId: entry.row.id,
+            feedId: entry.check.feedId,
+            cursorVersion: entry.check.cursorVersion,
+          }));
+        const validEntries = evaluated
+          .filter((entry): entry is { row: RssMediaRecord; check: { expired: false; url: string } } => !entry.check.expired);
+
+        // 若原有待追更候选全部因动态签名超 10 分钟失效，跳过追更并清理这些候选及无残留的空壳媒体记录。
+        if (candidates.length > 0 && validEntries.length === 0) {
+          const expiredIds = expiredItems.map(item => item.recordId);
+          if (expiredIds.length > 0) {
+            await txDownloads.delete({ id: In(expiredIds) });
+          }
+          const remaining = (await txDownloads.find({ where: { mediaId } }))
+            .filter(item => !expiredIds.includes(item.id));
+          let deletedMedia = false;
+          if (remaining.length === 0 && typeof txMediaRepo.delete === 'function') {
+            await txMediaRepo.delete({ id: mediaId });
+            deletedMedia = true;
+          }
+          return {
+            media: deletedMedia ? null : this.toMediaDetail(media, media.ruleId ? ruleMap.get(media.ruleId) : undefined, defaultDays),
+            deletedMedia,
+            queuedCount: 0,
+            skippedCount: expiredIds.length,
+            urls: [] as string[],
+            expiredItems,
+          };
+        }
+
+        const validCandidates = validEntries.map(entry => entry.row);
+        const freshUrlById = new Map(validEntries.map(entry => [entry.row.id, entry.check.url]));
+        const seasonCandidates = validCandidates.filter(row => row.type === 'season');
         const promoted = seasonCandidates.length > 0
           ? [seasonCandidates[seasonCandidates.length - 1]]
-          : candidates.filter(row => row.type === 'episode');
+          : validCandidates.filter(row => row.type === 'episode');
         const promotedIds = new Set(promoted.map(row => row.id));
-        const discardIds = candidates.filter(row => !promotedIds.has(row.id)).map(row => row.id);
+        const redundantIds = validCandidates.filter(row => !promotedIds.has(row.id)).map(row => row.id);
+        const discardIds = [...expiredItems.map(item => item.recordId), ...redundantIds];
 
         if (discardIds.length > 0) {
           await txDownloads.delete({ id: In(discardIds) });
@@ -282,8 +441,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         const now = new Date();
         const promotedUrls: string[] = [];
         for (const row of promoted) {
-          const canonical = canonicalTorrentUrl(row.torrentURL);
-          const refreshedUrl = (canonical && latestUrlsByCanonical.get(canonical)) ?? row.torrentURL;
+          const refreshedUrl = freshUrlById.get(row.id) || row.torrentURL;
           await txDownloads.update(
             { id: row.id, status: 'candidate' },
             {
@@ -314,18 +472,28 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         const ruleMeta = updatedMedia.ruleId ? ruleMap.get(updatedMedia.ruleId) : undefined;
         return {
           media: this.toMediaDetail(updatedMedia, ruleMeta, defaultDays),
+          deletedMedia: false,
           queuedCount: promoted.length,
           skippedCount: discardIds.length,
           urls: promotedUrls,
+          expiredItems,
         };
       });
     });
     if (!outcome) throw new ConflictException('下载队列正在处理，请稍后重试');
+    if (this.redis && outcome.expiredItems.length > 0) {
+      for (const item of outcome.expiredItems) {
+        if (item.feedId && item.cursorVersion) {
+          await evictRssMatchCursorVersion(this.redis, item.feedId, item.cursorVersion).catch(() => undefined);
+        }
+      }
+    }
     if (outcome.urls.length > 0) {
       await this.delivery.deliver(outcome.urls).catch(() => undefined);
     }
     return {
       media: outcome.media,
+      ...(outcome.deletedMedia ? { deletedMedia: true } : {}),
       queuedCount: outcome.queuedCount,
       skippedCount: outcome.skippedCount,
     };
@@ -771,14 +939,31 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     }
   }
 
-  /** 重试有明确失败结果的 RSS 记录，待核对任务仍只能复查。 */
+  /** 重试有明确失败结果的 RSS 记录：未建哈希的动态签名链接若已满 10 分钟则不反拉订阅，直接跳过并删除对应记录。 */
   async retry(id: string) {
     const result = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
       const repository = await this.database.getRepository(RssMediaRecord);
       const row = await repository.findOneBy({ id });
       if (!row) throw new NotFoundException('RSS 下载记录不存在');
       if (row.status !== 'failed' || row.source !== 'rss') throw new ConflictException('只有失败的订阅下载记录可以重试');
-      await repository.update({ id }, { status: row.torrentHash ? 'submitting' : 'pending', message: null });
+      if (!row.torrentHash) {
+        const urlCheck = await this.evaluateDynamicRecordUrl(row);
+        if (urlCheck.expired) {
+          const purged = await this.purgeExpiredDynamicRecords(row.mediaId, [{
+            recordId: row.id,
+            feedId: urlCheck.feedId,
+            cursorVersion: urlCheck.cursorVersion,
+          }]);
+          return { id, skippedExpired: true, deletedRecord: true, deletedMedia: purged.deletedMedia };
+        }
+        await repository.update({ id }, {
+          status: 'pending',
+          message: null,
+          ...(urlCheck.url && urlCheck.url !== row.torrentURL ? { torrentURL: urlCheck.url } : {}),
+        });
+      } else {
+        await repository.update({ id }, { status: 'submitting', message: null });
+      }
       await this.delivery.queue.discard(id).catch(() => undefined);
       await this.delivery.queue.enqueue(id, rssQueuePhase(row)).catch(() => undefined);
       return { id };
@@ -1112,8 +1297,20 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     settings: RssDownloadSettings,
     qb: QBittorrentDownloadClient,
   ): Promise<WorkResult> {
-    const url = row.torrentURL;
-    if (!url || !hasRssTorrent({ torrentURL: url })) return this.finish(repository, row, lease, 'failed', '种子地址无效');
+    const rawUrl = row.torrentURL;
+    if (!rawUrl || !hasRssTorrent({ torrentURL: rawUrl })) return this.finish(repository, row, lease, 'failed', '种子地址无效');
+    const urlCheck = await this.evaluateDynamicRecordUrl(row);
+    if (urlCheck.expired) {
+      await this.confirmLease(lease);
+      await this.purgeExpiredDynamicRecords(row.mediaId, [{
+        recordId: row.id,
+        feedId: urlCheck.feedId,
+        cursorVersion: urlCheck.cursorVersion,
+      }]);
+      row.status = 'skipped';
+      return { delayMs: 0 };
+    }
+    const url = urlCheck.url;
     if (lease.attempts >= maxAddAttempts) return this.finish(repository, row, lease, 'failed', 'qBittorrent 多次拒绝添加');
     const category = await this.resolveMediaCategory(row.media);
     if (!category || !(await qb.categories()).includes(category)) {

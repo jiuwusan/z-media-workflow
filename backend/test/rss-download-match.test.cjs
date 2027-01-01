@@ -12,7 +12,6 @@ const {
 } = require('../src/util/rss-download-match.ts');
 const { RssDownloadMatchService } = require('../src/service/rss-download-match.service.ts');
 const { RssDownloadPreferencesService } = require('../src/service/rss-download-preferences.service.ts');
-const { readRssItems } = require('../src/util/rss-items.ts');
 
 const preferences = {
   enabled: true,
@@ -110,7 +109,7 @@ test('global preferences validate converged fields, preserve case-sensitive bloc
   const service = new RssDownloadPreferencesService(
     { update: async (_key, mutate) => { saved = await mutate(saved, manager); } },
     { transaction: async work => work(manager) },
-    { readDownloadSnapshot: async () => assert.fail('saving should not query qBittorrent') },
+    { listFeeds: async () => assert.fail('saving should not query RSS feeds') },
   );
   const initialRead = await service.read();
   assert.equal(initialRead.excludeExtraVideos, true);
@@ -467,9 +466,13 @@ function matchHarness(delivery = { deliver: async () => new Set() }) {
     return downloads;
   };
   let reads = 0;
+  let syncs = 0;
   const service = new RssDownloadMatchService(
     { snapshot: async () => ({ settings: { ...settings }, options: dictionary.map(item => ({ ...item })) }) },
-    { readDownloadSnapshot: async () => { reads++; return { clientKey: 'qbt-home', items, categories }; } },
+    {
+      sync: async () => { syncs++; return { total: items.length, synced: items.length, skippedCooldown: 0, failed: 0, items: [] }; },
+      readSnapshot: async () => { reads++; return { items }; },
+    },
     {
       inspect: async (title, remember) => {
         calls.push([title, remember]);
@@ -490,6 +493,8 @@ function matchHarness(delivery = { deliver: async () => new Set() }) {
     { get: async key => cursor.get(key) ?? null, set: async (key, value) => { cursor.set(key, value); } },
     { getMany: async () => new Map() },
     delivery,
+    undefined,
+    { connect: async () => ({ categories: async () => categories }) },
   );
   return {
     service,
@@ -503,19 +508,26 @@ function matchHarness(delivery = { deliver: async () => new Set() }) {
     settings,
     dictionary,
     get reads() { return reads; },
+    get syncs() { return syncs; },
   };
 }
 
 test('scan only pulls subscribed feeds of enabled rules, skips unsubscribed newly added feeds, and short-circuits keyword filters before AI', async () => {
   const h = matchHarness();
   // 新添加的未绑定订阅源不会被任何既有规则扫描（无 feed_scope 通配）
-  h.items.push(...readRssItems({
-    'Unsubscribed Feed': { url: 'https://example.invalid/unsub', articles: [entry('UNSUB', 'unsub').article] },
-  }));
+  h.items.push({
+    id: 'unsub',
+    uid: 'unsub',
+    name: 'Unsubscribed Feed',
+    url: 'https://example.invalid/unsub',
+    enabled: true,
+    articles: [entry('UNSUB', 'unsub').article],
+  });
   // 公共屏蔽词与规则级必含关键词均在调用 AI 之前前置拦截
   h.items[0].articles.push(entry('BLK', 'a', {}, 'Blocked sample').article);
 
   const res = await h.service.scan(() => false);
+  assert.equal(h.syncs, 1);
   assert.equal(res.queued, 2);
   assert.deepEqual(h.calls, [['A', true], ['B', true]]);
   assert.equal(h.rows.some(r => r.rssName === 'Unsubscribed Feed'), false);
@@ -567,6 +579,8 @@ test('preview supports global rules, single saved rule ({ ruleId }), and unsaved
   assert.equal(draftPreview.items[0].ruleName, '未保存草稿规则');
   assert.equal(h.rows.length, 0);
   assert.equal(h.cursor.size, 0);
+  // 全部三种预览模式均为纯本地读取，绝不触发 rss.sync() 拉取上游 XML
+  assert.equal(h.syncs, 0);
 });
 
 test('cursor commit safety, lost delivery retention, and 3-consecutive-error circuit breaker remain intact', async () => {

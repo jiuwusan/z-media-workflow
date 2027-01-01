@@ -21,7 +21,10 @@ import { AddDescriptionFallback1798191882119 } from '../model/migrations/1798191
 import { CreateScheduledTaskRuns1798257504269 } from '../model/migrations/1798257504269_create_scheduled_task_runs';
 import { UpgradeRssDownloadMultiRules1798704510591 } from '../model/migrations/1798704510591_upgrade_rss_download_multi_rules';
 import { DropMediaTechnicalOptionPriority1798732929595 } from '../model/migrations/1798732929595_drop_media_technical_option_priority';
+import { CreateSelfManagedRssTables1798816442797 } from '../model/migrations/1798816442797_create_self_managed_rss_tables';
+import { RssArticleEntity } from '../model/rss-article.entity';
 import { RssDownloadRule } from '../model/rss-download-rule.entity';
+import { RssFeed } from '../model/rss-feed.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { ScheduledTaskRun } from '../model/scheduled-task-run.entity';
@@ -40,7 +43,7 @@ export function databaseOptions(): DataSourceOptions {
     poolSize: 5,
     connectTimeout: 2000,
     entities: [
-      SystemConfig, MediaTechnicalOption, RssDownloadRule, RssMedia, RssMediaRecord, MediaRecognitionRecord,
+      SystemConfig, MediaTechnicalOption, RssFeed, RssArticleEntity, RssDownloadRule, RssMedia, RssMediaRecord, MediaRecognitionRecord,
       JellyfinUser, JellyfinSubscription, JellyfinSubscriptionVersion, JellyfinSubscriptionFeedback,
       ScheduledTaskRun,
     ],
@@ -51,6 +54,7 @@ export function databaseOptions(): DataSourceOptions {
       MigrateSingleAdminToSystemConfigs1797558000000, CreateJellyfinSubscriptions1797938100000,
       AddRssMovieSupport1798171406076, ChangeRssMediaReleaseYearToString1798181473011, AddDescriptionFallback1798191882119,
       CreateScheduledTaskRuns1798257504269, UpgradeRssDownloadMultiRules1798704510591, DropMediaTechnicalOptionPriority1798732929595,
+      CreateSelfManagedRssTables1798816442797,
     ],
     // MariaDB 的建表等 DDL 会隐式提交，表结构变更通过显式迁移管理。
     migrationsTransactionMode: 'none',

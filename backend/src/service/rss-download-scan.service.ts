@@ -31,7 +31,7 @@ export class RssDownloadScanService implements OnModuleInit, OnApplicationBootst
       name: 'RSS 订阅扫描与匹配',
       moduleName: 'RSS 下载',
       modulePath: '/admin/rss-download',
-      description: '按 Cron 计划拉取 FreshRSS 未读订阅并匹配入库；启用开关与 RSS 自动下载总开关同步联动。',
+      description: '按 Cron 计划同步已启用 RSS 订阅源最新 XML 并执行多规则匹配入库；启用开关与 RSS 自动下载总开关同步联动。',
       defaultEnabled: false,
       defaultCron: defaultRssScanCron,
       resolveLegacyConfig: async () => {

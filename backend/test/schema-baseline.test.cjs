@@ -10,7 +10,9 @@ const { JellyfinSubscription } = require('../src/model/jellyfin-subscription.ent
 const { JellyfinUser } = require('../src/model/jellyfin-user.entity');
 const { MediaRecognitionRecord } = require('../src/model/media-recognition.entity');
 const { MediaTechnicalOption } = require('../src/model/media-technical-option.entity');
+const { RssArticleEntity } = require('../src/model/rss-article.entity');
 const { RssDownloadRule } = require('../src/model/rss-download-rule.entity');
+const { RssFeed } = require('../src/model/rss-feed.entity');
 const { RssMedia } = require('../src/model/rss-media.entity');
 const { RssMediaRecord } = require('../src/model/rss-media-record.entity');
 
@@ -46,14 +48,15 @@ test('database baseline initializes new schemas and preserves existing developme
       'CreateScheduledTaskRuns1798257504269',
       'UpgradeRssDownloadMultiRules1798704510591',
       'DropMediaTechnicalOptionPriority1798732929595',
+      'CreateSelfManagedRssTables1798816442797',
     ]);
-    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin, jellyfinSubscriptions, rssMovieSupport, releaseYearString, descriptionFallback, scheduledTaskRuns, multiRules, dropOptionPriority] = migrations;
+    const [baseline, mediaRecognition, mediaTimestamps, mediaStatus, seasonList, downloadTitle, mixedDir, webhookConfigs, singleAdmin, jellyfinSubscriptions, rssMovieSupport, releaseYearString, descriptionFallback, scheduledTaskRuns, multiRules, dropOptionPriority, selfManagedRss] = migrations;
     assert.deepEqual(await source.runMigrations(), []);
     const tables = await source.query('SELECT TABLE_NAME name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');
     assert.deepEqual(tables.map(row => row.name).sort(), [
       'jellyfin_subscription_feedbacks', 'jellyfin_subscription_versions', 'jellyfin_subscriptions', 'jellyfin_users',
-      'media_recognition_records', 'media_technical_options', 'migrations', 'rss_download_rules', 'rss_downloads',
-      'rss_media', 'scheduled_task_runs', 'system_configs',
+      'media_recognition_records', 'media_technical_options', 'migrations', 'rss_articles', 'rss_download_rules', 'rss_downloads',
+      'rss_feeds', 'rss_media', 'scheduled_task_runs', 'system_configs',
     ]);
 
     const settings = async name => {
@@ -300,6 +303,41 @@ test('database baseline initializes new schemas and preserves existing developme
     await movieMediaRepo.delete({ id: savedAvMedia.id });
     await ruleRepo.delete({ id: savedAvRule.id });
 
+    // 验证自管 RSS 订阅表 rss_feeds（含默认 max_articles = 100 与唯一名称约束）与 rss_articles（联合唯一 GUID 与级联删除）及迁移回退。
+    const feedRepo = source.getRepository(RssFeed);
+    const articleRepo = source.getRepository(RssArticleEntity);
+    const savedFeed = await feedRepo.save(feedRepo.create({
+      name: 'M-Team - TP',
+      url: 'https://rss.m-team.cc/api/rss/fetch?categories=410',
+      siteTitle: 'M-Team - TP',
+    }));
+    assert.equal(savedFeed.maxArticles, 100);
+    assert.equal(savedFeed.enabled, true);
+    await assert.rejects(() => feedRepo.save(feedRepo.create({
+      name: 'M-Team - TP',
+      url: 'https://example.org/dup.xml',
+    })));
+    await articleRepo.save(articleRepo.create({
+      feedId: savedFeed.id,
+      articleGuid: '1325096',
+      title: '[AV(無碼)/HD Uncensored]DSOD-151',
+      torrentUrl: 'https://rss.m-team.cc/api/rss/dlv2?sign=abc&t=1798800000&tid=1325096&uid=1',
+      canonicalTorrentUrl: 'https://rss.m-team.cc/api/rss/dlv2?tid=1325096&uid=1',
+      fetchedAt: new Date('2027-01-01T12:00:00.000Z'),
+    }));
+    await assert.rejects(() => articleRepo.save(articleRepo.create({
+      feedId: savedFeed.id,
+      articleGuid: '1325096',
+      title: 'Duplicate GUID',
+      fetchedAt: new Date('2027-01-01T12:01:00.000Z'),
+    })));
+    await feedRepo.delete({ id: savedFeed.id });
+    assert.equal(await articleRepo.countBy({ feedId: savedFeed.id }), 0);
+
+    await source.undoLastMigration();
+    assert.deepEqual(await source.query("SHOW TABLES LIKE 'rss_articles'"), []);
+    assert.deepEqual(await source.query("SHOW TABLES LIKE 'rss_feeds'"), []);
+
     // 验证 v1.11 移除 media_technical_options.priority 列及回退恢复默认值 100。
     const priorityColAfterUp = await source.query(
       "SELECT COLUMN_NAME name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'media_technical_options' AND COLUMN_NAME = 'priority'",
@@ -344,14 +382,14 @@ test('database baseline initializes new schemas and preserves existing developme
     const [revertedCollection] = await source.query('SELECT release_year FROM rss_media WHERE id = ?', [savedCollection.id]);
     assert.equal(Number(revertedCollection.release_year), 2004);
     assert.deepEqual((await source.runMigrations()).map(m => m.name), [
-      releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name,
+      releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name, selfManagedRss.name,
     ]);
     assert.equal((await movieMediaRepo.findOneByOrFail({ id: savedCollection.id })).releaseYear, '2004');
 
     await movieRecordRepo.delete({ id: savedMovieRecord.id });
     await movieMediaRepo.delete({ id: savedCollection.id });
     await movieMediaRepo.delete({ id: savedMovie.id });
-    for (let i = 0; i < 6; i++) await source.undoLastMigration();
+    for (let i = 0; i < 7; i++) await source.undoLastMigration();
     const mediaTypeCol = await source.query(
       "SELECT COLUMN_NAME name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rss_media' AND COLUMN_NAME = 'type'",
     );
@@ -373,7 +411,7 @@ test('database baseline initializes new schemas and preserves existing developme
       ['a'.repeat(64), '1'.repeat(32), 'b'.repeat(64), '2'.repeat(32), 'c'.repeat(64), '3'.repeat(32)]);
     assert.deepEqual((await source.runMigrations()).map(m => m.name), [
       singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name,
-      descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name,
+      descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name, selfManagedRss.name,
     ]);
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['users']), []);
     assert.deepEqual(await settings('auth.admin'), {
@@ -384,7 +422,7 @@ test('database baseline initializes new schemas and preserves existing developme
     });
 
     // 回退后恢复 users 表中的管理员行并清理 auth.admin
-    for (let i = 0; i < 8; i++) await source.undoLastMigration();
+    for (let i = 0; i < 9; i++) await source.undoLastMigration();
     assert.equal(await settings('auth.admin'), null);
     const restoredUsers = await source.query('SELECT username, password_hash, password_salt, role, session_version FROM users');
     assert.deepEqual(restoredUsers.map(r => ({ ...r })), [{
@@ -397,7 +435,7 @@ test('database baseline initializes new schemas and preserves existing developme
     await source.query('DELETE FROM users');
     assert.deepEqual((await source.runMigrations()).map(m => m.name), [
       singleAdmin.name, jellyfinSubscriptions.name, rssMovieSupport.name, releaseYearString.name,
-      descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name,
+      descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name, selfManagedRss.name,
     ]);
     assert.equal(await settings('auth.admin'), null);
 
@@ -434,8 +472,8 @@ test('database baseline initializes new schemas and preserves existing developme
     assert.equal(updatedMedia.status, 'blocked');
     assert.equal(updatedMedia.cleanupNote, '已屏蔽');
 
-    // 回退 dropOptionPriority / multiRules / scheduledTaskRuns / descriptionFallback / releaseYearString / rssMovieSupport / jellyfinSubscriptions / singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
-    for (let i = 0; i < 9; i++) await source.undoLastMigration();
+    // 回退 selfManagedRss / dropOptionPriority / multiRules / scheduledTaskRuns / descriptionFallback / releaseYearString / rssMovieSupport / jellyfinSubscriptions / singleAdmin / webhookConfigs / mixedDir / title / seasonList 迁移并验证
+    for (let i = 0; i < 10; i++) await source.undoLastMigration();
     const webhookRows = await source.query("SELECT name FROM system_configs WHERE name IN ('integration.feishu', 'integration.dingtalk')");
     assert.deepEqual(webhookRows, []);
 
@@ -458,7 +496,7 @@ test('database baseline initializes new schemas and preserves existing developme
     await source.query("INSERT INTO rss_media (id, name, season_number) VALUES (?, 'Zero', 0), (?, 'Twelve', 12)", [zeroId, twelveId]);
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), [
       seasonList.name, downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name,
-      rssMovieSupport.name, releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name,
+      rssMovieSupport.name, releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name, dropOptionPriority.name, selfManagedRss.name,
     ]);
     const migratedRows = await source.query('SELECT id, type, season_number FROM rss_media WHERE id IN (?, ?, ?)', [savedMedia.id, zeroId, twelveId]);
     const migratedById = new Map(migratedRows.map(row => [row.id, row]));
@@ -470,8 +508,8 @@ test('database baseline initializes new schemas and preserves existing developme
     await mediaRepo.delete({ id: zeroId });
     await mediaRepo.delete({ id: twelveId });
 
-    // 回退全部 15 项非基线迁移并验证基线不可回退
-    for (let i = 0; i < 15; i++) await source.undoLastMigration();
+    // 回退全部 16 项非基线迁移并验证基线不可回退
+    for (let i = 0; i < 16; i++) await source.undoLastMigration();
     assert.deepEqual(await source.query('SHOW TABLES LIKE ?', ['media_recognition_records']), []);
     await assert.rejects(() => source.undoLastMigration(), /基线不可回退/);
 
@@ -480,7 +518,7 @@ test('database baseline initializes new schemas and preserves existing developme
       mediaRecognition.name, mediaTimestamps.name, mediaStatus.name, seasonList.name,
       downloadTitle.name, mixedDir.name, webhookConfigs.name, singleAdmin.name, jellyfinSubscriptions.name,
       rssMovieSupport.name, releaseYearString.name, descriptionFallback.name, scheduledTaskRuns.name, multiRules.name,
-      dropOptionPriority.name,
+      dropOptionPriority.name, selfManagedRss.name,
     ];
     assert.deepEqual((await source.runMigrations()).map(migration => migration.name), nonBaseline);
   } finally {

@@ -1,82 +1,98 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Patch, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, Param, Patch, Post } from '@nestjs/common';
 import { RssService } from '../service/rss.service';
 import { requireJson } from '../util/http';
-
-/** 校验根目录订阅名称，拒绝 qBittorrent 用作层级分隔符的反斜杠。 */
-function readFeedName(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || /[\u0000-\u001f\u007f\\]/.test(value)) {
-    throw new BadRequestException('订阅名称无效');
-  }
-  return value;
-}
-
-/** 校验订阅源地址，保留原始 URL 中的查询参数和编码。 */
-function readFeedUrl(value: unknown): string {
-  const url = typeof value === 'string' ? value.trim() : '';
-  if (!/^https?:\/\//i.test(url) || /[\u0000-\u0020\u007f\\]/.test(url) || !URL.canParse(url)) {
-    throw new BadRequestException('请填写有效的 HTTP 或 HTTPS 订阅地址');
-  }
-  return url;
-}
+import { isJsonObject } from '../util/rss-items';
 
 @Controller('rss')
 export class RssController {
-  /** 注入 qBittorrent RSS 读取服务。 */
+  /** 注入系统自管 RSS 订阅与文章缓存服务。 */
   constructor(private readonly rss: RssService) {}
 
-  /** 返回当前的 RSS 订阅和文章，禁止缓存可能包含私有订阅地址的响应。 */
+  /** 纯本地只读返回当前全部订阅源和缓存文章，禁止浏览器缓存可能含私有订阅参数的响应。 */
   @Get()
   @Header('Cache-Control', 'no-store')
   readSnapshot() {
     return this.rss.readSnapshot();
   }
 
-  /** 只接受订阅地址，在根目录新增订阅。 */
+  /** 新增订阅源：支持填写订阅地址、可选名称、可选单源保留篇数上限与启用状态，即时校验上游 XML 并写入首批文章。 */
   @Post('feeds')
   @Header('Cache-Control', 'no-store')
   addFeed(
     @Headers('content-type') contentType: string | undefined,
-    @Body() body?: { url?: unknown; name?: unknown },
+    @Body() body: unknown,
   ) {
     requireJson(contentType);
-    if (body && Object.hasOwn(body, 'name')) throw new BadRequestException('新增订阅只接受订阅地址');
-    return this.rss.addFeed(readFeedUrl(body?.url));
+    if (!isJsonObject(body)) throw new BadRequestException('请求参数格式无效');
+    return this.rss.addFeed({
+      url: body.url as string,
+      ...(body.name !== undefined ? { name: body.name as string } : {}),
+      ...(body.maxArticles !== undefined ? { maxArticles: body.maxArticles as number } : {}),
+      ...(body.enabled !== undefined ? { enabled: body.enabled as boolean } : {}),
+    });
   }
 
-  /** 修改原订阅的地址。 */
-  @Patch('feeds/url')
+  /** 编辑指定 UUID 的订阅源（名称、订阅地址、保留篇数上限、启用开关）。 */
+  @Patch('feeds/:id')
   @Header('Cache-Control', 'no-store')
-  setFeedUrl(
+  updateFeed(
+    @Param('id') id: string,
     @Headers('content-type') contentType: string | undefined,
-    @Body() body?: { name?: unknown; url?: unknown },
+    @Body() body: unknown,
   ) {
     requireJson(contentType);
-    return this.rss.setFeedUrl(readFeedName(body?.name), readFeedUrl(body?.url));
+    if (!isJsonObject(body)) throw new BadRequestException('请求参数格式无效');
+    return this.rss.updateFeed(id, {
+      ...(body.name !== undefined ? { name: body.name as string } : {}),
+      ...(body.url !== undefined ? { url: body.url as string } : {}),
+      ...(body.maxArticles !== undefined ? { maxArticles: body.maxArticles as number } : {}),
+      ...(body.enabled !== undefined ? { enabled: body.enabled as boolean } : {}),
+    });
   }
 
-  /** 删除指定根目录订阅。 */
-  @Delete('feeds')
+  /** 删除指定 UUID 的订阅源（若已被下载规则绑定则返回 1409 冲突提示）。 */
+  @Delete('feeds/:id')
   @Header('Cache-Control', 'no-store')
-  removeFeed(
-    @Headers('content-type') contentType: string | undefined,
-    @Body() body?: { name?: unknown },
-  ) {
-    requireJson(contentType);
-    return this.rss.removeFeed(readFeedName(body?.name));
+  removeFeed(@Param('id') id: string) {
+    return this.rss.removeFeed(id);
   }
 
-  /** 标记单篇文章或单个订阅的全部文章为已读。 */
+  /** 显式触发单源或全部启用订阅源的上游 XML 拉取同步（遵守单源 60 秒冷却）。 */
+  @Post('sync')
+  @Header('Cache-Control', 'no-store')
+  sync(
+    @Headers('content-type') contentType: string | undefined,
+    @Body() body?: unknown,
+  ) {
+    requireJson(contentType);
+    if (body !== undefined && body !== null && !isJsonObject(body)) {
+      throw new BadRequestException('同步参数格式无效');
+    }
+    const feedId = isJsonObject(body) && body.feedId !== undefined
+      ? (typeof body.feedId === 'string' ? body.feedId : '')
+      : undefined;
+    return this.rss.sync(feedId !== undefined ? { feedId } : undefined);
+  }
+
+  /** 纯本地标记单篇文章或指定订阅源的全部文章为已读。 */
   @Patch('articles/read')
   @Header('Cache-Control', 'no-store')
   markAsRead(
     @Headers('content-type') contentType: string | undefined,
-    @Body() body?: { name?: unknown; articleId?: unknown },
+    @Body() body: unknown,
   ) {
     requireJson(contentType);
-    const articleId = body?.articleId;
+    if (!isJsonObject(body)) throw new BadRequestException('请求参数格式无效');
+    const feedId = body.feedId !== undefined
+      ? (typeof body.feedId === 'string' ? body.feedId : '')
+      : undefined;
+    const name = body.name !== undefined
+      ? (typeof body.name === 'string' ? body.name : '')
+      : undefined;
+    const articleId = body.articleId;
     if (articleId !== undefined && (typeof articleId !== 'string' || !articleId.trim())) {
       throw new BadRequestException('文章 ID 无效');
     }
-    return this.rss.markAsRead(readFeedName(body?.name), articleId);
+    return this.rss.markAsRead({ feedId, name, articleId });
   }
 }
