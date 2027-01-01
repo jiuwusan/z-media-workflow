@@ -46,7 +46,7 @@ import { isMainTorrentVideo } from '../util/rss-download-files';
 import { hasOwnContentPath, storageOverlaps } from '../util/rss-download-replacement';
 import { isMovieCollectionYear } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
-import { candidatePosterUrl, JellyfinHttpError, JellyfinService } from './jellyfin.service';
+import { candidatePosterUrl, formatJellyfinLibraryName, JellyfinHttpError, JellyfinService } from './jellyfin.service';
 import type { JellyfinCandidate, JellyfinClient, JellyfinEpisodeSummary, JellyfinPosterImage, JellyfinPosterSize } from './jellyfin.service';
 import { isLaterSeason, MediaRecognitionMatcherService } from './media-recognition-matcher.service';
 import { QBittorrentDownloadService } from './qbittorrent-download.service';
@@ -1105,7 +1105,8 @@ export class MediaRecognitionService {
           const saved = await repository.update(criteria, { status: 'retry', lastTaskId: task.id, message });
           if (saved.affected === 1) {
             task.retry++;
-            await this.reportRetry(library.id, row.jellyfinItemId, row.parsedName || row.sourceName, message, library.name);
+            await this.reportRetry(library.id, row.jellyfinItemId, row.parsedName || row.sourceName, message,
+              formatJellyfinLibraryName(library.name, library.title));
           }
         }
       }
@@ -1314,7 +1315,8 @@ export class MediaRecognitionService {
       if (updated.affected && this.alerts) {
         const lostIds = new Set(lost);
         for (const row of staged.filter(row => lostIds.has(row.jellyfinItemId))) {
-          await this.reportRetry(library.id, row.jellyfinItemId, row.parsedName || row.sourceName, message, library.name);
+          await this.reportRetry(library.id, row.jellyfinItemId, row.parsedName || row.sourceName, message,
+            formatJellyfinLibraryName(library.name, library.title));
         }
       }
     }
@@ -1392,7 +1394,8 @@ export class MediaRecognitionService {
       const attempt = { ...criteria, status: 'processing' as const, lastTaskId: task.id };
       if (result.status === 'submit') {
         const { candidate, parsedName, parsedYear, matchMethod } = result;
-        await this.submitCandidate(repository, attempt, client, candidate, { parsedName, parsedYear, matchMethod }, library.name);
+        await this.submitCandidate(repository, attempt, client, candidate, { parsedName, parsedYear, matchMethod },
+          formatJellyfinLibraryName(library.name, library.title));
       } else if (result.status === 'rss_desc') {
         const saved = await repository.update(attempt, {
           parsedName: result.parsedName,
@@ -1410,7 +1413,8 @@ export class MediaRecognitionService {
         const saved = await repository.update(attempt, result);
         if (saved.affected === 1) {
           task.retry++;
-          await this.reportRetry(library.id, id, result.parsedName || original, result.message, library.name);
+          await this.reportRetry(library.id, id, result.parsedName || original, result.message,
+            formatJellyfinLibraryName(library.name, library.title));
         }
       }
     }

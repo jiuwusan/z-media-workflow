@@ -1,7 +1,7 @@
 import { ApiCode, requestApi } from '../../../api-response';
 import { withBasePath } from '../../../base-path';
 
-export type MediaLibrary = { id: string; name: string; mediaType: 'movie' | 'series' };
+export type MediaLibrary = { id: string; name: string; title?: string | null; mediaType: 'movie' | 'series' };
 export type RecognitionSettings = {
   refreshWaitSeconds: number;
   scheduledCheckEnabled: boolean;

@@ -8,7 +8,7 @@ const { JellyfinSubscription } = require('../src/model/jellyfin-subscription.ent
 const { JellyfinSubscriptionVersion } = require('../src/model/jellyfin-subscription-version.entity');
 const { jellyfinSubscriptionConfigName } = require('../src/model/jellyfin-subscription.model');
 const { JellyfinUser } = require('../src/model/jellyfin-user.entity');
-const { JellyfinClient } = require('../src/service/jellyfin.service');
+const { formatJellyfinLibraryName, JellyfinClient } = require('../src/service/jellyfin.service');
 const { JellyfinSubscriptionAdminService } = require('../src/service/jellyfin-subscription-admin.service');
 
 /** 启动本地 HTTP 桩服务模拟 Jellyfin API，并在测试结束时关闭。 */
@@ -126,6 +126,7 @@ function createMemoryHarness({ globalJellyfin = { baseUrl: 'http://jf.internal:8
 test('JellyfinClient reads all libraries, validates user auth, resets password with fallback, and merges library Policy without clobbering other fields', async () => {
   const libMovies = '1'.repeat(32);
   const libMusic = '2'.repeat(32);
+  const libAnime = '3'.repeat(32);
   const userId = 'a'.repeat(32);
   const calls = [];
   let savedPolicy = null;
@@ -136,9 +137,19 @@ test('JellyfinClient reads all libraries, validates user auth, resets password w
 
     if (req.method === 'GET' && req.url === '/Library/VirtualFolders') {
       res.end(JSON.stringify([
-        { ItemId: libMovies, Name: '电影', CollectionType: 'movies' },
-        { ItemId: libMusic, Name: '音乐', CollectionType: 'music' },
+        { ItemId: libMovies, Name: 'movie', CollectionType: 'movies', Locations: ['/MediasVol3/movies'] },
+        { ItemId: libAnime, Name: '动漫', CollectionType: 'tvshows', Locations: ['/MediasVol3/anime'] },
+        { ItemId: libMusic, Name: '音乐', CollectionType: 'music', Locations: ['/MediasVol3/music'] },
       ]));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/Library/MediaFolders') {
+      res.end(JSON.stringify({
+        Items: [
+          { Id: libMovies, Name: '电影', CollectionType: 'movies' },
+          { Id: libAnime, Name: '动漫', CollectionType: 'tvshows' },
+        ],
+      }));
       return;
     }
     if (req.method === 'GET' && req.url === `/Users/${userId}`) {
@@ -192,9 +203,18 @@ test('JellyfinClient reads all libraries, validates user auth, resets password w
 
     const libs = await client.allLibraries();
     assert.deepEqual(libs, [
-      { id: libMovies, name: '电影', collectionType: 'movies' },
-      { id: libMusic, name: '音乐', collectionType: 'music' },
+      { id: libMovies, name: 'movie 电影', title: '电影', collectionType: 'movies' },
+      { id: libAnime, name: '动漫', title: '动漫', collectionType: 'tvshows' },
+      { id: libMusic, name: '音乐', title: null, collectionType: 'music' },
     ]);
+    const mediaLibs = await client.libraries();
+    assert.deepEqual(mediaLibs, [
+      { id: libMovies, name: 'movie', title: '电影', mediaType: 'movie', locations: ['/MediasVol3/movies'] },
+      { id: libAnime, name: '动漫', title: '动漫', mediaType: 'series', locations: ['/MediasVol3/anime'] },
+    ]);
+    assert.equal(formatJellyfinLibraryName('varietys', '综艺'), 'varietys 综艺');
+    assert.equal(formatJellyfinLibraryName('动漫', '动漫'), '动漫');
+    assert.equal(formatJellyfinLibraryName('音乐', null), '音乐');
 
     const updated = await client.updateUserLibraryPolicy(userId, false, [libMovies]);
     assert.equal(updated.enableAllFolders, false);

@@ -29,7 +29,7 @@ export type JellyfinEpisodeSummary = {
   path: string | null;
   addedAt: string | null;
 };
-export type JellyfinLibrarySummary = { id: string; name: string; collectionType: string | null };
+export type JellyfinLibrarySummary = { id: string; name: string; title?: string | null; collectionType: string | null };
 export type JellyfinRemoteUser = {
   id: string;
   name: string;
@@ -61,6 +61,13 @@ function parseRemoteUser(item: Record<string, unknown>): JellyfinRemoteUser {
     enabledFolders,
     policy,
   };
+}
+
+/** 以 VirtualFolders 名称为主、MediaFolders 标题为辅组合显示名称；相同或标题缺失时去重仅保留一个。 */
+export function formatJellyfinLibraryName(virtualName: string, mediaTitle?: string | null): string {
+  const primary = virtualName.trim() || virtualName;
+  const secondary = typeof mediaTitle === 'string' ? mediaTitle.trim() : '';
+  return secondary && secondary !== primary ? `${primary} ${secondary}` : primary;
 }
 
 /** 原样提取候选中的远端海报链接。 */
@@ -106,9 +113,30 @@ export class JellyfinClient {
     return admin.id;
   }
 
-  /** 读取电影和剧集媒体库，保留实际挂载目录。 */
+  /** 读取 /Library/MediaFolders 中的媒体库补充显示标题，异常或缺失时返回空映射以仅保留 VirtualFolders.Name。 */
+  private async mediaFolderNames(): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    try {
+      const payload = await this.request('/Library/MediaFolders');
+      if (!isJsonObject(payload) || !Array.isArray(payload.Items)) return names;
+      for (const item of payload.Items) {
+        if (!isJsonObject(item)) continue;
+        const id = jellyfinId(item.Id);
+        const name = typeof item.Name === 'string' ? item.Name.trim() : '';
+        if (id && name) names.set(id, name);
+      }
+    } catch {
+      // 上游接口不可用时自动回退仅使用 VirtualFolders 中的主名称。
+    }
+    return names;
+  }
+
+  /** 读取电影和剧集媒体库，以 VirtualFolders 为主保留目录名称与挂载路径，以 MediaFolders 为辅补充显示标题。 */
   async libraries(): Promise<RecognitionLibrary[]> {
-    const result = await this.request('/Library/VirtualFolders');
+    const [result, displayNames] = await Promise.all([
+      this.request('/Library/VirtualFolders'),
+      this.mediaFolderNames(),
+    ]);
     if (!Array.isArray(result) || !result.every(isJsonObject)) throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
     return result.flatMap(item => {
       const mediaType = item.CollectionType === 'movies' ? 'movie' : item.CollectionType === 'tvshows' ? 'series' : null;
@@ -117,19 +145,27 @@ export class JellyfinClient {
       if (!id || typeof item.Name !== 'string' || !Array.isArray(item.Locations) || !item.Locations.every(path => typeof path === 'string')) {
         throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
       }
-      return [{ id, name: item.Name, mediaType, locations: item.Locations }];
+      const name = item.Name.trim() || item.Name;
+      const title = displayNames.get(id) ?? null;
+      return [{ id, name, title, mediaType, locations: item.Locations }];
     });
   }
 
-  /** 读取 Jellyfin 全部媒体库（不限电影与剧集），供用户可访问媒体库授权勾选。 */
+  /** 读取 Jellyfin 全部媒体库（以 VirtualFolders 为主、MediaFolders 补充标题并同名去重），供用户可访问媒体库授权勾选。 */
   async allLibraries(): Promise<JellyfinLibrarySummary[]> {
-    const result = await this.request('/Library/VirtualFolders');
+    const [result, displayNames] = await Promise.all([
+      this.request('/Library/VirtualFolders'),
+      this.mediaFolderNames(),
+    ]);
     if (!Array.isArray(result) || !result.every(isJsonObject)) throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
     return result.map(item => {
       const id = jellyfinId(item.ItemId);
       if (!id || typeof item.Name !== 'string') throw new ServiceUnavailableException('Jellyfin 媒体库响应格式无效');
       const collectionType = typeof item.CollectionType === 'string' && item.CollectionType.trim() ? item.CollectionType.trim() : null;
-      return { id, name: item.Name, collectionType };
+      const primaryName = item.Name.trim() || item.Name;
+      const title = displayNames.get(id) ?? null;
+      const name = formatJellyfinLibraryName(primaryName, title);
+      return { id, name, title, collectionType };
     });
   }
 

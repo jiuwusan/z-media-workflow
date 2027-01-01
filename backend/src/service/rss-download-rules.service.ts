@@ -23,7 +23,7 @@ import {
 } from '../util/rss-download-rule';
 import { ownsRssTorrent } from '../util/rss-queue-records';
 import { DatabaseService } from './database.service';
-import { JellyfinService } from './jellyfin.service';
+import { formatJellyfinLibraryName, JellyfinService } from './jellyfin.service';
 import { QBittorrentDownloadService } from './qbittorrent-download.service';
 import { RedisService } from './redis.service';
 import { SystemConfigService } from './system-config.service';
@@ -332,7 +332,11 @@ export class RssDownloadRulesService {
       if (!matched) {
         throw new BadRequestException('所选 Jellyfin 媒体库不存在，或不是受支持的电影库/剧集库');
       }
-      return { id: matched.id, name: matched.name, mediaType: matched.mediaType };
+      return {
+        id: matched.id,
+        name: formatJellyfinLibraryName(matched.name, matched.title),
+        mediaType: matched.mediaType,
+      };
     } catch (error) {
       if (error instanceof BadRequestException) throw error;
       if (fallbackRule && fallbackRule.jellyfinLibraryId === libraryId) {

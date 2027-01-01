@@ -30,7 +30,13 @@ export interface MediaRecognitionExtra {
   metadata?: MediaRecognitionFallbackMetadata;
 }
 
-export type RecognitionLibrary = { id: string; name: string; mediaType: MediaKind; locations: string[] };
+export type RecognitionLibrary = {
+  id: string;
+  name: string;
+  title?: string | null;
+  mediaType: MediaKind;
+  locations: string[];
+};
 export type JellyfinMedia = { id: string; addedAt: string; path: string | null };
 export type MediaTimeBoundary = { addedAt: string; itemIds: string[] };
 

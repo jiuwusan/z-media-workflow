@@ -7,7 +7,7 @@ import type { TechnicalOption } from '../model/rss-media.model';
 import { SystemConfig } from '../model/system-config.entity';
 import { defaultRssDownloadSettings, parseRssDownloadPreferences, rssDownloadFeedId } from '../util/rss-download-match';
 import { DatabaseService } from './database.service';
-import { JellyfinService } from './jellyfin.service';
+import { formatJellyfinLibraryName, JellyfinService } from './jellyfin.service';
 import { RssService } from './rss.service';
 import { SystemConfigService } from './system-config.service';
 
@@ -77,7 +77,11 @@ export class RssDownloadPreferencesService {
       : null;
 
     const libraries = jfResult.status === 'fulfilled'
-      ? jfResult.value.map(({ id, name, mediaType }) => ({ id, name, mediaType }))
+      ? jfResult.value.map(({ id, name, title, mediaType }) => ({
+        id,
+        name: formatJellyfinLibraryName(name, title),
+        mediaType,
+      }))
       : [];
     const jellyfinError = jfResult.status === 'rejected'
       ? (jfResult.reason instanceof Error ? jfResult.reason.message : '无法读取 Jellyfin 媒体库')

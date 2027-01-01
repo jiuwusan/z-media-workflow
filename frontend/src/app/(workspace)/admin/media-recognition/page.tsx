@@ -85,6 +85,16 @@ function mediaName(record: RecognitionRecord): string {
   return record.selectedCandidate?.name || record.parsedName || record.sourceName || '名称未知';
 }
 
+/** 拆分媒体库主名称（VirtualFolders）与补充显示标题（MediaFolders），两者相同或标题缺失时自动去重。 */
+function libraryLabelParts(item: MediaLibrary): { primary: string; secondary: string | null } {
+  const primary = item.name.trim() || item.name;
+  const secondary = item.title?.trim() || '';
+  return {
+    primary,
+    secondary: secondary && secondary !== primary ? secondary : null,
+  };
+}
+
 /** 渲染媒体识别入口和可选库。 */
 export default function MediaRecognitionPage() {
   const [libraryId, setLibraryId] = useState<string>();
@@ -125,10 +135,13 @@ export default function MediaRecognitionPage() {
   }
 
   const useSegmented = Boolean(libraries && libraries.length > 0 && libraries.length <= 5);
-  const selectOptions = libraries?.map(item => ({
-    value: item.id,
-    label: `${item.name} · ${item.mediaType === 'movie' ? '电影' : '剧集'}`,
-  }));
+  const selectOptions = libraries?.map(item => {
+    const { primary, secondary } = libraryLabelParts(item);
+    return {
+      value: item.id,
+      label: secondary ? `${primary} ${secondary}` : primary,
+    };
+  });
   const selectControl = <Select aria-label="媒体库"
     className={useSegmented ? `${styles.librarySelect} ${styles.librarySelectMobileOnly}` : styles.librarySelect}
     value={libraryId} onChange={setLibraryId} loading={!libraries && !error} placeholder="选择媒体库"
@@ -140,18 +153,21 @@ export default function MediaRecognitionPage() {
         className={styles.librarySegmented}
         value={libraryId}
         onChange={setLibraryId}
-        options={libraries.map(item => ({
-          value: item.id,
-          icon: item.mediaType === 'movie'
-            ? <VideoCameraOutlined aria-hidden="true" />
-            : <PlaySquareOutlined aria-hidden="true" />,
-          label: (
-            <span className={styles.libraryOption}>
-              <span>{item.name}</span>
-              <span className={styles.libraryOptionType}>{item.mediaType === 'movie' ? '电影' : '剧集'}</span>
-            </span>
-          ),
-        }))}
+        options={libraries.map(item => {
+          const { primary, secondary } = libraryLabelParts(item);
+          return {
+            value: item.id,
+            icon: item.mediaType === 'movie'
+              ? <VideoCameraOutlined aria-hidden="true" />
+              : <PlaySquareOutlined aria-hidden="true" />,
+            label: secondary ? (
+              <span className={styles.libraryOption}>
+                <span>{primary}</span>
+                <span className={styles.libraryOptionType}>{secondary}</span>
+              </span>
+            ) : primary,
+          };
+        })}
       />
       {selectControl}
     </div>
