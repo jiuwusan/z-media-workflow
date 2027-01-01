@@ -499,7 +499,7 @@ export class RssDownloadMatchService {
     );
   }
 
-  /** 前置检查关键词、资源大类及动态签名 10 分钟有效期，必要时才调用识别服务（AV 走纯正则，绝不调 AI），再按规则优先级评估。 */
+  /** 前置检查关键词、资源大类及动态签名 4 分 30 秒有效期，必要时才调用识别服务（AV 走纯正则，绝不调 AI），再按规则优先级评估。 */
   private async inspect(
     feed: RssItem,
     article: RssArticle,
@@ -519,9 +519,9 @@ export class RssDownloadMatchService {
     if (preview && !hasRssTorrent(article)) {
       return { ...candidate, status: 'needs_review', reason: '文章缺少可用种子地址' };
     }
-    // 正式扫描中：已滑出上游最新 XML 且本地缓存动态签名满 10 分钟的陈旧文章直接前置跳过，不调 AI、不重复入队。
+    // 正式扫描中：已滑出上游最新 XML 且本地缓存动态签名满 4 分 30 秒的陈旧文章直接前置跳过，不调 AI、不重复入队。
     if (!preview && article.torrentURL && isDynamicTorrentUrlExpired(article.torrentURL, feed.lastSyncedAt)) {
-      return { ...candidate, status: 'filtered', reason: '种子动态下载链接已超 10 分钟有效期，已跳过' };
+      return { ...candidate, status: 'filtered', reason: '种子动态下载链接已超 4 分 30 秒有效期，已跳过' };
     }
     try {
       const analysis = await this.recognition.inspect(

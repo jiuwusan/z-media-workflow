@@ -223,7 +223,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     };
   }
 
-  /** 纯本地核对动态签名种子链接时效（绝不反拉上游订阅）：有效期内返回最新本地链接，满 10 分钟标记为过期。 */
+  /** 纯本地核对动态签名种子链接时效（绝不反拉上游订阅）：有效期内返回最新本地链接，满 4 分 30 秒标记为过期。 */
   private async evaluateDynamicRecordUrl(
     row: Pick<RssMediaRecord, 'source' | 'rssName' | 'torrentURL'>,
   ): Promise<
@@ -281,7 +281,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     return { expired: true, feedId, cursorVersion };
   }
 
-  /** 物理删除已超 10 分钟有效期的动态签名下载记录，联动清理空壳媒体记录（保留已屏蔽媒体）并剔除匹配游标。 */
+  /** 物理删除已超 4 分 30 秒有效期的动态签名下载记录，联动清理空壳媒体记录（保留已屏蔽媒体）并剔除匹配游标。 */
   private async purgeExpiredDynamicRecords(
     mediaId: string,
     expiredItems: Array<{ recordId: string; feedId: string | null; cursorVersion: string | null }>,
@@ -343,7 +343,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     return outcome;
   }
 
-  /** 将待追更综艺转为追更中：纯本地核对动态签名时效，有效期内批量晋升入队，超 10 分钟跳过并删除对应记录。 */
+  /** 将待追更综艺转为追更中：纯本地核对动态签名时效，有效期内批量晋升入队，超 4 分 30 秒跳过并删除对应记录。 */
   async followMedia(mediaId: string) {
     const outcome = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
       const [mediaRepo, ruleMap] = await Promise.all([
@@ -402,7 +402,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
         const validEntries = evaluated
           .filter((entry): entry is { row: RssMediaRecord; check: { expired: false; url: string } } => !entry.check.expired);
 
-        // 若原有待追更候选全部因动态签名超 10 分钟失效，跳过追更并清理这些候选及无残留的空壳媒体记录。
+        // 若原有待追更候选全部因动态签名超 4 分 30 秒失效，跳过追更并清理这些候选及无残留的空壳媒体记录。
         if (candidates.length > 0 && validEntries.length === 0) {
           const expiredIds = expiredItems.map(item => item.recordId);
           if (expiredIds.length > 0) {
@@ -939,7 +939,7 @@ export class RssDownloadQueueService implements OnApplicationBootstrap, OnApplic
     }
   }
 
-  /** 重试有明确失败结果的 RSS 记录：未建哈希的动态签名链接若已满 10 分钟则不反拉订阅，直接跳过并删除对应记录。 */
+  /** 重试有明确失败结果的 RSS 记录：未建哈希的动态签名链接若已满 4 分 30 秒则不反拉订阅，直接跳过并删除对应记录。 */
   async retry(id: string) {
     const result = await this.database.withAdvisoryLock(rssDownloadQueueLock, async () => {
       const repository = await this.database.getRepository(RssMediaRecord);

@@ -506,7 +506,7 @@ export default function RssDownloadPage() {
           if (selectedMedia.current?.id === media.id) closeRecords();
           setMediaNotice({
             type: 'warning',
-            text: `待追更候选的种子动态下载链接已超 10 分钟有效期，已自动跳过并清理 ${result.skippedCount} 条失效记录`,
+            text: `待追更候选的种子动态下载链接已超 4 分 30 秒有效期，已自动跳过并清理 ${result.skippedCount} 条失效记录`,
           });
           void loadActive({ silent: true });
           return;
@@ -728,7 +728,7 @@ export default function RssDownloadPage() {
         }
         setMediaNotice({
           type: 'warning',
-          text: '该任务的种子动态下载链接已超 10 分钟有效期，已跳过重试并清理失效记录',
+          text: '该任务的种子动态下载链接已超 4 分 30 秒有效期，已跳过重试并清理失效记录',
         });
         void loadActive({ silent: true });
         return;

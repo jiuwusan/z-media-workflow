@@ -349,7 +349,7 @@
     <header>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v2.3</code></span>
+        <span><strong>当前版本：</strong><code>v2.4</code></span>
         <span><strong>文档状态：</strong><span class="pill pill-ok">已实现</span></span>
         <span><strong>最后更新：</strong><time datetime="2027-01-02">2027-01-02</time></span>
       </div>
@@ -391,9 +391,17 @@
             </thead>
             <tbody>
               <tr>
-                <th scope="row"><code>v2.3</code></th>
+                <th scope="row"><code>v2.4</code></th>
                 <td>2027-01-02</td>
                 <td><span class="pill pill-ok">已实现</span></td>
+                <td>
+                  <strong>根据生产实测收紧动态签名有效窗口（<code>10 分钟</code> → <code>4 分 30 秒</code> / <code>270 秒</code>）：</strong>线上实测确认 M-Team <code>dlv2</code> 服务端签名的真实有效期精确为 <code>5 分钟（300 秒）</code>；将 <code>dynamicSignatureMaxAgeMs</code> 收紧为 <code>4 分 30 秒（270,000 ms）</code>，预留 <code>30 秒</code> 请求余量，彻底消除 <code>5～10 分钟</code> 之间的过期提交盲区。
+                </td>
+              </tr>
+              <tr>
+                <th scope="row"><code>v2.3</code></th>
+                <td>2027-01-02</td>
+                <td><span class="pill pill-gray">已修订</span></td>
                 <td>
                   <strong>收敛本期改造边界并完成全链路交付（暂不修改队列 <code>awaiting_add</code> 回查机制）：</strong>移除对 <code>RssDownloadQueueService.add()</code> 异常透传及 <code>awaiting_add</code> <code>10s × 12</code> 主动短轮询收敛的改造项，完全保持既有方式 A 提交、qBittorrent <code>added</code> 回调与 <code>rss.sync_fallback</code> 定时补偿状态机不变；精确区分含固定 <code>passkey</code> 且无时间戳 <code>t</code> 的静态防篡改签名链接（如 HDSky，永不过期）与限时动态签名链接（如 M-Team <code>dlv2</code>），完成前后端开发、隔离库升降级迁移与桌面/移动端浏览器验收。
                 </td>
@@ -452,7 +460,7 @@
           </div>
           <div class="flow-card">
             <strong>3. 方式 A 超期跳过并删记录</strong>
-            <p>出队、追更、重试仅查本地缓存不反拉订阅；动态签名距今 ≥ 10 分钟直接跳过并清理对应下载及空壳媒体记录。</p>
+            <p>出队、追更、重试仅查本地缓存不反拉订阅；动态签名距今 ≥ 4 分 30 秒直接跳过并清理对应下载及空壳媒体记录。</p>
           </div>
           <div class="flow-card">
             <strong>4. 沿用既有下载队列机制</strong>
@@ -518,13 +526,13 @@
         <ul>
           <li><strong><code>rss.scan</code> 一体化流水线</strong>：定时任务 <code>rss.scan</code>（默认 <code>*/15 * * * *</code>）触发时，先自动同步所有 <code>enabled = true</code> 的订阅源（遵守 60 秒冷却；单源同步失败仅记录该源 <code>last_error</code>，不阻塞其余订阅源继续同步和匹配），随后立即读取本地最新文章执行多规则判定与入队，消除以往双层定时器的滞后。</li>
           <li><strong>可选源与分类解耦</strong>：<code>GET /api/rss/download/sources</code> 改为并行独立读取三路数据源——订阅源列表从本地 <code>RssService</code> 读取（仅返回已保存订阅的 <code>{ uid: id, name, enabled }</code>），保存分类从 <code>QBittorrentDownloadService.categories()</code> 读取，媒体库从 <code>JellyfinService</code> 读取，任一路故障互不影响。</li>
-          <li><strong>方式 A（传种子 URL 给 qBittorrent）动态签名超期跳过与记录清理 <span class="ver-badge v22">v2.2 调整</span></strong>：
+          <li><strong>方式 A（传种子 URL 给 qBittorrent）动态签名超期跳过与记录清理 <span class="ver-badge v22">v2.4 收紧</span></strong>：
             <ul>
-              <li>继续采用向 qBittorrent <code>/api/v2/torrents/add</code> 提交 <code>urls</code> 参数的方式 A，<strong>保持既有 <code>qb.add(url)</code> 提交、qBittorrent <code>added</code> 回调绑定与 <code>rss.sync_fallback</code> 定时补偿机制不变</strong>；固定 Passkey 静态链接（如 HDSky、HHClub，不含动态签名）不受 10 分钟时效限制。</li>
+              <li>继续采用向 qBittorrent <code>/api/v2/torrents/add</code> 提交 <code>urls</code> 参数的方式 A，<strong>保持既有 <code>qb.add(url)</code> 提交、qBittorrent <code>added</code> 回调绑定与 <code>rss.sync_fallback</code> 定时补偿机制不变</strong>；固定 Passkey 静态链接（如 HDSky、HHClub，不含限时时间戳 <code>t</code>）不受时效限制。</li>
               <li><strong>严格禁止下载消费侧反拉订阅源</strong>：在<strong>队列出队调用 <code>qb.add(url, ...)</code> 前</strong>、<strong>「待追更」综艺点击追更（<code>followMedia</code>）</strong>以及<strong>失败任务点击重试（<code>retry</code>）</strong>三个节点，若记录 <code>torrentURL</code> 命中动态签名格式（<code>dynamicTorrentUrlPrefix</code>，如 M-Team <code>dlv2</code>）：<br>
                 ① 仅纯本地按所属订阅（<code>rssName</code>）与 <code>canonicalTorrentUrl</code> 查询 <code>rss_articles</code> 已缓存的最新 <code>torrent_url</code>（不向 PT 站发起任何拉取请求）；<br>
-                ② 检查选用的最新链接时效：若链接携带时间戳 <code>t</code> 且距当前时间已 <strong>≥ 10 分钟</strong>（或无 <code>t</code> 的动态签名链接其所属订阅 <code>last_synced_at</code> 距今 ≥ 10 分钟 / 为空），<strong>不刷新订阅、不回写、不提交 qBittorrent，直接跳过并物理删除该 <code>rss_downloads</code> 记录</strong>（若在有效期内且本地 <code>rss_articles</code> 有更新的签名 URL，则使用本地最新 URL 提交）；<br>
-                ③ <strong>联动清理与防死循环</strong>：删除该 <code>rss_downloads</code> 记录的同时清除其 Redis 队列任务及对应订阅匹配游标项，并在同一配置锁事务内检查所属 <code>rss_media</code>——若已无任何剩余关联 <code>rss_downloads</code> 记录且媒体非 <code>blocked</code> 屏蔽状态，一并物理删除该空壳 <code>rss_media</code> 记录（仍有其余记录则保留并重算 <code>is_ended</code> / <code>ended_at</code>）；同时 <code>rss.scan</code> 扫描器对本地 <code>rss_articles</code> 中动态签名已满 10 分钟（即已滑出上游最新 XML 未被刷新）的旧缓存文章前置跳过，既不调用 AI 也不重复入队，而仍在活跃 XML 内被刷出新签名的文章可在下轮定时扫描正常重新入队。</li>
+                ② 检查选用的最新链接时效：若链接携带时间戳 <code>t</code> 且距当前时间已 <strong>≥ 4 分 30 秒（270 秒，针对 M-Team 5 分钟服务端有效期预留 30 秒余量）</strong>（或无 <code>t</code> 的动态签名链接其所属订阅 <code>last_synced_at</code> 距今 ≥ 4 分 30 秒 / 为空），<strong>不刷新订阅、不回写、不提交 qBittorrent，直接跳过并物理删除该 <code>rss_downloads</code> 记录</strong>（若在有效期内且本地 <code>rss_articles</code> 有更新的签名 URL，则使用本地最新 URL 提交）；<br>
+                ③ <strong>联动清理与防死循环</strong>：删除该 <code>rss_downloads</code> 记录的同时清除其 Redis 队列任务及对应订阅匹配游标项，并在同一配置锁事务内检查所属 <code>rss_media</code>——若已无任何剩余关联 <code>rss_downloads</code> 记录且媒体非 <code>blocked</code> 屏蔽状态，一并物理删除该空壳 <code>rss_media</code> 记录（仍有其余记录则保留并重算 <code>is_ended</code> / <code>ended_at</code>）；同时 <code>rss.scan</code> 扫描器对本地 <code>rss_articles</code> 中动态签名已满 4 分 30 秒（即已滑出上游最新 XML 未被刷新）的旧缓存文章前置跳过，既不调用 AI 也不重复入队，而仍在活跃 XML 内被刷出新签名的文章可在下轮定时扫描正常重新入队。</li>
             </ul>
           </li>
         </ul>
@@ -933,8 +941,8 @@
                 <td>拦截删除并返回业务码 <code>1409</code>，提示「该订阅源已被下载规则『xxx』绑定，请先在规则中移除或删除对应规则」。</td>
               </tr>
               <tr>
-                <th scope="row">动态签名链接距今 ≥ 10 分钟 <span class="ver-badge v22">v2.2</span></th>
-                <td>出队 <code>add()</code>、追更 <code>followMedia()</code> 或重试 <code>retry()</code> 核对本地最新动态签名链接时，一旦时间戳 <code>t</code>（无 <code>t</code> 时看所属订阅 <code>last_synced_at</code>）距今 ≥ 10 分钟，绝不反拉上游订阅，直接跳过提交并物理删除该 <code>rss_downloads</code> 记录（若所属 <code>rss_media</code> 无其余下载记录且非 <code>blocked</code> 则同步删除空壳媒体）；<code>rss.scan</code> 对本地缓存中签名已 ≥ 10 分钟的陈旧文章同样前置跳过，杜绝死循环重扫。</td>
+                <th scope="row">动态签名链接距今 ≥ 4 分 30 秒 <span class="ver-badge v22">v2.4</span></th>
+                <td>出队 <code>add()</code>、追更 <code>followMedia()</code> 或重试 <code>retry()</code> 核对本地最新动态签名链接时，一旦时间戳 <code>t</code>（无 <code>t</code> 时看所属订阅 <code>last_synced_at</code>）距今 ≥ 4 分 30 秒，绝不反拉上游订阅，直接跳过提交并物理删除该 <code>rss_downloads</code> 记录（若所属 <code>rss_media</code> 无其余下载记录且非 <code>blocked</code> 则同步删除空壳媒体）；<code>rss.scan</code> 对本地缓存中签名已 ≥ 4 分 30 秒的陈旧文章同样前置跳过，杜绝死循环重扫。</td>
               </tr>
               <tr>
                 <th scope="row">qBittorrent 未配置或临时离线</th>
@@ -1027,7 +1035,7 @@
               </tr>
               <tr>
                 <th scope="row">动态签名原地刷新与超期跳过删记录 <span class="ver-badge v22">v2.2</span></th>
-                <td>重拉 M-Team XML 后，同 <code>guid</code> 文章的 <code>torrent_url</code>（<code>t</code> 与 <code>sign</code>）原地更新为最新值且 <code>is_read</code> 不丢失；出队、追更、重试仅查本地缓存不反拉订阅，若动态签名时间戳 <code>t</code>（无 <code>t</code> 时取订阅 <code>last_synced_at</code>）距今 ≥ 10 分钟，直接跳过提交并物理删除该 <code>rss_downloads</code> 记录（所属 <code>rss_media</code> 无剩余下载记录且非 <code>blocked</code> 时同步删除空壳媒体），且不触发死循环重扫；有效期内提交继续沿用既有 <code>qb.add(url)</code>、<code>added</code> 回调与定时补偿逻辑。</td>
+                <td>重拉 M-Team XML 后，同 <code>guid</code> 文章的 <code>torrent_url</code>（<code>t</code> 与 <code>sign</code>）原地更新为最新值且 <code>is_read</code> 不丢失；出队、追更、重试仅查本地缓存不反拉订阅，若动态签名时间戳 <code>t</code>（无 <code>t</code> 时取订阅 <code>last_synced_at</code>）距今 ≥ 4 分 30 秒，直接跳过提交并物理删除该 <code>rss_downloads</code> 记录（所属 <code>rss_media</code> 无剩余下载记录且非 <code>blocked</code> 时同步删除空壳媒体），且不触发死循环重扫；有效期内提交继续沿用既有 <code>qb.add(url)</code>、<code>added</code> 回调与定时补偿逻辑。</td>
               </tr>
               <tr>
                 <th scope="row">安全消毒与凭据脱敏</th>

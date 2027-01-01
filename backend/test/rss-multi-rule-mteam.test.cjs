@@ -749,9 +749,9 @@ test('full 30-item mteam-torrentrss.xml + HDSky/HHClub multi-rule routing, dlv2 
   assert.equal(mediaRows.some(m => m.nameZh === '向野的我们'), false);
 });
 
-test('dynamic signature >= 10 minutes is pre-skipped in scan (0 AI calls) and skipped+deleted in add(), followMedia(), and retry() without refreshing feeds', async () => {
+test('dynamic signature >= 4m30s (270s) is pre-skipped in scan (0 AI calls) and skipped+deleted in add(), followMedia(), and retry() without refreshing feeds', async () => {
   const nowSec = Math.floor(Date.now() / 1000);
-  const expiredSec = nowSec - 600; // 恰好满 10 分钟
+  const expiredSec = nowSec - 270; // 恰好满 4 分 30 秒（M-Team 5 分钟窗口预留 30 秒安全余量）
   const freshSec = nowSec - 60;    // 仅过去 1 分钟
 
   // HDSky 携带固定 passkey + 静态防篡改 sign（无时间戳 t）属于静态 Passkey 链接，永不过期
@@ -902,7 +902,7 @@ test('dynamic signature >= 10 minutes is pre-skipped in scan (0 AI calls) and sk
     },
   };
 
-  // 1. 扫描阶段：本地缓存中已滑出最新 XML、时间戳满 10 分钟的陈旧影视文章直接前置跳过，AI 调用为 0！
+  // 1. 扫描阶段：本地缓存中已滑出最新 XML、时间戳满 4 分 30 秒的陈旧影视文章直接前置跳过，AI 调用为 0！
   cachedArticles.set('stale-tv', {
     id: 'stale-tv',
     title: '[TV Series/HD]Stale Show 2026 S01E01 1080p WEB-DL H.264 AAC-MWeb[陈旧剧集 第1集]',
@@ -939,7 +939,7 @@ test('dynamic signature >= 10 minutes is pre-skipped in scan (0 AI calls) and sk
   const queuedAv = [...downloadStore.values()][0];
   assert.equal(queuedAv.type, 'av');
 
-  // 2. 出队 add() 阶段：模拟任务在队列停留超过 10 分钟，不触发 rss.sync()、不调 qb.add()，直接删除下载记录与空壳媒体并清理游标！
+  // 2. 出队 add() 阶段：模拟任务在队列停留超过 4 分 30 秒，不触发 rss.sync()、不调 qb.add()，直接删除下载记录与空壳媒体并清理游标！
   const expiredAvUrl = `https://rss.m-team.cc/api/rss/dlv2?sign=bbbb&t=${expiredSec}&tid=900002&uid=264393`;
   downloadStore.set(queuedAv.id, { ...queuedAv, torrentURL: expiredAvUrl });
   cachedArticles.set('fresh-av', { ...cachedArticles.get('fresh-av'), torrentURL: expiredAvUrl });
@@ -980,7 +980,7 @@ test('dynamic signature >= 10 minutes is pre-skipped in scan (0 AI calls) and sk
   assert.equal(mediaStore.size, 0); // 空壳媒体已同步删除！
   assert.equal(jobs.size, 0);
 
-  // 若下轮 rss.scan 从上游同步回全新有效签名（t < 10 分钟），因游标已清理可正常重新入队并提交 qB！
+  // 若下轮 rss.scan 从上游同步回全新有效签名（t < 4 分 30 秒），因游标已清理可正常重新入队并提交 qB！
   const renewedUrl = `https://rss.m-team.cc/api/rss/dlv2?sign=cccc&t=${nowSec}&tid=900002&uid=264393`;
   cachedArticles.set('fresh-av', { ...cachedArticles.get('fresh-av'), torrentURL: renewedUrl });
   const scan2 = await matchService.scan(() => false);
@@ -990,7 +990,7 @@ test('dynamic signature >= 10 minutes is pre-skipped in scan (0 AI calls) and sk
   await queueService.runOnce();
   assert.deepEqual(qbAdds, [renewedUrl]);
 
-  // 3. 待追更综艺 followMedia() 与失败记录 retry() 遇到超 10 分钟动态签名同样不反拉订阅、直接跳过并删除记录与空壳媒体！
+  // 3. 待追更综艺 followMedia() 与失败记录 retry() 遇到超 4 分 30 秒动态签名同样不反拉订阅、直接跳过并删除记录与空壳媒体！
   const syncBeforeFollow = rssSyncCalls;
   mediaStore.set('var-exp', { id: 'var-exp', type: 'variety', name: 'VarExp', status: 'candidate', ruleId: tvRule.id, isEnded: false, endedAt: null });
   downloadStore.set('cand-exp', {

@@ -199,7 +199,7 @@ export function dynamicTorrentUrlPrefix(rawUrl: string | null | undefined): stri
   return parsed ? `${parsed.origin}${parsed.pathname}?` : null;
 }
 
-export const dynamicSignatureMaxAgeMs = 10 * 60_000;
+export const dynamicSignatureMaxAgeMs = 270_000;
 
 /** 提取动态签名种子链接中的签发时间戳（毫秒），非动态签名或未携带合法 t 参数时返回 null。 */
 export function parseDynamicTorrentIssuedAtMs(rawUrl: string | null | undefined): number | null {
@@ -212,7 +212,7 @@ export function parseDynamicTorrentIssuedAtMs(rawUrl: string | null | undefined)
   return rawT.length >= 13 ? num : num * 1000;
 }
 
-/** 判断动态签名种子链接是否已超出 10 分钟有效期（静态 Passkey 链接与磁力链接恒返回 false）。 */
+/** 判断动态签名种子链接是否已超出 4 分 30 秒有效期（预留 30 秒安全余量适配 M-Team 5 分钟签名窗口；静态 Passkey 链接与磁力链接恒返回 false）。 */
 export function isDynamicTorrentUrlExpired(
   rawUrl: string | null | undefined,
   lastSyncedAt?: Date | string | number | null,
