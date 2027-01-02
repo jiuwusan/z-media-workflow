@@ -19,7 +19,7 @@ const recordStatus: Record<RecognitionRecord['status'], string> = {
 };
 const matchMethods: Record<NonNullable<RecognitionRecord['matchMethod']>, string> = {
   exact: '片名与年份完全匹配', title: '片名或原名唯一匹配', ai: 'AI 判定',
-  nameOnly: '单候选，片名完全匹配', yearOnly: '单候选，年份完全匹配', manual: '手动确认', rss_desc: 'RSS 简介兜底',
+  nameOnly: '单候选，片名完全匹配', yearOnly: '单候选，年份完全匹配', manual: '手动确认', rss_desc: 'RSS 简介兜底', av_code: '番号精确匹配',
 };
 type RecordStatusFilter = 'all' | RecognitionRecord['status'];
 const recordStatusOptions = [

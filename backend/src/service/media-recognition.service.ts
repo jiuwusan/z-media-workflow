@@ -27,6 +27,7 @@ import type {
 } from '../model/media-recognition.model';
 import { rssDownloadQueueLock } from '../model/rss-download-queue.model';
 import type { QBittorrentQueueTorrent } from '../model/rss-download-queue.model';
+import { RssDownloadRule } from '../model/rss-download-rule.entity';
 import { RssMediaRecord } from '../model/rss-media-record.entity';
 import { RssMedia } from '../model/rss-media.entity';
 import { parseEpisodeNumberFromPath } from '../util/episode-number';
@@ -44,7 +45,7 @@ import { downloadRemotePoster } from '../util/rss-description';
 import type { DownloadedPoster } from '../util/rss-description';
 import { isMainTorrentVideo } from '../util/rss-download-files';
 import { hasOwnContentPath, storageOverlaps } from '../util/rss-download-replacement';
-import { isMovieCollectionYear } from '../util/rss-media-title';
+import { extractAvCode, extractAvCodesFromProviderIds, isMovieCollectionYear, sameAvCode } from '../util/rss-media-title';
 import { DatabaseService } from './database.service';
 import { candidatePosterUrl, formatJellyfinLibraryName, JellyfinHttpError, JellyfinService } from './jellyfin.service';
 import type { JellyfinCandidate, JellyfinClient, JellyfinEpisodeSummary, JellyfinPosterImage, JellyfinPosterSize } from './jellyfin.service';
@@ -199,6 +200,23 @@ function matchesProviderIds(expected: Record<string, string>, actual: Record<str
   const byProvider = new Map(Object.entries(actual).map(([provider, value]) => [provider.toLowerCase(), value.trim()]));
   const comparable = Object.entries(expected).filter(([provider]) => byProvider.has(provider.toLowerCase()));
   return comparable.length > 0 && comparable.every(([provider, value]) => byProvider.get(provider.toLowerCase()) === value.trim());
+}
+
+/** 在成人候选列表中严格筛出番号一致的候选（单候选番号不符同样拒绝，绝不调用 AI）；同番号多源按有封面优先及返回顺序取首条。 */
+export function selectAvCandidateByCode(targetCode: string, candidates: JellyfinCandidate[]): JellyfinCandidate | null {
+  const matched = candidates.filter(candidate => {
+    const providerCodes = extractAvCodesFromProviderIds(candidate.providerIds);
+    if (providerCodes.length > 0) {
+      return providerCodes.some(code => sameAvCode(code, targetCode));
+    }
+    const nameCode = extractAvCode(candidate.name);
+    if (nameCode && sameAvCode(nameCode, targetCode)) return true;
+    const originalTitle = typeof candidate.raw?.OriginalTitle === 'string' ? candidate.raw.OriginalTitle : '';
+    const originalCode = originalTitle ? extractAvCode(originalTitle) : null;
+    return Boolean(originalCode && sameAvCode(originalCode, targetCode));
+  });
+  if (!matched.length) return null;
+  return matched.find(candidate => candidatePosterUrl(candidate.raw) !== null) ?? matched[0];
 }
 
 @Injectable()
@@ -695,15 +713,23 @@ export class MediaRecognitionService {
     }
   }
 
-  /** 已识别时回填当前作品，待重试时采用已有解析结果或上次查询条件。 */
+  /** 已识别时回填当前作品，待重试时采用已有解析结果或上次查询条件；成人媒体库条目无缓存片名时自动预填标准番号。 */
   async manualFields(libraryId: string, itemId: string) {
     const { record } = await this.manualRecord(libraryId, itemId);
     const title = record.sourceName ? await this.matcher.cachedTitle(record.sourceName, record.mediaType) : undefined;
     if (record.status === 'recognized' && record.selectedCandidate) {
       const { name, year } = record.selectedCandidate;
-      return { name, year, nameEn: title?.nameEn ?? null };
+      const avAltCode = record.matchMethod === 'av_code'
+        ? (record.parsedName ?? (record.sourceName ? extractAvCode(record.sourceName) : null))
+        : null;
+      return { name, year, nameEn: title?.nameEn ?? (avAltCode && avAltCode !== name ? avAltCode : null) };
     }
-    return { name: title?.nameZh ?? title?.nameEn ?? record.parsedName, nameEn: title?.nameEn ?? null,
+    const resolvedName = title?.nameZh ?? title?.nameEn ?? record.parsedName;
+    if (!resolvedName && record.mediaType === 'movie' && record.sourceName && await this.isAvLibrary(libraryId)) {
+      const avCode = extractAvCode(record.sourceName);
+      if (avCode) return { name: avCode, nameEn: null, year: null };
+    }
+    return { name: resolvedName, nameEn: title?.nameEn ?? null,
       year: title ? title.year : record.parsedYear };
   }
 
@@ -1396,6 +1422,18 @@ export class MediaRecognitionService {
         const { candidate, parsedName, parsedYear, matchMethod } = result;
         await this.submitCandidate(repository, attempt, client, candidate, { parsedName, parsedYear, matchMethod },
           formatJellyfinLibraryName(library.name, library.title));
+      } else if (result.status === 'av_recognized') {
+        const saved = await repository.update(attempt, {
+          parsedName: result.parsedName,
+          parsedYear: result.parsedYear,
+          selectedCandidate: result.selectedCandidate,
+          matchMethod: 'av_code',
+          status: 'recognized',
+          recognizedAt: new Date(),
+          lastAttemptAt: new Date(),
+          message: result.message,
+        });
+        if (saved.affected === 1) task.recognized++;
       } else if (result.status === 'rss_desc') {
         const saved = await repository.update(attempt, {
           parsedName: result.parsedName,
@@ -1435,6 +1473,9 @@ export class MediaRecognitionService {
     try {
       if (!original) return { ...fields, status: 'retry' as const, message: 'Jellyfin 未提供可用的文件名或目录名' };
       const linkedRssMedia = await this.findLinkedRssMedia(library, rawPath);
+      if (library.mediaType === 'movie' && (linkedRssMedia?.type === 'av' || await this.isAvLibrary(library.id))) {
+        return await this.identifyAv(library, client, task, id, original, rawPath, linkedRssMedia);
+      }
       const fromRss = linkedRssMedia ? resolveTitleFromRssMedia(library, linkedRssMedia, original) : null;
       const { nameZh, nameEn, year, seasonNumber } = fromRss ?? await this.matcher.parse(original, library.mediaType);
       fields.parsedYear = year;
@@ -1486,19 +1527,117 @@ export class MediaRecognitionService {
     return downloadRemotePoster(posterUrl);
   }
 
-  /** 按 Jellyfin 条目相对媒体库根目录的首段路径反查唯一关联的 rss_media（兼容剧集与电影）。 */
+  /** 判断指定 Jellyfin 媒体库是否在下载规则中绑定了成人 (AV) 资源类型（用于严格隔离普通电影库与成人库）。 */
+  private async isAvLibrary(libraryId: string): Promise<boolean> {
+    if (typeof this.database?.getRepository !== 'function') return false;
+    try {
+      const ruleRepo = await this.database.getRepository(RssDownloadRule);
+      if (typeof ruleRepo?.find !== 'function') return false;
+      const rules = await ruleRepo.find({ where: { jellyfinLibraryId: libraryId } });
+      return Array.isArray(rules) && rules.some(rule => Array.isArray(rule.resourceTypes) && rule.resourceTypes.includes('av'));
+    } catch {
+      return false;
+    }
+  }
+
+  /** 成人 (AV) 纯番号确定性识别（0 次 AI 调用、0 次 rss_desc 覆盖）：已由 MetaTube 刮好同番号直接确认，未刮条目严格核对候选番号一致。 */
+  private async identifyAv(
+    library: RecognitionLibrary,
+    client: JellyfinClient,
+    task: RecognitionCheck,
+    id: string,
+    original: string,
+    rawPath: string | null,
+    linkedRssMedia: RssMedia | null,
+  ) {
+    const fields = {
+      parsedName: null as string | null,
+      parsedYear: null as number | null,
+      selectedCandidate: null as MediaRecognitionRecord['selectedCandidate'],
+      matchMethod: null as MediaRecognitionRecord['matchMethod'],
+    };
+    const rssCode = linkedRssMedia?.type === 'av' && linkedRssMedia.name
+      ? (extractAvCode(linkedRssMedia.name) ?? linkedRssMedia.name.trim().toUpperCase())
+      : null;
+    const topSegment = extractLibraryTopSegment(library, rawPath);
+    const targetCode = rssCode || extractAvCode(original) || (topSegment ? extractAvCode(topSegment) : null);
+    if (!targetCode) {
+      return { ...fields, status: 'retry' as const, message: '未能从文件名或目录名提取到明确番号' };
+    }
+    fields.parsedName = targetCode;
+
+    // 1. 先核对条目在 Jellyfin 中是否已由 MetaTube 自动刮出匹配该番号的 ProviderIds，已匹配则直接确认不重复 Apply。
+    const existingSummary = await this.readExistingJellyfinSummary(client, id);
+    if (existingSummary && extractAvCodesFromProviderIds(existingSummary.providerIds).some(code => sameAvCode(code, targetCode))) {
+      return {
+        status: 'av_recognized' as const,
+        parsedName: targetCode,
+        parsedYear: existingSummary.year,
+        selectedCandidate: {
+          name: existingSummary.name || targetCode,
+          year: existingSummary.year,
+          providerIds: existingSummary.providerIds,
+        },
+        matchMethod: 'av_code' as const,
+        message: 'Jellyfin 已存在匹配番号的刮削结果',
+      };
+    }
+
+    // 2. 未刮削条目：以纯净番号（不带年份）查询候选，严格要求候选番号一致（即使仅 1 条候选但番号不符也拒绝）。
+    await this.saveTask(task);
+    const candidates = await client.candidates(library, id, targetCode, null);
+    await this.saveTask(task);
+    const matched = selectAvCandidateByCode(targetCode, candidates);
+    if (!matched) {
+      const reason = candidates.length > 0
+        ? `Jellyfin 候选中无匹配番号 ${targetCode}`
+        : 'Jellyfin 未返回可用的识别候选';
+      return { ...fields, status: 'retry' as const, message: reason };
+    }
+    return {
+      ...fields,
+      parsedYear: matched.year,
+      status: 'submit' as const,
+      candidate: matched,
+      matchMethod: 'av_code' as const,
+    };
+  }
+
+  /** 读取单个 Jellyfin 条目现有的名称、年份与外部标识，优先走批量摘要接口，兼容仅实现 mediaProviderIds 的测试桩。 */
+  private async readExistingJellyfinSummary(
+    client: JellyfinClient,
+    id: string,
+  ): Promise<{ name: string; year: number | null; providerIds: Record<string, string> } | null> {
+    try {
+      if (typeof client.mediaItemsSummary === 'function') {
+        return (await client.mediaItemsSummary([id])).get(id) ?? null;
+      }
+      if (typeof client.mediaProviderIds === 'function') {
+        const providerIds = (await client.mediaProviderIds([id])).get(id);
+        return providerIds ? { name: '', year: null, providerIds } : null;
+      }
+    } catch {
+      // 读取现有标识瞬时失败时不阻断后续候选查询。
+    }
+    return null;
+  }
+
+  /** 按 Jellyfin 条目相对媒体库根目录的首段路径反查唯一关联的 rss_media（兼容剧集、电影与成人 AV）。 */
   private async findLinkedRssMedia(library: RecognitionLibrary, rawPath: string | null): Promise<RssMedia | null> {
     const topSegment = extractLibraryTopSegment(library, rawPath);
     if (!topSegment || typeof this.database?.getRepository !== 'function') return null;
     const repo = await this.database.getRepository(RssMedia);
     if (typeof repo?.find !== 'function') return null;
-    const mediaTypes = library.mediaType === 'series' ? (['series', 'variety'] as const) : (['movie'] as const);
-    const rows = await repo.find({
-      where: mediaTypes.flatMap(type => [
-        { type, mixedDir: topSegment },
-        { type, rootDir: topSegment },
-      ]),
-    });
+    const mediaTypes = library.mediaType === 'series' ? (['series', 'variety'] as const) : (['movie', 'av'] as const);
+    const avCode = library.mediaType === 'movie' ? extractAvCode(topSegment) : null;
+    const where: FindOptionsWhere<RssMedia>[] = mediaTypes.flatMap(type => [
+      { type, mixedDir: topSegment },
+      { type, rootDir: topSegment },
+    ]);
+    if (avCode) {
+      where.push({ type: 'av', name: avCode });
+    }
+    const rows = await repo.find({ where });
     const unique = [...new Map(rows.map(row => [row.id, row])).values()];
     return unique.length === 1 ? unique[0] : null;
   }

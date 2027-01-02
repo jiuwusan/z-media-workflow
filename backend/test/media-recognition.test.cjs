@@ -19,12 +19,14 @@ const { DatabaseService } = require('../src/service/database.service');
 const { DeepSeekService } = require('../src/service/deepseek.service');
 const { candidatePosterUrl, jellyfinAuthHeader, JellyfinClient, JellyfinService } = require('../src/service/jellyfin.service');
 const { RssMedia } = require('../src/model/rss-media.entity');
+const { RssDownloadRule } = require('../src/model/rss-download-rule.entity');
+const { comparableAvCode, extractAvCodesFromProviderIds, sameAvCode } = require('../src/util/rss-media-title');
 const { parseEpisodeNumberFromPath } = require('../src/util/episode-number');
 const { downloadRemotePoster, extractDescriptionPayload, isPublicHttpUrl, maxPosterBytes, validateUploadedPoster } = require('../src/util/rss-description');
 const { MediaRecognitionCompletionService } = require('../src/service/media-recognition-completion.service');
 const { isLaterSeason, MediaRecognitionMatcherService } = require('../src/service/media-recognition-matcher.service');
 const { MediaRecognitionScheduleService } = require('../src/service/media-recognition-schedule.service');
-const { MediaRecognitionService } = require('../src/service/media-recognition.service');
+const { MediaRecognitionService, selectAvCandidateByCode } = require('../src/service/media-recognition.service');
 const { RedisService } = require('../src/service/redis.service');
 const { SessionService } = require('../src/service/session.service');
 const { SystemConfigService } = require('../src/service/system-config.service');
@@ -2616,4 +2618,257 @@ test('GET /api/media-recognition/libraries/:libraryId/records/:itemId/poster sup
     { libId: movieLibraryId, recItemId: itemId, size: 'thumb' },
   ]);
   assert.deepEqual(authRenewFlags, [false, false, false]);
+});
+
+test('v1.12 AV code-only deterministic recognition: isolates normal movies (U-571), passes through already-scraped MetaTube items, rejects mismatched single candidates with 0 AI calls and 0 rss_desc interference, and prefills manualFields', async () => {
+  // 1. 番号等价归一化与 ProviderIds 提取（含 FANZA 超 3 位前导零对齐及 MIDA-008 3 位前导零保留）
+  assert.equal(comparableAvCode('DLDSS-00597'), 'DLDSS-597');
+  assert.equal(sameAvCode('DLDSS-00597', 'DLDSS-597'), true);
+  assert.equal(sameAvCode('MIDA-00008', 'MIDA-008'), true);
+  assert.equal(sameAvCode('MIDA-008', 'MIDA-088'), false);
+  assert.deepEqual(extractAvCodesFromProviderIds({ MetaTube: 'JavBus:CJOD-553' }), ['CJOD-553']);
+  assert.deepEqual(extractAvCodesFromProviderIds({ MetaTube: 'FANZA:1dldss00597' }), ['DLDSS-00597']);
+  assert.equal(sameAvCode(extractAvCodesFromProviderIds({ MetaTube: 'FANZA:1dldss00597' })[0], 'DLDSS-597'), true);
+
+  // 单候选但番号不匹配（如搜 CJOD-999 仅返回 1 条 DUGA DLDSS-506）必须严格返回 null
+  assert.equal(
+    selectAvCandidateByCode('CJOD-999', [
+      {
+        name: '[DUGA] DLDSS-506 34歳、離婚してもう独身3年…',
+        year: 2026,
+        providerIds: { MetaTube: 'DUGA:dahlia-0435' },
+        raw: { Name: '[DUGA] DLDSS-506 34歳、離婚してもう独身3年…', ImageUrl: 'https://img.example/a.jpg' },
+      },
+    ]),
+    null,
+  );
+  // 同番号多数据源候选：优先选有海报的首条候选
+  const pickedMulti = selectAvCandidateByCode('CJOD-553', [
+    {
+      name: '[DUGA] DLDSS-506 干扰项',
+      year: 2026,
+      providerIds: { MetaTube: 'DUGA:dahlia-0435' },
+      raw: { ImageUrl: 'https://img.example/noise.jpg' },
+    },
+    {
+      name: '[JavDB] CJOD-553 无图源',
+      year: 2026,
+      providerIds: { MetaTube: 'JavDB:CJOD-553' },
+      raw: {},
+    },
+    {
+      name: '[JavBus] CJOD-553 乳首ビンビンどすけべ接客スナックママ 彩月七緒',
+      year: 2026,
+      providerIds: { MetaTube: 'JavBus:CJOD-553' },
+      raw: { ImageUrl: 'https://img.example/cjod553.jpg' },
+    },
+  ]);
+  assert.equal(pickedMulti?.providerIds.MetaTube, 'JavBus:CJOD-553');
+
+  const avLibraryId = 'c'.repeat(32);
+  const avLib = { id: avLibraryId, name: 'avs', title: '成人（AV）', mediaType: 'movie', locations: ['/MediasVol3/avs'] };
+  const normalMovieLib = { id: movieLibraryId, name: 'movie', title: '电影', mediaType: 'movie', locations: ['/MediasVol3/movies'] };
+
+  const itemAlreadyScraped = id(901);
+  const itemNeedSearch = id(902);
+  const itemMismatchSingle = id(903);
+  const itemCodeless = id(904);
+  const itemNormalU571 = id(905);
+
+  const recognitionStore = new Map([
+    [itemAlreadyScraped, {
+      jellyfinItemId: itemAlreadyScraped, jellyfinLibraryId: avLibraryId, mediaType: 'movie',
+      sourceName: 'DLDSS-597-UC', parsedName: null, parsedYear: null, selectedCandidate: null,
+      matchMethod: null, status: 'retry', path: '/MediasVol3/avs/DLDSS-597-UC.mp4',
+    }],
+    [itemNeedSearch, {
+      jellyfinItemId: itemNeedSearch, jellyfinLibraryId: avLibraryId, mediaType: 'movie',
+      sourceName: 'CJOD-553-UC', parsedName: null, parsedYear: null, selectedCandidate: null,
+      matchMethod: null, status: 'retry', path: '/MediasVol3/avs/CJOD-553-UC.mp4',
+    }],
+    [itemMismatchSingle, {
+      jellyfinItemId: itemMismatchSingle, jellyfinLibraryId: avLibraryId, mediaType: 'movie',
+      sourceName: 'SONE-999-UC', parsedName: null, parsedYear: null, selectedCandidate: null,
+      matchMethod: null, status: 'pending', path: '/MediasVol3/avs/SONE-999-UC.mp4',
+    }],
+    [itemCodeless, {
+      jellyfinItemId: itemCodeless, jellyfinLibraryId: avLibraryId, mediaType: 'movie',
+      sourceName: '素人精选无番号合集_1080p', parsedName: null, parsedYear: null, selectedCandidate: null,
+      matchMethod: null, status: 'pending', path: '/MediasVol3/avs/素人精选无番号合集_1080p.mp4',
+    }],
+  ]);
+
+  const rssMediaRows = [
+    {
+      id: 'rss-av-1', type: 'av', name: 'SONE-999', nameZh: null, releaseYear: null,
+      mixedDir: null, rootDir: 'SONE-999-UC.mp4',
+      description: '<img src="https://img.example/sone999.jpg" /><br />中文简介存在但绝不能触发 rss_desc 覆盖 MetaTube',
+    },
+  ];
+  const ruleRows = [
+    { id: 'rule-av', jellyfinLibraryId: avLibraryId, resourceTypes: ['av'] },
+    { id: 'rule-movie', jellyfinLibraryId: movieLibraryId, resourceTypes: ['movie'] },
+  ];
+
+  let aiCalls = 0;
+  let rssDescCalls = 0;
+  const remoteSearchQueries = [];
+  const appliedCandidates = [];
+  const metadataWrites = [];
+
+  const mockDb = {
+    getRepository: async entity => {
+      if (entity === RssDownloadRule) {
+        return { find: async ({ where }) => ruleRows.filter(r => r.jellyfinLibraryId === where.jellyfinLibraryId) };
+      }
+      if (entity === RssMedia) {
+        return {
+          find: async ({ where }) => rssMediaRows.filter(row => where.some(cond =>
+            row.type === cond.type
+            && ((cond.mixedDir !== undefined && row.mixedDir === cond.mixedDir)
+              || (cond.rootDir !== undefined && row.rootDir === cond.rootDir)
+              || (cond.name !== undefined && row.name === cond.name)),
+          )),
+        };
+      }
+      return {
+        findOneBy: async where => {
+          const row = recognitionStore.get(where.jellyfinItemId);
+          return row && row.jellyfinLibraryId === where.jellyfinLibraryId ? row : null;
+        },
+        update: async (where, patch) => {
+          const row = recognitionStore.get(where.jellyfinItemId);
+          if (!row) return { affected: 0 };
+          Object.assign(row, patch);
+          return { affected: 1 };
+        },
+      };
+    },
+  };
+
+  const mockMatcher = {
+    cachedTitle: async () => undefined,
+    parse: async name => {
+      aiCalls++;
+      if (name.includes('U-571')) return { nameZh: '猎杀U-571', nameEn: 'U-571', year: 2000 };
+      throw new Error(`AV items must never call AI parse: ${name}`);
+    },
+    match: async (title, _type, candidates) => {
+      aiCalls++;
+      if (title.name.includes('U-571')) {
+        return { candidate: candidates[0], method: 'exact', message: '片名和年份完全匹配' };
+      }
+      throw new Error(`AV items must never call AI candidate match: ${title.name}`);
+    },
+    matchSingleCandidate: () => { throw new Error('AV items must never fall back to matchSingleCandidate'); },
+    parseRssDescription: async () => {
+      rssDescCalls++;
+      throw new Error('AV items must never trigger parseRssDescription');
+    },
+  };
+
+  const mockClient = {
+    mediaPaths: async ids => new Map(ids.filter(k => recognitionStore.has(k)).map(k => [k, recognitionStore.get(k).path])),
+    mediaItemsSummary: async ids => {
+      const map = new Map();
+      for (const k of ids) {
+        if (k === itemAlreadyScraped) {
+          map.set(k, {
+            name: 'DLDSS-597 休憩2時間、計5発… 小沢菜穂',
+            year: 2027,
+            providerIds: { MetaTube: 'JavBus:DLDSS-597' },
+          });
+        } else {
+          map.set(k, { name: recognitionStore.get(k)?.sourceName ?? '', year: null, providerIds: {} });
+        }
+      }
+      return map;
+    },
+    candidates: async (_lib, _itemId, name, year) => {
+      remoteSearchQueries.push({ name, year });
+      if (name === 'CJOD-553') {
+        return [
+          { name: '[DUGA] DLDSS-506 无关候选', year: 2026, providerIds: { MetaTube: 'DUGA:dahlia-0435' }, raw: { ImageUrl: 'https://img.example/1.jpg' } },
+          { name: '[JavBus] CJOD-553 乳首ビンビン… 彩月七緒', year: 2026, providerIds: { MetaTube: 'JavBus:CJOD-553' }, raw: { ImageUrl: 'https://img.example/2.jpg' } },
+        ];
+      }
+      if (name === 'SONE-999') {
+        // 故意仅返回 1 条番号不匹配的候选，验证即使单候选也必须核对番号一致且绝不调 AI / rss_desc
+        return [
+          { name: '[DUGA] DLDSS-350 近所で会うジョギング中の人妻', year: 2024, providerIds: { MetaTube: 'DUGA:dahlia-0285' }, raw: { ImageUrl: 'https://img.example/3.jpg' } },
+        ];
+      }
+      if (name === '猎杀U-571') {
+        return [{ name: '猎杀U-571', year: 2000, providerIds: { Tmdb: '3536' }, raw: {} }];
+      }
+      return [];
+    },
+    apply: async (targetId, candidate) => { appliedCandidates.push({ targetId, candidate }); },
+    updateItemMetadata: async (...args) => { metadataWrites.push(args); },
+  };
+
+  const service = new MediaRecognitionService(
+    { connect: async () => mockClient },
+    mockDb,
+    { evaluate: async () => 1 },
+    { get: async () => null },
+    mockMatcher,
+  );
+  service.saveTask = async () => {};
+
+  // 2. 手动识别抽屉回填：对历史未解析的 AV 待重试条目（如 CJOD-553-UC）自动预填标准番号 CJOD-553、年份留空
+  const manualPrefill = await service.manualFields(avLibraryId, itemNeedSearch);
+  assert.deepEqual(manualPrefill, { name: 'CJOD-553', nameEn: null, year: null });
+
+  // 3. 批量识别 AV 库 4 种典型场景：已刮削直通、漏刮精确补刮、单候选番号不符拒绝、无番号直接待重试
+  const avTask = { id: 'task-av-1', libraryId: avLibraryId, trigger: 'manual', status: 'checking', registered: 0, recognized: 0, retry: 0, removed: 0 };
+  await service.recognizeBatch(avLib, mockClient, avTask, [...recognitionStore.values()]);
+
+  // 全程 0 次 AI 调用、0 次 rss_desc 元数据覆盖！
+  assert.equal(aiCalls, 0);
+  assert.equal(rssDescCalls, 0);
+  assert.equal(metadataWrites.length, 0);
+
+  // (a) 已由 MetaTube 刮好的 DLDSS-597：不发 RemoteSearch、不发 Apply，直接标记 recognized (av_code) 并保留 MetaTube 标题与年份
+  const rowScraped = recognitionStore.get(itemAlreadyScraped);
+  assert.equal(rowScraped.status, 'recognized');
+  assert.equal(rowScraped.matchMethod, 'av_code');
+  assert.equal(rowScraped.parsedName, 'DLDSS-597');
+  assert.equal(rowScraped.selectedCandidate.providerIds.MetaTube, 'JavBus:DLDSS-597');
+  assert.equal(remoteSearchQueries.some(q => q.name === 'DLDSS-597'), false);
+
+  // (b) 漏刮的 CJOD-553：以纯净番号（year: null）查询并精准提交 JavBus:CJOD-553
+  const rowSearched = recognitionStore.get(itemNeedSearch);
+  assert.equal(rowSearched.status, 'confirming');
+  assert.equal(rowSearched.matchMethod, 'av_code');
+  assert.equal(rowSearched.parsedName, 'CJOD-553');
+  assert.equal(appliedCandidates.length, 1);
+  assert.equal(appliedCandidates[0].targetId, itemNeedSearch);
+  assert.equal(appliedCandidates[0].candidate.providerIds.MetaTube, 'JavBus:CJOD-553');
+
+  // (c) 仅返回 1 条异番号候选的 SONE-999（即使关联了含简介的 rss_media）：严格拒绝进入 retry，不调 AI、不覆写 rss_desc
+  const rowMismatch = recognitionStore.get(itemMismatchSingle);
+  assert.equal(rowMismatch.status, 'retry');
+  assert.equal(rowMismatch.parsedName, 'SONE-999');
+  assert.match(rowMismatch.message, /无匹配番号 SONE-999/);
+
+  // (d) 无明确番号的文件：直接进入 retry，不调 AI
+  const rowCodeless = recognitionStore.get(itemCodeless);
+  assert.equal(rowCodeless.status, 'retry');
+  assert.match(rowCodeless.message, /未能从文件名或目录名提取到明确番号/);
+
+  // 4. 作用范围隔离：普通电影库中的《U-571.2000.1080p.BluRay》完全走常规电影 AI 解析流程，绝不被误当成番号！
+  const u571Res = await service.identify(
+    normalMovieLib,
+    mockClient,
+    {},
+    itemNormalU571,
+    'U-571.2000.1080p.BluRay',
+    '/MediasVol3/movies/U-571.2000.1080p.BluRay/U-571.2000.1080p.BluRay.mkv',
+    null,
+  );
+  assert.equal(u571Res.status, 'submit');
+  assert.equal(u571Res.matchMethod, 'exact');
+  assert.equal(u571Res.candidate.providerIds.Tmdb, '3536');
+  assert.equal(aiCalls, 2); // parse + match 正常调用常规电影流程
 });

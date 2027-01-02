@@ -52,7 +52,7 @@ export type RecognitionRecord = {
   parsedYear: number | null;
   selectedCandidate: { name: string; year: number | null; providerIds: Record<string, string> } | null;
   extra?: RecognitionExtra | null;
-  matchMethod: 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | 'rss_desc' | null;
+  matchMethod: 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | 'rss_desc' | 'av_code' | null;
   status: 'pending' | 'processing' | 'confirming' | 'retry' | 'recognized' | 'removed';
   message: string | null;
   lastAttemptAt: string | null;

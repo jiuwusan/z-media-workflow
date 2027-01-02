@@ -148,6 +148,52 @@ export function extractAvCode(title: string): string | null {
   return null;
 }
 
+/** 规范化番号用于跨数据源等价比较（消除 FANZA 等源超 3 位前导零差异，如 DLDSS-00597 与 DLDSS-597 视为等价，保留 MIDA-008 等 3 位编号）。 */
+export function comparableAvCode(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const extracted = extractAvCode(raw) ?? raw.trim().toUpperCase();
+  if (/^(?:FC2-PPV-\d{5,7}|HEYZO-\d{4}|\d{6}-\d{2,3})$/u.test(extracted)) {
+    return extracted;
+  }
+  const stdMatch = /^((?:\d{2,3})?[A-Z]{2,6}|T28|S2M(?:BD)?)-(\d{2,5})$/u.exec(extracted);
+  if (!stdMatch) return null;
+  const prefix = stdMatch[1];
+  const lettersOnly = prefix.replace(/^\d+/u, '');
+  if (avPrefixBlacklist.has(prefix) || avPrefixBlacklist.has(lettersOnly)) return null;
+  const normalizedDigits = stdMatch[2].replace(/^0+(?=\d{3})/u, '');
+  return `${prefix}-${normalizedDigits}`;
+}
+
+/** 判断两个番号文本在归一化后是否指向同一明确番号。 */
+export function sameAvCode(left: string | null | undefined, right: string | null | undefined): boolean {
+  const a = comparableAvCode(left);
+  const b = comparableAvCode(right);
+  return Boolean(a && b && a === b);
+}
+
+/** 从 Jellyfin 或 MetaTube 的 ProviderIds 键值中提取全部可识别番号（兼容 "JavBus:DLDSS-597" 与无连字符的 "FANZA:1dldss00597"）。 */
+export function extractAvCodesFromProviderIds(providerIds: Record<string, string> | null | undefined): string[] {
+  if (!providerIds || typeof providerIds !== 'object') return [];
+  const codes = new Set<string>();
+  for (const rawValue of Object.values(providerIds)) {
+    if (typeof rawValue !== 'string' || !rawValue.trim()) continue;
+    const direct = extractAvCode(rawValue);
+    if (direct) {
+      codes.add(direct);
+      continue;
+    }
+    const tail = rawValue.trim().split(/[:/]/u).pop()?.trim() ?? '';
+    const compactMatch = /^(?:h_\d+|\d{1,3})?([a-z]{2,6})(\d{3,5})(?:[a-z]{0,2})?$/iu.exec(tail);
+    if (compactMatch) {
+      const prefix = compactMatch[1].toUpperCase();
+      if (!avPrefixBlacklist.has(prefix)) {
+        codes.add(`${prefix}-${compactMatch[2]}`);
+      }
+    }
+  }
+  return [...codes];
+}
+
 /** 对成人 (AV) 标题执行 100% 本地正则提取（绝不调用 AI），无明确番号时直接返回 needs_review。 */
 export function inspectAdultTitle(title: string, _options?: TechnicalOption[]): RssTitleAnalysis {
   const leadingMatch = /^\s*\[([^\]]*)\]\s*/u.exec(title);

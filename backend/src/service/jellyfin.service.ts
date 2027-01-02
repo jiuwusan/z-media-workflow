@@ -6,6 +6,7 @@ import { isJsonObject } from '../util/rss-items';
 import { SystemConfigService } from './system-config.service';
 
 export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
+export type JellyfinItemSummary = { name: string; year: number | null; providerIds: Record<string, string> };
 export type JellyfinPosterImage = { contentType: string; buffer: Buffer };
 export type JellyfinPosterSize = 'thumb' | 'detail';
 export type JellyfinMetadataUpdate = {
@@ -482,6 +483,32 @@ export class JellyfinClient {
       const providerIds = isJsonObject(item.ProviderIds) ? item.ProviderIds : {};
       result.set(id, Object.fromEntries(Object.entries(providerIds).filter((entry): entry is [string, string] =>
         typeof entry[1] === 'string' && Boolean(entry[1].trim()))));
+    }
+    return result;
+  }
+
+  /** 按条目 ID 批量读取 Jellyfin 当前保存的名称、年份与外部标识，供已由 MetaTube 刮削的成人条目直接确认复用。 */
+  async mediaItemsSummary(ids: string[]): Promise<Map<string, JellyfinItemSummary>> {
+    if (!ids.length) return new Map();
+    const items = await this.items({
+      Ids: ids.join(','), Recursive: 'true', Limit: String(ids.length), Fields: 'ProviderIds,ProductionYear,PremiereDate',
+    });
+    const result = new Map<string, JellyfinItemSummary>();
+    for (const item of items) {
+      const id = jellyfinId(item.Id);
+      if (!id || !ids.includes(id) || result.has(id)) {
+        throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
+      }
+      const rawProviderIds = isJsonObject(item.ProviderIds) ? item.ProviderIds : {};
+      const providerIds = Object.fromEntries(Object.entries(rawProviderIds).filter((entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && Boolean(entry[1].trim())));
+      const premiered = addedAt(item.PremiereDate);
+      const publicationYear = typeof item.ProductionYear === 'number' && Number.isInteger(item.ProductionYear)
+        && item.ProductionYear >= 1800 && item.ProductionYear <= 2199 ? item.ProductionYear : null;
+      const premiereYear = premiered ? Number(premiered.slice(0, 4)) : 0;
+      const year = publicationYear ?? (premiereYear >= 1800 && premiereYear <= 2199 ? premiereYear : null);
+      const name = typeof item.Name === 'string' ? item.Name.trim() : '';
+      result.set(id, { name, year, providerIds });
     }
     return result;
   }

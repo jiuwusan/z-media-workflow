@@ -141,7 +141,7 @@ export function ManualRecognitionDrawer({ route, sourceName, onClose, onQueued }
           htmlFor={nameId}
           required
         >
-          <Input id={nameId} value={name} maxLength={255} placeholder="输入片名" onChange={event => {
+          <Input id={nameId} value={name} maxLength={255} placeholder="输入片名或番号" onChange={event => {
             setName(event.target.value);
             clearSearch();
           }} />

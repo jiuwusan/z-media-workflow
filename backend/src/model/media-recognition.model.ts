@@ -15,7 +15,7 @@ export interface MediaRecognitionSettings {
 export type MediaKind = 'movie' | 'series';
 export const recognitionStatuses = ['pending', 'processing', 'confirming', 'retry', 'recognized', 'removed'] as const;
 export type RecognitionStatus = typeof recognitionStatuses[number];
-export type RecognitionMatchMethod = 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | 'rss_desc';
+export type RecognitionMatchMethod = 'exact' | 'title' | 'ai' | 'nameOnly' | 'yearOnly' | 'manual' | 'rss_desc' | 'av_code';
 
 /** RSS 简介兜底回写的海报与关联元数据状态。 */
 export interface MediaRecognitionFallbackMetadata {

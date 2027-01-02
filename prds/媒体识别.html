@@ -103,10 +103,10 @@
       <p>从 qBittorrent 下载完成通知、手动主动检查或后台定时检查进入，对 Jellyfin 中的电影和剧集执行自动识别，记录本系统提交的结果。</p>
       <div class="doc-meta" aria-label="文档元信息">
         <span><strong>所属项目：</strong>Z Media Workflow</span>
-        <span><strong>当前版本：</strong><code>v1.11</code></span>
+        <span><strong>当前版本：</strong><code>v1.12</code></span>
         <span><strong>文档状态：</strong>已实现</span>
-        <span><strong>最后更新：</strong><time datetime="2027-01-01">2027-01-01</time></span>
-        <span><strong>关联子文档：</strong><a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a></span>
+        <span><strong>最后更新：</strong><time datetime="2027-01-02">2027-01-02</time></span>
+        <span><strong>关联子文档：</strong><a href="媒体识别RSS简介兜底.html">媒体识别 RSS 简介兜底</a> · <a href="RSS多规则下载.html">RSS 多规则下载</a></span>
       </div>
     </header>
     <nav aria-label="目录">
@@ -128,6 +128,12 @@
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <th scope="row"><code>v1.12</code></th>
+                <td>2027-01-02</td>
+                <td><span class="badge badge-success">已实现</span></td>
+                <td>新增成人（AV）纯番号确定性识别与 <code>MetaTube</code> 零干涉协同机制：仅针对「在下载规则中绑定了 <code>av</code> 资源类型的 Jellyfin 媒体库」或「关联 <code>rss_media.type = 'av'</code> 的条目」启用 AV 识别管线（普通电影库保持原逻辑防误判《U-571》等片名）；查询前优先取关联 <code>rss_media.name</code> 或通过正则 <code>extractAvCode</code> 从文件名/目录名提取标准番号（全程 0 次 DeepSeek AI 调用）；若 Jellyfin 条目现有 <code>ProviderIds</code>（如 <code>MetaTube: "JavBus:DLDSS-597"</code>）已匹配该番号则直接标记为 <code>recognized</code>（<code>matchMethod = 'av_code'</code>）不重复触发 <code>Apply</code>；未刮削条目以纯净番号（不传年份）查询 <code>RemoteSearch/Movie</code>，严格要求候选的 <code>ProviderIds</code> 或标题提取出的番号与目标番号一致（即使仅返回 1 条候选也必须核对番号一致，绝不调用 AI 选候选、绝不走单候选年份/异名兜底、绝不触发 <code>rss_desc</code> 覆盖干涉 MetaTube 结果；同番号多数据源候选按有海报优先及 MetaTube 返回顺序取首条）；「手动识别」抽屉对 AV 条目默认自动预填提取的标准番号。</td>
+              </tr>
               <tr>
                 <th scope="row"><code>v1.11</code></th>
                 <td>2027-01-01</td>
@@ -267,6 +273,7 @@
               <tr><th scope="row">明确为 S02 或更高季</th><td>用已解析的中文或英文片名比对候选名称及 Jellyfin 提供的原名。唯一匹配时允许目录年份与整剧首播年份不同。年份保留供人工核对。自动选择只确认作品身份，本地季号用于判断是否适用后续季规则。</td></tr>
               <tr><th scope="row">单候选兜底</th><td>电影、S01 或季号未知的剧集，在中英文查询都未通过常规规则后，若某次查询只返回一条候选，且查询与候选的年份均已知，可以按片名完全匹配、年份不同选中。其次允许按年份完全匹配、片名不同选中。同优先级的候选指向不同作品时保留「待重试」。</td></tr>
               <tr><th scope="row">同名或模糊匹配</th><td>无法按上述规则确认作品时，保留「待重试」。例如只识别到英文名 <code>Crash</code>，而 Jellyfin 返回多部同名剧时，应保留待重试。</td></tr>
+              <tr><th scope="row">成人（AV）纯番号匹配 <span class="badge badge-version">v1.12 新增</span></th><td>仅对绑定了 <code>av</code> 下载规则的电影媒体库或关联 <code>rss_media.type = 'av'</code> 的条目生效（全程 <strong>0 次 AI 调用</strong>，且<strong>不触发 RSS 简介兜底覆盖</strong>，零干涉 Jellyfin <code>MetaTube</code> 刮削结果）：① 优先取关联 <code>rss_media.name</code> 或用正则 <code>extractAvCode</code> 从文件名/目录名提取规范化番号（无法提取明确番号时直接记为 <code>retry</code>）；② 先核对条目现有 <code>ProviderIds</code>，若已含同番号标识（如 <code>MetaTube: "JavBus:DLDSS-597"</code>）则直接确认为 <code>recognized</code>（<code>matchMethod = 'av_code'</code>），不重复发起 <code>RemoteSearch/Apply</code>；③ 未刮削条目以纯净番号（省略年份）查询候选，严格筛出 <code>ProviderIds</code> 或标题提取番号与目标番号一致的候选——<strong>即使仅返回 1 条候选也必须核对番号一致</strong>，无同番号候选一律记为 <code>retry</code>（绝不调用 AI 选候选、绝不走常规单候选兜底）；命中 1 条直接选中，同番号多数据源命中多条时按「有封面图优先 + 上游返回优先级首条」确定性选中并提交 <code>Apply</code>。</td></tr>
             </tbody>
           </table>
         </div>
@@ -298,7 +305,7 @@
               <tr><th scope="row">查询片名<code>parsedName</code></th><td>保存最终用于识别的查询片名。自动识别可由中文回退到英文，手动确认时保存管理员输入的片名。</td><td>海边电影院</td></tr>
               <tr><th scope="row">解析年份<code>parsedYear</code></th><td>保存用于检索和比对的发行年份，无法确定时留空。</td><td>2024 或空</td></tr>
               <tr><th scope="row">选中候选<code>selectedCandidate</code></th><td>记录实际提交的候选片名、年份和外部标识，供结果展示和失败追查。</td><td>海边电影院 · 2024 · TMDb <code>123456</code></td></tr>
-              <tr><th scope="row">选中方式<code>matchMethod</code></th><td>记录片名和年份完全匹配、后续季片名或原名唯一匹配、AI 判定、单候选片名完全匹配、单候选年份完全匹配或手动确认。详情抽屉的「判定方式」显示对应依据。</td><td><code>exact</code>、<code>title</code>、<code>ai</code>、<code>nameOnly</code>、<code>yearOnly</code> 或 <code>manual</code></td></tr>
+              <tr><th scope="row">选中方式<code>matchMethod</code></th><td>记录片名和年份完全匹配、后续季片名或原名唯一匹配、AI 判定、单候选片名完全匹配、单候选年份完全匹配、RSS 简介兜底、番号精确匹配（<span class="badge badge-version">v1.12</span>）或手动确认。详情抽屉的「判定方式」显示对应依据。</td><td><code>exact</code>、<code>title</code>、<code>ai</code>、<code>nameOnly</code>、<code>yearOnly</code>、<code>rss_desc</code>、<code>av_code</code> 或 <code>manual</code></td></tr>
               <tr><th scope="row">状态<code>status</code></th><td>区分待处理、识别中、待确认、待重试、已识别和已移除。「识别中」包含候选匹配和排队提交，「待确认」表示请求已发出、等待检查确认。</td><td><code>pending</code>、<code>processing</code>、<code>confirming</code>、<code>retry</code>、<code>recognized</code>、<code>removed</code></td></tr>
               <tr><th scope="row">处理说明<code>message</code></th><td>保存最近的匹配理由或失败原因，供页面展示。</td><td>年份缺失且候选无法区分</td></tr>
               <tr><th scope="row">最近尝试时间<code>lastAttemptAt</code></th><td>识别开始时写入，发出 Jellyfin 请求时更新为实际提交时间。「待确认」从该时间起算 20 分钟，「待重试」在下载完成通知检查中从该时间起算 24 小时冷却（主动检查跳过冷却）。</td><td><time datetime="2026-12-11T14:19:00+08:00">2026-12-11 14:19</time></td></tr>
@@ -359,7 +366,7 @@
         <h2>页面设计</h2>
         <p>管理员从主菜单进入「媒体识别」<code>/admin/media-recognition</code>。媒体库加载后默认选中列表中的第一个库，并读取该库最近一次检查状态和分页识别记录。桌面端当媒体库数量 ≤ 5 个时以分段控制器（<code>Segmented</code>，展示库类型线框图标、<code>VirtualFolders.Name</code> 主名称与 <code>MediaFolders.Name</code> 补充显示标题，两者相同时自动去重仅显示一个 <span class="badge badge-version">v1.11</span>）平铺支持一键切换，超过 5 个或窄屏手机端自动回退为下拉框；右侧两端对齐展示「主动检查」和「刷新」按钮。切换媒体库时读取新选中库的数据。由管理员点击「主动检查」发起检查，检查过程中自动更新进度和结果。</p>
         <p>「状态」默认为「全部」。「全部」视图先展示待处理、识别中、待确认和待重试记录，其次展示已识别记录，最后展示已移除记录。同组内按首次登记时间倒序，登记时间相同的条目顺序由数据库决定。选择单个状态时按首次登记时间倒序。服务端支持按状态与可选 <code>keyword</code>（不区分大小写模糊匹配原始名称、解析片名及选中候选，自动转义 <code>%</code>/<code>_</code>/<code>\</code>，上限 200 字）组合筛选、排序再分页，并同步返回当前媒体库的已移除总数 <code>removedTotal</code>。切换状态或提交/清空搜索回到第一页，切换媒体库恢复「全部」并清空搜索词。待确认记录的详情显示「已向 Jellyfin 提交识别，等待下次检查确认」。在「识别记录」标题行右侧依次提供搜索框、「状态」筛选与「清理已移除」按钮（存在已移除记录时显示数量，无记录或正在检查时禁用），二次确认后物理删除当前媒体库全部 <code>removed</code> 状态的识别记录并刷新列表。</p>
-        <p>待重试及已识别记录的操作栏显示「识别」。点击后打开右侧抽屉，待重试时优先回填 AI 已解析的中文名和年份，已识别时回填当前所选作品的片名和年份。片名、年份与「查找候选」按钮在顶部紧凑排成一行（英文名可一键填入片名输入框，名称和年份均可编辑，年份可留空）。点击「查找候选」后，由 Jellyfin 返回片名、年份、外部数据库 ID 及原始海报地址（<code>posterUrl</code>）；候选以海报墙网格展示（桌面 3 列、手机 2 列），上方由前端直接加载 2:3 海报（携带 <code>no-referrer</code> 与懒加载，无海报时显示「暂无海报」，加载失败时显示「海报加载失败」），左下角展示年份角标、右上角展示选中标记，下方展示片名与外部数据库 ID，抽屉底部同步汇总当前选中项。选中一项后点击「确认识别」。本系统接收任务后立即关闭抽屉，列表显示「识别中」，随后短暂刷新记录以显示提交结果。「待确认」详情显示提交时间和已有的 Jellyfin 响应说明，列表在媒体库检查更新后刷新状态。搜索条件变更后需要重新查找候选。</p>
+        <p>待重试及已识别记录的操作栏显示「识别」。点击后打开右侧抽屉，待重试时优先回填 AI 已解析的中文名和年份（成人 AV 条目在无已存解析片名时自动预填正则提取的标准番号且年份留空 <span class="badge badge-version">v1.12</span>），已识别时回填当前所选作品的片名和年份。片名、年份与「查找候选」按钮在顶部紧凑排成一行（英文名可一键填入片名输入框，名称和年份均可编辑，年份可留空）。点击「查找候选」后，由 Jellyfin 返回片名、年份、外部数据库 ID 及原始海报地址（<code>posterUrl</code>）；候选以海报墙网格展示（桌面 3 列、手机 2 列），上方由前端直接加载 2:3 海报（携带 <code>no-referrer</code> 与懒加载，无海报时显示「暂无海报」，加载失败时显示「海报加载失败」），左下角展示年份角标、右上角展示选中标记，下方展示片名与外部数据库 ID，抽屉底部同步汇总当前选中项。选中一项后点击「确认识别」。本系统接收任务后立即关闭抽屉，列表显示「识别中」，随后短暂刷新记录以显示提交结果。「待确认」详情显示提交时间和已有的 Jellyfin 响应说明，列表在媒体库检查更新后刷新状态。搜索条件变更后需要重新查找候选。</p>
         <h3>桌面端</h3>
         <figure class="mock">
           <div class="mock-top"><strong>Z Media Workflow</strong></div>
@@ -801,6 +808,11 @@
           <li><strong>步骤 1：后端缩略图尺寸参数与并发会话保护。</strong> 在 <code>JellyfinClient.primaryPoster</code> 与 <code>MediaRecognitionService.poster</code> 支持可选 <code>size: 'thumb' | 'detail'</code>（<code>thumb</code> 使用 <code>fillWidth=240&amp;quality=82</code>，默认 <code>detail</code> 维持 <code>fillWidth=360&amp;quality=90</code>）；在 <code>MediaRecognitionController.poster</code> 增加 <code>@SkipSessionRenewal()</code> 与 <code>@Query('size')</code> 校验；补充后端单元测试覆盖两种尺寸转发、非法参数拦截与元数据装饰器检查。<em>验收条件：后端构建与全部单元测试通过，无数据库迁移。确认后进入步骤 2。</em></li>
           <li><strong>步骤 2：前端海报墙视图、双视图切换与全量验收。</strong> 在 <code>media-recognition-api.ts</code> 扩展 <code>recognitionPosterUrl</code> 支持 <code>size</code> 参数；在「识别记录」工具栏新增 <code>海报墙 | 列表</code> 切换（<code>localStorage</code> 持久化，默认海报墙），新增 <code>RecordsPosterGrid</code> 响应式海报墙组件（2:3 懒加载缩略图、点击预览高清图、缺图/失败占位直达详情抽屉、「更多」操作菜单含纠正集号与二次确认删除），并确保列表视图完全不展示、不请求海报；回写本需求文档状态为「已实现」，完成 <code>pnpm lint</code>、<code>pnpm build</code> 与后端单测验收。<em>验收条件：前后端构建/lint/单测全部通过，按验收清单逐项核验通过。</em></li>
         </ol>
+        <h3>成人（AV）纯番号确定性识别与 MetaTube 零干涉协同 <span class="badge badge-version">v1.12</span></h3>
+        <ol>
+          <li><strong>步骤 1：后端 AV 作用范围隔离、纯番号识别管线与单元测试。</strong> 扩展 <code>RecognitionMatchMethod</code> 新增 <code>'av_code'</code>（复用现有 <code>varchar(16)</code> 列，无需数据库迁移）；修复 <code>findLinkedRssMedia</code> 在电影库同时检索 <code>type IN ('movie', 'av')</code>；新增 AV 范围判定（仅限被含 <code>'av'</code> 的 <code>rss_download_rules</code> 绑定的媒体库，或已关联 <code>rss_media.type === 'av'</code> 的条目，普通电影库完全保持原逻辑）；实现纯本地 AV 识别流程：① 提取目标番号（无番号直接记为 <code>retry</code>，0 次 AI 调用）；② 读取条目当前 Jellyfin 信息与 <code>ProviderIds</code>，若现有 <code>ProviderIds</code> 已含匹配番号则直接落库 <code>status = 'recognized'</code>、<code>matchMethod = 'av_code'</code>（不重复发起 <code>RemoteSearch/Apply</code>）；③ 未刮削条目以纯净番号（省略年份）查询候选，严格核对候选 <code>ProviderIds</code> 或标题番号一致（兼容 FANZA 前导零如 <code>DLDSS-00597</code> 与 <code>DLDSS-597</code> 对齐；即使仅 1 条候选但番号不符也拒绝并记为 <code>retry</code>，绝不调 AI、绝不走单候选异名兜底、绝不触发 <code>rss_desc</code>）；命中同番号候选按有封面图优先与返回顺序取首条提交 <code>Apply</code>；④ <code>manualFields()</code> 对 AV 待重试条目自动回填标准番号且年份留空；补充完整后端单元测试。<em>验收条件：后端 <code>pnpm build</code> 与全部单元测试通过，无数据库迁移。汇报结果并经用户确认后进入步骤 2。</em></li>
+          <li><strong>步骤 2：前端 <code>av_code</code> 判定方式标签适配、全仓构建与验收。</strong> 在前端 <code>media-recognition-api.ts</code> 与 <code>media-recognition/page.tsx</code> 补充 <code>av_code: '番号精确匹配'</code> 判定方式文案展示；回写本需求文档状态为「已实现」，完成全仓 <code>pnpm lint</code>、<code>pnpm build</code> 与验收标准逐项核验。<em>验收条件：前后端 <code>pnpm lint</code>、<code>pnpm build</code> 与单测全部通过，按验收清单逐项核验通过。</em></li>
+        </ol>
       </section>
 
       <section id="acceptance">
@@ -841,6 +853,7 @@
               <tr><th scope="row">手动上传本地海报 <span class="badge badge-version">v1.9</span></th><td>电影库与剧集库全部 <code>recognized</code> 记录在「查看详情」抽屉均展示「上传海报 / 更换海报」按钮，RSS 海报失败告警条并列展示「上传本地海报」快捷按钮；非 <code>recognized</code> 记录不展示入口且接口返回 <code>1400</code>；仅接受 1 B ~ 5 MB 的合法 JPEG / PNG / WebP / GIF（同时校验 MIME 与文件头魔数，拒绝 SVG、伪造后缀、空文件及超限文件）；同库检查或手动任务繁忙时返回 <code>1409</code>，Jellyfin 条目已移除返回 <code>1404</code>；上传成功后即时刷新抽屉顶部 2:3 海报（不命中旧图缓存），RSS 兜底记录同步将 <code>posterStatus</code> 置为 <code>uploaded</code>、清空 <code>posterError</code> 并消除告警条，常规记录不污染 <code>extra</code> 字段；Jellyfin 上传异常返回 <code>1503</code> 且不回退 <code>recognized</code> 状态。</td></tr>
               <tr><th scope="row">识别记录「海报墙 / 列表」双视图 <span class="badge badge-version">v1.10</span></th><td>「识别记录」工具栏提供「海报墙 | 列表」分段切换并由 <code>localStorage</code> 持久化（默认海报墙）；切换视图保持搜索词、状态筛选与页码不变；列表视图完全不展示海报且不触发任何海报接口请求；海报墙采用紧凑卡片（约 140~168 px 宽）按屏幕宽度 <code>auto-fill</code> 自适应列数（少量记录不拉伸放大），仅已识别且非已知海报失败的卡片懒加载 <code>GET .../poster?size=thumb&amp;v=...</code>，点击已加载海报放大预览高清图，RSS 失败/暂无海报/非已识别卡片不发无效请求或优雅降级且点击占位直达详情抽屉；卡片底部「详情」「识别」与「更多（纠正集号 / 二次确认删除）」操作完整且不折行；详情抽屉上传/重试海报后，海报墙对应卡片即时刷新新海报；后端海报代理跳过会话续期避免并发 <code>1410</code> 冲突。</td></tr>
               <tr><th scope="row">媒体库主辅名称合并与同名去重 <span class="badge badge-version">v1.11</span></th><td>以 <code>GET /Library/VirtualFolders</code> 为主读取媒体库 ID、类型、挂载目录及主名称，并行以 <code>GET /Library/MediaFolders</code> 为辅补充显示标题；当两者不同时页面显示 <code>"$VirtualFolders.Name $MediaFolders.Name"</code>（如 <code>series 剧集</code>、<code>varietys 综艺</code>、<code>movie 电影</code>），当两者相同时（如 <code>动漫</code> / <code>动漫</code>）或 <code>MediaFolders</code> 未返回标题时自动去重仅显示一个名称。</td></tr>
+              <tr><th scope="row">成人（AV）纯番号识别与 MetaTube 零干涉 <span class="badge badge-version">v1.12</span></th><td>普通电影库中的《U-571》《T-34》等影片仍走常规电影识别流程不被误判为番号；绑定了 <code>av</code> 下载规则的媒体库或关联 <code>rss_media.type = 'av'</code> 的条目全程 0 次 DeepSeek AI 调用、0 次 <code>rss_desc</code> 覆盖：已有同番号 <code>ProviderIds</code>（如 <code>MetaTube: "JavBus:DLDSS-597"</code>）的已刮削条目直接确认为 <code>recognized</code>（<code>av_code</code>）不重复触发 <code>Apply</code>；未刮削条目以纯净番号查询候选，仅当候选 <code>ProviderIds</code> 或标题番号与目标一致时才选中（多源同番号取有海报优先的首条），即使仅返回 1 条候选但番号不匹配也严格拒绝并进入 <code>retry</code>；无法提取番号直接进入 <code>retry</code>；手动识别抽屉自动预填提取出的标准番号，详情页判定方式展示「番号精确匹配」。</td></tr>
             </tbody>
           </table>
         </div>
