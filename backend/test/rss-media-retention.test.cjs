@@ -606,6 +606,7 @@ test('JellyfinClient.deleteItem sends DELETE and treats 404 as idempotent succes
 });
 
 test('JellyfinClient.deleteItem confirms item disappearance once on timeout without polling', async t => {
+  const adminId = '9'.repeat(32);
   const goneId = '1'.repeat(32);
   const stillThereId = '2'.repeat(32);
   const queries = [];
@@ -616,6 +617,16 @@ test('JellyfinClient.deleteItem confirms item disappearance once on timeout with
       return;
     }
     queries.push(req.url);
+    if (req.url === '/Users') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
+        { Id: adminId, Name: 'admin', Policy: { IsAdministrator: true, IsDisabled: false } },
+      ]));
+      return;
+    }
+    if (req.url === `/Items/${goneId}?userId=${adminId}`) {
+      res.writeHead(404).end();
+      return;
+    }
     const items = req.url.includes(stillThereId) ? [{ Id: stillThereId, Path: '/media/tv/Still.There.S01.2026' }] : [];
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ Items: items }));
   });
@@ -623,11 +634,12 @@ test('JellyfinClient.deleteItem confirms item disappearance once on timeout with
   t.after(() => new Promise(resolve => server.close(resolve)));
 
   const client = new JellyfinClient(`http://127.0.0.1:${server.address().port}`, 'secret-key');
-  // 超时后单次回查确认已消失，按删除成功返回。
+  // 超时后单次回查确认已消失（含单条 404 确认非多版本从属隐藏），按删除成功返回。
   await client.deleteItem(goneId, 30);
   // 超时后单次回查确认仍存在，保持抛出超时异常。
   await assert.rejects(() => client.deleteItem(stillThereId, 30), /超时/);
-  assert.equal(queries.length, 2);
+  assert.equal(queries.filter(url => url.startsWith('/Items?')).length, 2);
+  assert.equal(queries.filter(url => url === `/Items/${goneId}?userId=${adminId}`).length, 1);
 });
 
 test('blockMedia retry clears stale cleanupNote once Jellyfin no longer contains matching media', async () => {

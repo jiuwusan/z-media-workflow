@@ -2,8 +2,11 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { ApiCode } from '../model/api-response.model';
 import type { JellyfinMedia, RecognitionLibrary } from '../model/media-recognition.model';
 import { SystemConfigServiceName } from '../model/system-config.entity';
+import { jellyfinAuthHeader, jellyfinClientHeader } from '../util/jellyfin-auth';
 import { isJsonObject } from '../util/rss-items';
 import { SystemConfigService } from './system-config.service';
+
+export { jellyfinAuthHeader };
 
 export type JellyfinCandidate = { name: string; year: number | null; providerIds: Record<string, string>; raw: Record<string, unknown> };
 export type JellyfinItemSummary = { name: string; year: number | null; providerIds: Record<string, string> };
@@ -41,14 +44,8 @@ export type JellyfinRemoteUser = {
   policy: Record<string, unknown>;
 };
 
-const authClientHeader = 'MediaBrowser Client="Z Media Workflow", Device="Server", DeviceId="z-media-workflow", Version="1.0.0"';
 const maxPosterBytes = 5 * 1024 * 1024;
 const allowedPosterTypes = /^image\/(?:jpeg|jpg|png|webp|gif|avif)$/u;
-
-/** 生成兼容 Jellyfin 10.11 与 12.x 的标准 MediaBrowser 鉴权头（12.0+ 默认禁用 X-Emby-Token，Token 按 URL 解码）。 */
-export function jellyfinAuthHeader(apiKey: string): string {
-  return `${authClientHeader}, Token="${encodeURIComponent(apiKey)}"`;
-}
 
 /** 解析 Jellyfin 用户对象并保留原始 Policy，供后续安全合并写回。 */
 function parseRemoteUser(item: Record<string, unknown>): JellyfinRemoteUser {
@@ -215,7 +212,7 @@ export class JellyfinClient {
       const response = await fetch(this.baseUrl + '/Users/AuthenticateByName', {
         method: 'POST',
         headers: {
-          Authorization: authClientHeader,
+          Authorization: jellyfinClientHeader,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ Username: username, Pw: password }),
@@ -461,21 +458,29 @@ export class JellyfinClient {
     return page;
   }
 
-  /** 按已登记条目 ID 批量核对是否仍存在，并获取当前路径。 */
+  /** 按已登记条目 ID 批量核对是否仍存在，并获取当前路径；未在批量列表返回的条目回退单条接口复核以兼容 Jellyfin 12 多版本从属条目。 */
   async mediaPaths(ids: string[]): Promise<Map<string, string | null>> {
+    if (!ids.length) return new Map();
     const items = await this.items({ Ids: ids.join(','), Recursive: 'true', Limit: String(ids.length), Fields: 'Path' });
-    return new Map(items.map(item => {
+    const result = new Map<string, string | null>();
+    const recordItem = (item: Record<string, unknown>) => {
       const id = jellyfinId(item.Id);
-      if (!id || !ids.includes(id)) throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
-      return [id, typeof item.Path === 'string' ? item.Path : null];
-    }));
+      if (!id || !ids.includes(id) || result.has(id)) {
+        throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
+      }
+      result.set(id, typeof item.Path === 'string' ? item.Path : null);
+    };
+    for (const item of items) recordItem(item);
+    for (const item of await this.recoverAlternateItems(ids, result)) recordItem(item);
+    return result;
   }
 
   /** 按条目 ID 批量读取 Jellyfin 当前保存的外部影视数据库标识。 */
   async mediaProviderIds(ids: string[]): Promise<Map<string, Record<string, string>>> {
+    if (!ids.length) return new Map();
     const items = await this.items({ Ids: ids.join(','), Recursive: 'true', Limit: String(ids.length), Fields: 'ProviderIds' });
     const result = new Map<string, Record<string, string>>();
-    for (const item of items) {
+    const recordItem = (item: Record<string, unknown>) => {
       const id = jellyfinId(item.Id);
       if (!id || !ids.includes(id) || result.has(id)) {
         throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
@@ -483,7 +488,9 @@ export class JellyfinClient {
       const providerIds = isJsonObject(item.ProviderIds) ? item.ProviderIds : {};
       result.set(id, Object.fromEntries(Object.entries(providerIds).filter((entry): entry is [string, string] =>
         typeof entry[1] === 'string' && Boolean(entry[1].trim()))));
-    }
+    };
+    for (const item of items) recordItem(item);
+    for (const item of await this.recoverAlternateItems(ids, result)) recordItem(item);
     return result;
   }
 
@@ -494,7 +501,7 @@ export class JellyfinClient {
       Ids: ids.join(','), Recursive: 'true', Limit: String(ids.length), Fields: 'ProviderIds,ProductionYear,PremiereDate',
     });
     const result = new Map<string, JellyfinItemSummary>();
-    for (const item of items) {
+    const recordItem = (item: Record<string, unknown>) => {
       const id = jellyfinId(item.Id);
       if (!id || !ids.includes(id) || result.has(id)) {
         throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
@@ -509,7 +516,9 @@ export class JellyfinClient {
       const year = publicationYear ?? (premiereYear >= 1800 && premiereYear <= 2199 ? premiereYear : null);
       const name = typeof item.Name === 'string' ? item.Name.trim() : '';
       result.set(id, { name, year, providerIds });
-    }
+    };
+    for (const item of items) recordItem(item);
+    for (const item of await this.recoverAlternateItems(ids, result)) recordItem(item);
     return result;
   }
 
@@ -541,9 +550,35 @@ export class JellyfinClient {
   /** 读取单个 Jellyfin 条目的完整 BaseItemDto，确保后续局部更新不会清空既有字段。 */
   async getItem(itemId: string): Promise<Record<string, unknown>> {
     const adminId = await this.adminUserId();
-    const result = await this.request(`/Users/${encodeURIComponent(adminId)}/Items/${encodeURIComponent(itemId)}`);
+    const result = await this.request(`/Items/${encodeURIComponent(itemId)}?userId=${encodeURIComponent(adminId)}`);
     if (!isJsonObject(result)) throw new ServiceUnavailableException('Jellyfin 条目详情响应格式无效');
     return result;
+  }
+
+  /** 按单条目路由读取 BaseItemDto，条目已不存在（404）时返回 null，其余上游异常原样抛出避免误判移除。 */
+  private async getItemOrNull(itemId: string): Promise<Record<string, unknown> | null> {
+    try {
+      return await this.getItem(itemId);
+    } catch (error) {
+      if (error instanceof JellyfinHttpError && error.upstreamStatus === 404) return null;
+      throw error;
+    }
+  }
+
+  /** 对 /Items?Ids= 未返回的条目逐一按单条目接口复核，兼容 Jellyfin 12 默认隐藏多版本从属条目（OwnerId != null）的行为。 */
+  private async recoverAlternateItems(requestedIds: string[], foundIds: { has(id: string): boolean }): Promise<Record<string, unknown>[]> {
+    const missingIds = Array.from(new Set(requestedIds)).filter(id => !foundIds.has(id));
+    if (!missingIds.length) return [];
+    const recovered: Record<string, unknown>[] = [];
+    for (const missingId of missingIds) {
+      const item = await this.getItemOrNull(missingId);
+      if (!item) continue;
+      if (jellyfinId(item.Id) !== missingId) {
+        throw new ServiceUnavailableException('Jellyfin 返回了无法核对的条目 ID');
+      }
+      recovered.push(item);
+    }
+    return recovered;
   }
 
   /** 读取并安全合并 RSS 简介元数据写回 Jellyfin，同时启用 LockData 防止定时刷新覆盖。 */

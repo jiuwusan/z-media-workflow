@@ -14,7 +14,7 @@ const { ApiHttpAdapter } = require('../src/middleware/api-http.adapter');
 const { ApiResponseInterceptor } = require('../src/middleware/api-response.interceptor');
 const { AuthGuard } = require('../src/middleware/auth.guard');
 const { MediaRecognitionRecord } = require('../src/model/media-recognition.entity');
-const { SystemConfig } = require('../src/model/system-config.entity');
+const { SystemConfig, SystemConfigServiceName } = require('../src/model/system-config.entity');
 const { DatabaseService } = require('../src/service/database.service');
 const { DeepSeekService } = require('../src/service/deepseek.service');
 const { candidatePosterUrl, jellyfinAuthHeader, JellyfinClient, JellyfinService } = require('../src/service/jellyfin.service');
@@ -33,6 +33,7 @@ const { SystemConfigService } = require('../src/service/system-config.service');
 const { WorkflowNotificationService } = require('../src/service/workflow-notification.service');
 const { completionDueKey, completionHistoryKey, completionJobsKey, manualDueKey, manualRecognitionMember,
   scheduleMediaCompletion } = require('../src/util/media-completion-queue');
+const { probeConfiguredService } = require('../src/util/system-config-probe');
 
 const movieLibraryId = 'a'.repeat(32);
 const seriesLibraryId = 'b'.repeat(32);
@@ -416,6 +417,15 @@ test('administrator checks persist resumable progress in Redis and preserve Mari
       }
     }
     if (req.method !== 'GET' || req.headers.authorization !== jellyfinAuthHeader('fixture-key') || req.headers['x-emby-token'] !== undefined) return send({}, 403);
+    if (url.pathname === '/jellyfin/Users') return send([
+      { Id: id(999), Name: 'admin', Policy: { IsAdministrator: true, IsDisabled: false } },
+    ]);
+    if (url.pathname.startsWith('/jellyfin/Items/') && !url.pathname.slice('/jellyfin/Items/'.length).includes('/')) {
+      if (url.searchParams.get('userId') !== id(999)) return send({}, 400);
+      const targetId = url.pathname.slice('/jellyfin/Items/'.length);
+      const found = [...items, ...series].find(entry => entry.Id === targetId);
+      return found ? send({ ...found, ProviderIds: confirmationProviderIds.get(found.Id) ?? found.ProviderIds }) : send({}, 404);
+    }
     if (url.pathname === '/jellyfin/Library/VirtualFolders') return send([
       { ItemId: movieLibraryId, Name: 'Movies', CollectionType: 'movies', Locations: ['/movies'] },
       { ItemId: seriesLibraryId, Name: 'Shows', CollectionType: 'tvshows', Locations: ['/shows'] },
@@ -1339,7 +1349,7 @@ test('JellyfinClient merges item metadata with LockData, unlocks on demand, and 
       ]));
       return;
     }
-    if (req.method === 'GET' && req.url === `/Users/${adminId}/Items/${itemId}`) {
+    if (req.method === 'GET' && req.url === `/Items/${itemId}?userId=${adminId}`) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(storedItem));
       return;
     }
@@ -1879,7 +1889,7 @@ test('JellyfinClient episodePage, updateEpisodeNumbers, and refreshSeriesValidat
       }));
       return;
     }
-    if (req.method === 'GET' && req.url === `/Users/${adminId}/Items/${epId}`) {
+    if (req.method === 'GET' && req.url === `/Items/${epId}?userId=${adminId}`) {
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(storedEp));
       return;
     }
@@ -2871,4 +2881,102 @@ test('v1.12 AV code-only deterministic recognition: isolates normal movies (U-57
   assert.equal(u571Res.matchMethod, 'exact');
   assert.equal(u571Res.candidate.providerIds.Tmdb, '3536');
   assert.equal(aiCalls, 2); // parse + match 正常调用常规电影流程
+});
+
+test('Jellyfin 12.4 compatibility: probe sends full MediaBrowser header and JellyfinClient recovers alternate-version items hidden from /Items?Ids=', async t => {
+  const adminId = id(901);
+  const primaryId = id(902);
+  const alternateId = id(903);
+  const deletedId = id(904);
+  const apiKey = 'jf12-key/with+special=chars';
+  const expectedHeader = jellyfinAuthHeader(apiKey);
+  let failSingleLookup = false;
+  const seenUrls = [];
+
+  const server = createServer((req, res) => {
+    assert.equal(req.headers['x-emby-token'], undefined);
+    if (req.headers.authorization !== expectedHeader) {
+      res.writeHead(401).end();
+      return;
+    }
+    seenUrls.push(req.url);
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/System/Info') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ Version: '12.4.0' }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/Users') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify([
+        { Id: adminId, Name: 'Admin', Policy: { IsAdministrator: true, IsDisabled: false } },
+      ]));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/Items') {
+      // 模拟 Jellyfin 12.4 行为：/Items?Ids=... 仅返回主版本（OwnerId == null），隐藏同目录多版本从属条目。
+      const requested = (url.searchParams.get('Ids') ?? '').split(',');
+      const visible = requested.includes(primaryId)
+        ? [{
+          Id: primaryId,
+          Name: 'Blade Runner',
+          Path: '/movies/Blade Runner (1982)/Blade.Runner.1982.2160p.mkv',
+          ProductionYear: 1982,
+          ProviderIds: { Tmdb: '78' },
+        }]
+        : [];
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ Items: visible }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === `/Items/${alternateId}`) {
+      assert.equal(url.searchParams.get('userId'), adminId);
+      if (failSingleLookup) {
+        res.writeHead(503).end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        Id: alternateId,
+        Name: 'Blade Runner - Final Cut',
+        Path: '/movies/Blade Runner (1982)/Blade.Runner.1982.Final.Cut.1080p.mkv',
+        ProductionYear: 1982,
+        ProviderIds: { Tmdb: '78', Imdb: 'tt0083658' },
+      }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === `/Items/${deletedId}`) {
+      assert.equal(url.searchParams.get('userId'), adminId);
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  // 1. 系统配置探测发送完整 Client/Device/DeviceId/Version/Token 头并识别 12.4.0 版本。
+  const probe = await probeConfiguredService(SystemConfigServiceName.Jellyfin, baseUrl, apiKey);
+  assert.deepEqual(probe, { state: 'available', version: '12.4.0' });
+
+  // 2. mediaPaths / mediaProviderIds / mediaItemsSummary 通过单条 /Items/{id}?userId={adminId} 找回多版本从属条目，真 404 保持缺失。
+  const client = new JellyfinClient(baseUrl, apiKey);
+  const paths = await client.mediaPaths([primaryId, alternateId, deletedId]);
+  assert.equal(paths.get(primaryId), '/movies/Blade Runner (1982)/Blade.Runner.1982.2160p.mkv');
+  assert.equal(paths.get(alternateId), '/movies/Blade Runner (1982)/Blade.Runner.1982.Final.Cut.1080p.mkv');
+  assert.equal(paths.has(deletedId), false);
+  // 管理员用户列表在同一 JellyfinClient 实例内仅查询 1 次。
+  assert.equal(seenUrls.filter(u => u === '/Users').length, 1);
+
+  const providers = await client.mediaProviderIds([alternateId, deletedId]);
+  assert.deepEqual(providers.get(alternateId), { Tmdb: '78', Imdb: 'tt0083658' });
+  assert.equal(providers.has(deletedId), false);
+
+  const summaries = await client.mediaItemsSummary([alternateId]);
+  assert.deepEqual(summaries.get(alternateId), {
+    name: 'Blade Runner - Final Cut',
+    year: 1982,
+    providerIds: { Tmdb: '78', Imdb: 'tt0083658' },
+  });
+
+  // 3. 单条回查遇到 503 等瞬时故障时必须抛出异常，禁止误判为已移除。
+  failSingleLookup = true;
+  await assert.rejects(() => client.mediaPaths([alternateId]), /503/);
 });

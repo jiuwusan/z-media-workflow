@@ -1,5 +1,6 @@
 import { SystemConfigServiceName } from '../model/system-config.entity';
 import type { ProbeableServiceName } from '../model/system-config.entity';
+import { jellyfinAuthHeader } from './jellyfin-auth';
 
 const probeTimeoutMs = 5000;
 const maxResponseBytes = 1024 * 1024;
@@ -23,7 +24,7 @@ export async function probeConfiguredService(
   const signal = AbortSignal.timeout(probeTimeoutMs);
   try {
     const authorization = service === SystemConfigServiceName.Jellyfin
-      ? `MediaBrowser Token="${encodeURIComponent(apiKey)}"`
+      ? jellyfinAuthHeader(apiKey)
       : `Bearer ${apiKey}`;
     const response = await fetch(baseUrl + probePaths[service], {
       method: 'GET',
